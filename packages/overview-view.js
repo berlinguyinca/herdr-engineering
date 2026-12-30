@@ -10,7 +10,7 @@ import { createResourcePoller } from './refresh-bus.js';
 import { requestErrorDetail } from './dashboard-load-state.js';
 import { morph, handOff } from './patch.js';
 import { workSummaries } from './work-summary.js';
-import { weeklyActivity, weekWindow, withWeeklyEvidence } from './work-week.js';
+import { isOpen, needsAttention, weeklyActivity, weekWindow, withWeeklyEvidence } from './work-week.js';
 
 const records = value => Array.isArray(value) ? value.filter(v => v && typeof v === 'object' && !Array.isArray(v)) : [];
 const text = value => typeof value === 'string' ? value : '';
@@ -147,7 +147,7 @@ function historyLinks(base, counts) {
 // WC-003: "This week" card. Pure projection of workSummaries + weeklyActivity; it reads the data the overview already loads.
 const WEEK_SOURCES = ['sessions'];
 const LIFECYCLE_LABEL = {running:'running', blocked:'blocked', review:'in review', paused:'paused', paused_quota:'paused (quota)', finished:'finished', failed:'failed', unconfirmed:'unconfirmed'};
-const NEEDS_ATTENTION = new Set(['blocked', 'review', 'failed']);
+const NEEDS_ATTENTION = new Set(['blocked', 'stalled', 'review', 'failed']);
 const WEEK_ROW_LIMIT = 5;
 const browserZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
 const validZone = zone => { if (typeof zone !== 'string' || !zone) return false; try { new Intl.DateTimeFormat('en-US', {timeZone: zone}); return true; } catch { return false; } };
@@ -170,14 +170,13 @@ export function saveWeekPreferences(storage, prefs) {
   try { storage.setItem(WEEK_PREFS_KEY, JSON.stringify(sanitizeWeekPreferences(prefs))); } catch { /* The choice then lasts for this page only. */ }
 }
 export const userWeekStart = (data = {}) => sanitizeWeekPreferences({weekStart: data.weekStart}).weekStart;
-const OPEN_LIFECYCLES = new Set(['running', 'blocked', 'review', 'paused', 'paused_quota']);
 // Row predicates mirror the headline metric rules in work-week.js; they only choose which rows to list.
 const WEEK_FILTERS = {
   started: inWindow => item => inWindow(item.started_at),
   finished: inWindow => item => item.lifecycle === 'finished' && inWindow(item.completed_at),
-  open: () => item => OPEN_LIFECYCLES.has(item.lifecycle),
+  open: () => isOpen,
   paused: () => item => item.lifecycle === 'paused_quota',
-  attention: inWindow => item => item.lifecycle === 'blocked' || item.lifecycle === 'review' || (item.lifecycle === 'failed' && inWindow(item.updated_at)),
+  attention: inWindow => item => needsAttention(item) || (item.lifecycle === 'failed' && inWindow(item.updated_at)),
 };
 const FILTER_LABEL = {started: 'Started', finished: 'Finished', open: 'Open', paused: 'Quota-paused', attention: 'Needs attention'};
 const weekGroup = item => item.lifecycle === 'paused' ? 'paused_other' : item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';

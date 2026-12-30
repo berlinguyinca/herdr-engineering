@@ -14,11 +14,10 @@ function sessionLifecycle(record, now) {
   const outcome = recordOutcome(record);
   if (outcome === 'failed' || outcome === 'finished') return outcome;
   if (recordVisibility(record, now) !== 'current') return 'unconfirmed';
-  const status = normalize(record.status);
+  const status = normalize(record.status) || normalize(record.stage);
   if (status === 'paused_quota') return 'paused_quota';
   if (status === 'paused' || status.startsWith('paused_')) return 'paused';
-  if (status === 'review') return 'review';
-  return ['blocked','stalled'].includes(status) ? 'blocked' : 'running';
+  return status;
 }
 function paneRef(s) {
   const ref = {host_id: identity(s.host_id), herdr_session: text(s.herdr_session), pane_id: text(s.pane_id), terminal_id: text(s.terminal_id), session_id: identity(s.session_id)};

@@ -328,3 +328,11 @@ test('ordinary pauses stay open without claiming a quota cause or running status
  assert.equal(model.week.open.count,3);
  assert.deepEqual(group(model,'paused_other').items.map(item=>item.lifecycle),['paused','paused','paused']);
 });
+
+test('current non-running agent states stay distinct and remain open',()=>{
+ const states=['queued','idle','planned','pending','waiting','ready','created','starting'];
+ const sessions=states.map(status=>agent(status,status,{status}));
+ const model=weekCardModel({sessions,weekFilter:'open'},loaded,now,now);
+ assert.equal(model.week.open.count,states.length);
+ assert.deepEqual(group(model,'active').items.map(i=>i.lifecycle),states);
+});

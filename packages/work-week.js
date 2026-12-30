@@ -1,3 +1,5 @@
+import { statusOutcome } from './record-state.js';
+
 // WC-002: pure weekly activity model over WorkSummary v1 items (packages/work-summary.js).
 // No server aggregation: no existing API supplies cross-entity dated events for a window (see handoffs/WC-002.md).
 // Counts come only from real timestamps on items; absent evidence is 'unknown' (count null), never 0.
@@ -62,7 +64,8 @@ function dedupe(items) {
   return [...byId.values()];
 }
 
-const OPEN = new Set(['running', 'blocked', 'review', 'paused', 'paused_quota']);
+export const isOpen = item => statusOutcome(item.lifecycle) === 'current';
+export const needsAttention = item => ['blocked','stalled','review'].includes(item.lifecycle);
 const quotaEvidenced = i => (i.evidence || []).some(e => e && e.kind === 'quota_status');
 const degraded = i => i.coverage !== 'complete' || i.lifecycle === 'unconfirmed' || i._conflict;
 
@@ -154,10 +157,10 @@ export function weeklyActivity({items = [], now, timeZone, weekStartsOn = 1, his
     : completedWithTs === 0 ? metric(0, 'unknown')
     : metric(completed.filter(inWin).length, historyComplete && completedWithTs === finished.length && !work.some(degraded) ? 'complete' : 'partial');
 
-  const open = work.filter(i => OPEN.has(i.lifecycle));
+  const open = work.filter(isOpen);
   const pausedAll = work.filter(i => i.lifecycle === 'paused_quota');
   const paused = pausedAll.filter(quotaEvidenced);
-  const attention = work.filter(i => i.lifecycle === 'blocked' || i.lifecycle === 'review' ||
+  const attention = work.filter(i => needsAttention(i) ||
     (i.lifecycle === 'failed' && inWin(parseTime(i.updated_at))));
   const snapCov = work.length ? (work.some(degraded) ? 'partial' : 'complete') : 'unknown';
 
