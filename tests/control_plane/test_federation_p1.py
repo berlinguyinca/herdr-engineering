@@ -32,7 +32,7 @@ class _Anyone:
 
     @staticmethod
     def get(_id, default=None):
-        return {"rooms": ("*",), "missions": ("*",)}
+        return {"rooms": ("*",)}
 
 
 def cfg(enabled=True, peer_enabled=True, room=ROOM, pub=PUB, peer="acme"):
@@ -209,7 +209,7 @@ def test_a_peer_must_be_in_room_scope_in_its_own_mirror_room(w, scope, room):
 def test_a_wildcard_key_scope_never_opens_a_peer(w):
     """key_scopes is _Anyone here (every id is '*'): a peer is still limited to its YAML mirror room."""
     refused(w.svc._check_lineage_scope, {"actor": PEER, "visibility_scope": "room", "room_id": OTHER_ROOM})
-    w.svc.key_scopes = {PEER["id"]: {"rooms": frozenset({"*"}), "missions": frozenset({"*"})}}
+    w.svc.key_scopes = {PEER["id"]: {"rooms": frozenset({"*"})}}
     refused(w.svc._check_lineage_scope, {"actor": PEER, "visibility_scope": "room", "room_id": OTHER_ROOM})
 
 
@@ -456,10 +456,10 @@ def test_peer_edge_predicate():
 # ===================================================================== review findings (PR #269)
 def test_a_peer_cannot_store_a_row_under_a_local_stream(w):
     body = w.body("node.upsert", {"node_type": "peer", "node_id": "peer:acme.t", "label": "x"},
-                  entity_id="mission:local-1")
-    body["entity_id"] = "mission:local-1"
+                  entity_id="task:local-1")
+    body["entity_id"] = "task:local-1"
     refused(w.svc.ingest, body, PEER)
-    assert w.repo.stream("lineage", "mission:local-1") == []
+    assert w.repo.stream("lineage", "task:local-1") == []
     body["entity_id"] = "peer:acme.t"
     w.svc.ingest(body, PEER)                                               # control: same event, own stream
 

@@ -85,7 +85,6 @@ class Src(DurableSource):
     def __init__(self, rows):
         self._rows = rows
 
-    def missions(self): return []
     def sessions(self): return []
     def services(self): return []
     def hosts(self): return []
@@ -674,7 +673,7 @@ def test_trusted_evidence_survives_spam_through_the_real_progress_wiring(fx):
     assert task_row(prog(f), "task:t1")["stage"] == "complete"
     for n in range(8):
         spam = {"kind": "operator", "id": f"key:spam{n}", "authenticated_by": "api_key"}
-        f.ing.key_scopes[spam["id"]] = {"rooms": ("*",), "missions": ("*",)}
+        f.ing.key_scopes[spam["id"]] = {"rooms": ("*",)}
         node(f.feed, PR1, state="open", room_id=f.room, principal=spam)
     assert task_row(prog(f), "task:t1")["stage"] == "complete"
 
@@ -1038,7 +1037,7 @@ def test_a_missing_join_time_hides_history_before_now_and_a_foreign_room_falls_b
     node = fab.s.graph_read(fab.bob, ["nodes", "task:old"], {"room_id": fab.room})["node"]
     assert node["first_event_id"] is None and node["fields"]["label"]["admitted_at"] is None
     g = fab.repo.graph
-    g._first_ts["x"] = (500.0, "room-the-reader-never-joined")        # a shared mission written from another room
+    g._first_ts["x"] = (500.0, "room-the-reader-never-joined")        # an event written from another room
     assert g.strip_before({"event_id": "x"}, {fab.room: 1.0}) == {"event_id": "x"}      # after the reader's join: shown
     assert g.strip_before({"event_id": "x"}, {fab.room: 900.0}) == {"event_id": None}   # before it: still stripped
 

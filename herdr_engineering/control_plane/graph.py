@@ -21,9 +21,8 @@ Merge rules:
   by the SERVER-set receipt time (then source name, sequence, event id), so a
   hostile or buggy source cannot win forever by claiming a huge sequence.
 * ``visibility_scope`` of a node/edge is the NARROWEST scope any event that
-  defined it carried (private < mission < room < org); it never widens. A
-  ``room``/``mission`` scope that names its room/mission (envelope ``room_id`` /
-  ``mission_id``, plus ``workspace_id``) is a CONTEXTUAL label resolved against HCN
+  defined it carried (private < room < org); it never widens. A
+  ``room`` scope that names a room and optional workspace is a CONTEXTUAL label resolved against HCN
   membership at read time (T08, see :func:`can_see`); see the label notes above
   the visibility section for how two labels meet.
 * Ownership: the owner of a node/edge is the actor of its earliest non-operator
@@ -55,7 +54,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 NODE_TYPES = frozenset(
-    "room workspace mission plan task agent attempt session tab pane handoff "
+    "room workspace plan task agent attempt session tab pane handoff "
     "thread message decision approach worktree commit pr ci review finding "
     "artifact gate issue "
     # system-intelligence (spec docs/specs/herdr-system-graph-20261020/02):
@@ -97,7 +96,7 @@ LINEAGE_EVENT_TYPES = ("node.upsert", "node.state", "edge.add", "edge.remove")
 COMMONS_KINDS = frozenset({"commit", "pr", "issue", "ci", "artifact"})
 
 # Narrowest first.
-SCOPE_RANK = {"private": 0, "mission": 1, "room": 2, "org": 3}
+SCOPE_RANK = {"private": 0, "room": 2, "org": 3}
 
 MAX_ID = 512
 MAX_LABEL = 512
@@ -132,7 +131,7 @@ MAX_NODE_EDGES = 200
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # T09 (lineage views and replay)
 REPLAY_MAX_EVENTS = 25_000           # lineage events one replay may apply (ONE room's context events up to the position)
-LOG_MAX_PER_CONTEXT = 100_000        # events kept per room/mission context; the oldest are evicted (history floor)
+LOG_MAX_PER_CONTEXT = 100_000        # events kept per room context; the oldest are evicted (history floor)
 CHUNK = 128                          # events whose visibility is evaluated per live-lock acquisition
 LEDGER_SCAN_BUDGET = 20_000          # events of ONE room context examined per read (newest window)
 LEDGER_DEFAULT, LEDGER_MAX = 200, 500
@@ -273,20 +272,9 @@ def validate_lineage(event_type: str, payload: Any, *, strict: bool = True) -> d
 
 
 # ------------------------------------------------------------- visibility
-# A scope LABEL is a plain scope string, or for a ``room``/``mission`` scope that names its
-# context the tuple ``(scope, context_id, room_id, workspaces)``: a room label has ``room_id`` None and
-# ``context_id`` the room; a MISSION label is bound to the room that linked it (``room_id`` required,
-# otherwise the label is the bare operator-only ``mission``), so another room's owner linking the same
-# mission id gains nothing. ``workspaces`` is
-# the tuple (the audience's room must also hold links to them) where ``workspaces`` is a sorted tuple
-# of the workspace ids the audience's room must also be linked to (empty = no workspace gate).
-# Labels form a meet-semilattice (narrower = fewer readers):
-#   private < bare mission < bare room < contextual room (same id: MORE workspaces = narrower) < org
-#   bare mission < contextual mission (same id likewise) < org
-# A contextual room is NOT above a contextual mission or bare room-vs-mission mix beyond the
-# chain above, so the meet of two different contexts falls to the bare (operator-only) label of
-# their kind: a producer that re-scopes one node into another room/mission hides it from both
-# audiences, never leaks it into either. The meet is commutative, associative and idempotent.
+# Room labels are ("room", room_id, None, sorted_workspace_ids). The
+# third slot is reserved for compatibility. Every workspace link must be
+# present. Different rooms narrow to the bare, operator-only room label.
 # ``org`` is never readable through a member principal (see ``can_see``).
 MAX_SCOPE_LABELS = 4         # distinct labels remembered per commons writer
 MAX_LABEL_WORKSPACES = 8     # more distinct workspaces than this fall to the bare label (fail closed)
@@ -298,15 +286,14 @@ def scope_label(ev: dict):
     scope = ev.get("visibility_scope")
     if scope not in SCOPE_RANK:
         return "private"
-    if scope in ("room", "mission"):
+    if scope == "room":
         def ident(name):
             v = ev.get(name)
             return v if isinstance(v, str) and v and len(v) <= MAX_ID else None
         rid = ident("room_id")
-        cid = rid if scope == "room" else ident("mission_id")
-        if cid is not None and rid is not None:
+        if rid is not None:
             ws = ident("workspace_id")
-            return (scope, cid, None if scope == "room" else rid, (ws,) if ws else ())
+            return (scope, rid, None, (ws,) if ws else ())
     return scope
 
 
@@ -320,8 +307,10 @@ def _lrank(label) -> int:
 
 
 def _ctx_visible(principal: dict, label: tuple) -> bool:
-    """Membership check of a contextual label. Operators are trusted for every room/mission (as
+    """Membership check of a contextual label. Operators are trusted for every room (as
     before); any other principal needs a server-built ``access`` snapshot of HCN membership."""
+    if len(label) != 4 or label[0] != "room":
+        return False
     if principal.get("kind") == "operator":
         return True
     access = principal.get("access")
@@ -363,11 +352,11 @@ def can_see(principal: dict | None, scope, writers: frozenset | None) -> bool:
     There is no per-principal grant model yet (see the contract doc), so:
 
     * ``org``: any authenticated fleet key (never a ``member`` principal, see below).
-    * bare ``room`` / ``mission`` (no context id on the event): only an
+    * bare ``room`` (no context id on the event): only an
       ``operator`` principal. Fail closed.
-    * contextual ``(room|mission, id, workspace?)``: an operator, or a ``member``
+    * contextual ``(room, id, workspace?)``: an operator, or a ``member``
       principal (built by the HCN service for one request) whose current
-      membership covers that room/mission and, when the event names a workspace,
+      membership covers that room and, when the event names a workspace,
       whose room holds a viewing link to it (see ``_ctx_visible``).
     * ``private``: only the object's writers (owner + operator-set
       ``co_writers``); nobody else, operators included.
@@ -381,7 +370,7 @@ def can_see(principal: dict | None, scope, writers: frozenset | None) -> bool:
         return principal.get("kind") != "member"
     if isinstance(scope, tuple):
         return _ctx_visible(principal, scope)
-    if scope in ("room", "mission"):
+    if scope == "room":
         return principal.get("kind") == "operator"
     if scope == "private":
         pid = principal.get("id")
@@ -449,14 +438,11 @@ def _narrow(a, b):
     if isinstance(a, str) and isinstance(b, str):
         return a if SCOPE_RANK.get(a, 0) <= SCOPE_RANK.get(b, 0) else b
     if isinstance(a, tuple) and isinstance(b, tuple):
-        if a[:3] == b[:3]:                              # same room/mission: every workspace gate applies
+        if a[:3] == b[:3]:                              # same room: every workspace gate applies
             union = tuple(sorted(set(a[3]) | set(b[3])))
             return (*a[:3], union) if len(union) <= MAX_LABEL_WORKSPACES else a[0]
-        return a[0] if a[0] == b[0] else "mission"      # different contexts: bare, operator-only
-    ctx, bare = (a, b) if isinstance(a, tuple) else (b, a)
-    if ctx[0] == "room" or bare in ("private", "mission"):
-        return bare                                     # a bare label is below a contextual room, and
-    return "mission"                                    # bare room vs contextual mission meets at bare mission
+        return "room"
+    return a if isinstance(a, str) else b
 
 
 # Registers whose recent write history is kept (see _Reg.recent): only the PR head, so the
@@ -774,7 +760,7 @@ class GraphProjection:
     def __init__(self, *, keep_log: bool = True, gate: GraphProjection | None = None):
         self._lock = threading.RLock()
         # T09: every applied (non-noop) lineage event with its validated op, in apply order, plus an index by
-        # the room/mission context its scope names. The projection keeps only winners; replay and the ledger
+        # the room context its scope names. The projection keeps only winners; replay and the ledger
         # need the events. Derived, never persisted: rebuild refills it exactly as it refills the graph.
         self._keep_log = keep_log
         self._first_ts: dict[str, tuple] = {}      # event_id -> (earliest admission time, room) for since_join stripping
@@ -1771,10 +1757,10 @@ class GraphProjection:
                    limit: int = DEFAULT_NODES, contexts: frozenset | None = None) -> dict:
         """The nodes of one type the caller may see (first-seen order, at most ``limit``), plus the visible
         live ``edge_type`` edges between them. This is how a workbench finds its agents when the emitter
-        defines no workspace/mission root node. Visibility is checked per node and per edge; a hidden node
+        defines no workspace root node. Visibility is checked per node and per edge; a hidden node
         is never counted, so ``truncated`` (limit hit, or the ``SCAN_BUDGET`` of examined ids spent) says
         nothing about hidden items. ``contexts`` (server-built, never from a client) narrows the list to nodes
-        whose visible scope names one of those ``(room|mission, id)`` pairs: one room's view of the graph."""
+        whose visible scope names one of those ``(room, id)`` pairs: one room's view of the graph."""
         if node_type not in NODE_TYPES:
             raise ValueError("unknown node_type")
         if edge_type is not None and edge_type not in EDGE_TYPES:
@@ -2105,8 +2091,7 @@ class GraphProjection:
 
     def room_graph(self, principal, contexts, *, node_types: set | None = None, edge_types: set | None = None,
                    limit: int = DEFAULT_NODES, offset: int = 0) -> dict:
-        """Every node type of ONE room's view (its own scope plus the missions it linked that the reader
-        belongs to) with the visible edges among them, paged by ``offset``. Call it on a replayed projection
+        """Every node type of one room with the visible edges among them, paged by ``offset``. Call it on a replayed projection
         to get the past; the two share every check. Budgets: ``SCAN_BUDGET`` ids examined, ``EDGE_SCAN_TOTAL``
         incident edges, ``MAX_EDGES`` edges and ``MAX_RESPONSE_BYTES`` bytes; ``truncated_reason`` names the
         one that ended the read and never counts hidden items."""
@@ -2232,7 +2217,7 @@ class GraphProjection:
         """T16 M2: ``replay_history: since_join`` for EVERY read, not just ``/lineage``. ``joins`` maps each room the
         reader reads through to the reader's join time. The horizon of an event is the join time of the room that
         SCOPES the event (never a room the caller merely named); an event with no room, or written from a room the
-        reader has no join time for (a mission shared with the reader's room), uses the reader's LATEST join; an
+        reader has no join time for, uses the reader's LATEST join; an
         unknown event id, or an id shared with an earlier event, is treated as pre-join. Pre-join events lose their id, admission time and removal reason, and an edge that
         was removed before the reader joined is dropped altogether (no endpoints, no writer). Mutates ``out``."""
         if joins is None:
@@ -2245,8 +2230,6 @@ class GraphProjection:
             if got is None or latest is None:
                 return True
             ts, room = got
-            # a mission event written from a room this reader is not in (shared mission) is still visible to the
-            # reader through THEIR room: fall back to their latest join, never to "everything is pre-join"
             horizon = joins.get(room, latest) if room is not None else latest
             return horizon is None or ts < horizon
 
@@ -2296,7 +2279,7 @@ class GraphProjection:
                 return out
             # L2: the id set alone is fooled by a hostile writer reusing a victim's event id; the earliest-admission
             # check below is not
-            joins = {r: since for r in {c[1] if c[0] == "room" else c[2] for c in contexts if c[0] in ("room", "mission")}}
+            joins = {r: since for r in {c[1] for c in contexts if c[0] == "room"}}
             return self.strip_before(self._strip_pre_join(out, {ev["event_id"] for ev, _ in entries}), joins)
         return self._coherent(compute, finish)
 

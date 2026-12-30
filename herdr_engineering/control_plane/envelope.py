@@ -209,8 +209,10 @@ def normalize_envelope(body: dict, principal: dict | None, received_at: str, *, 
         raise ValueError("source_sequence must be an integer between 0 and 2^63-1")
 
     requested = body.get("visibility_scope")
-    from .graph import SCOPE_RANK
-    scope = requested if isinstance(requested, str) and requested in SCOPE_RANK else "private"
+    if (clamp is None and body.get("entity_type") == "lineage"
+            and requested is not None and requested not in VISIBILITY_SCOPES):
+        raise PermissionError("not permitted to modify this lineage object")
+    scope = requested if requested in VISIBILITY_SCOPES else "private"
 
     env: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -239,11 +241,10 @@ def normalize_envelope(body: dict, principal: dict | None, received_at: str, *, 
         env["agent_ops"] = ops
     # Receipts identify the original submission even if the effective
     # visibility policy has narrowed since the first delivery.
-    env["content_hash"] = _content_hash(body, env)
-    if ops is not None and env["visibility_scope"] not in VISIBILITY_SCOPES:
-        from .agent_ops import EVENT_TYPES
-        if body.get("event_type") in EVENT_TYPES:
-            env["visibility_scope"] = "private"
+    receipt = env
+    if ops is not None and clamp is None and isinstance(requested, str) and requested not in VISIBILITY_SCOPES:
+        receipt = {**env, "visibility_scope": requested}
+    env["content_hash"] = _content_hash(body, receipt)
     return env
 
 

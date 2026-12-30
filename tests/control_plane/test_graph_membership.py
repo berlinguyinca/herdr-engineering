@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures are imported by name from the sibling test modules)
-"""T08: `room` / `mission` lineage scopes resolve to HCN membership (T07 links), fail closed.
+"""T08: `room` lineage scopes resolve to HCN membership (T07 links), fail closed.
 
 Cast as in test_collab_links: alice owns room and room2; bob contributor; carol viewer; dave guest;
 mallory is in no room. The lineage is written by an ingest-level key (WRITER) and read by people
@@ -27,7 +27,7 @@ from tests.control_plane.test_graph import (
 )
 
 HOSTILE = {"kind": "member", "id": "user:bob", "authenticated_by": "api_key",
-           "access": {"rooms": frozenset({"x"}), "room_ws": frozenset(), "room_missions": frozenset()}}
+           "access": {"rooms": frozenset({"x"}), "room_ws": frozenset()}}
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def visible(w, who, node):
 
 
 def put(feed, node, scope, *, principal=None, label=None, **ctx):
-    """Upsert a node whose room/mission/workspace context rides in the ENVELOPE (not the payload)."""
+    """Upsert a node whose room/workspace context rides in the ENVELOPE (not the payload)."""
     feed.known.add(node)
     return feed.send("node.upsert", {"node_type": node.split(":")[0], "node_id": node,
                                      "label": label or node.split(":")[1]}, scope,
@@ -119,7 +119,8 @@ def test_a_room_that_does_not_exist_grants_nothing(fab):
 @pytest.mark.parametrize("who",["alice","bob","carol","dave","mallory"])
 def test_retired_parent_context_never_grants_lineage_to_members_or_outsiders(fab,who):
     for name,room in [("first",fab.room),("other",fab.room2),("bare",None)]:
-        put(fab.feed, "task:"+name,"mission",room_id=room,mission_id="m-1")
+        with pytest.raises(PermissionError):
+            put(fab.feed, "task:"+name,"mission",room_id=room,mission_id="m-1")
         assert not visible(fab,getattr(fab,who),"task:"+name)
     link(fab,ws="m-1")
     assert not visible(fab,getattr(fab,who),"task:first")
@@ -149,7 +150,8 @@ def test_an_event_naming_a_workspace_needs_a_viewing_link_from_that_room(fab):
 
 
 def test_retired_events_with_a_workspace_remain_invisible(fab):
-    put(fab.feed, "task:mw", "mission", room_id=fab.room, mission_id="m-1", workspace_id="ws-1")
+    with pytest.raises(PermissionError):
+        put(fab.feed, "task:mw", "mission", room_id=fab.room, mission_id="m-1", workspace_id="ws-1")
     assert not visible(fab, fab.bob, "task:mw")
     link(fab, ws="ws-1")
     assert not visible(fab, fab.bob, "task:mw")
@@ -232,8 +234,8 @@ def test_scope_label_is_derived_from_validated_event_fields_only():
     assert scope_label({"visibility_scope": "private", "room_id": "r"}) == "private"
     assert scope_label({"visibility_scope": "room", "room_id": "r"}) == ("room", "r", None, ())
     assert scope_label({"visibility_scope": "room", "mission_id": "m"}) == "room"
-    assert scope_label({"visibility_scope": "mission", "mission_id": "m", "room_id": "r", "workspace_id": "w"}) == ("mission", "m", "r", ("w",))
-    assert scope_label({"visibility_scope": "mission", "mission_id": "m"}) == "mission"      # needs its room
+    assert scope_label({"visibility_scope": "mission", "mission_id": "m", "room_id": "r", "workspace_id": "w"}) == "private"
+    assert scope_label({"visibility_scope": "mission", "mission_id": "m"}) == "private"
     assert scope_label({"visibility_scope": "bogus", "room_id": "r"}) == "private"
     assert scope_label({"visibility_scope": "room", "room_id": ""}) == "room"
     assert scope_label({"visibility_scope": "room", "room_id": 7}) == "room"
@@ -416,11 +418,10 @@ def test_the_label_meet_is_a_semilattice_and_never_widens_anyone():
     import random
 
     from herdr_engineering.control_plane.graph import _narrow
-    labels = ["private", "mission", "room", "org",
+    labels = ["private", "room", "org",
               ("room", "R1", None, ()), ("room", "R1", None, ("a",)), ("room", "R1", None, ("b",)),
               ("room", "R1", None, ("a", "b")), ("room", "R2", None, ()),
-              ("mission", "M1", "R1", ()), ("mission", "M1", "R1", ("a",)), ("mission", "M1", "R2", ()),
-              ("mission", "M2", "R1", ())]
+              ("room", "R2", None, ("a",)), ("room", "R3", None, ("c",))]
     for a, b in itertools.product(labels, labels):
         assert _narrow(a, b) == _narrow(b, a)
         assert _narrow(a, a) == a
@@ -429,7 +430,6 @@ def test_the_label_meet_is_a_semilattice_and_never_widens_anyone():
     rng = random.Random(7)
     for _ in range(300):
         access = {"rooms": frozenset(x for x in ("R1", "R2") if rng.random() < .5),
-                  "room_missions": frozenset((r, m) for r in ("R1", "R2") for m in ("M1", "M2") if rng.random() < .5),
                   "room_ws": frozenset((r, w) for r in ("R1", "R2") for w in "ab" if rng.random() < .5)}
         member = {"kind": "member", "id": "user:x", "authenticated_by": "collab", "access": access}
         for who in (member, OPERATOR, VIEWER):
@@ -440,7 +440,7 @@ def test_the_label_meet_is_a_semilattice_and_never_widens_anyone():
                     assert can_see(who, a, frozenset()) and can_see(who, b, frozenset()), (who["kind"], a, b)
     # a member never reads fleet `org`, whatever else they belong to
     full = {"kind": "member", "id": "user:x", "authenticated_by": "collab",
-            "access": {"rooms": frozenset({"R1"}), "room_missions": frozenset(), "room_ws": frozenset()}}
+            "access": {"rooms": frozenset({"R1"}), "room_ws": frozenset()}}
     assert can_see(full, "org", None) is False and can_see(VIEWER, "org", None) is True
 
 
@@ -495,7 +495,7 @@ def test_listing_is_bounded_and_does_not_count_hidden_nodes(fab):
     out = fab.repo.graph.list_nodes(OPERATOR, "agent", limit=4)
     assert len(out["nodes"]) == 4 and out["truncated"] is True
     mem = {"kind": "member", "id": "user:x", "authenticated_by": "collab",
-           "access": {"rooms": frozenset({fab.room}), "room_missions": frozenset(), "room_ws": frozenset()}}
+           "access": {"rooms": frozenset({fab.room}), "room_ws": frozenset()}}
     small = fab.repo.graph.list_nodes(mem, "agent", limit=6)
     assert len(small["nodes"]) == 6 and small["truncated"] is False      # the six hidden ones are not counted
 
@@ -530,10 +530,10 @@ def test_a_listing_that_hits_a_budget_says_which_and_counts_nothing_hidden(fab, 
 
 
 # ------------------------------------------------- review M3: keys address only listed rooms
-def _restricted(rooms=(), missions=()):
+def _restricted(rooms=()):
     from herdr_engineering.control_plane.ingest import IngestService
     repo = ControlPlaneRepo()
-    svc = IngestService(repo, key_scopes={WRITER["id"]: {"rooms": frozenset(rooms), "missions": frozenset(missions)}})
+    svc = IngestService(repo, key_scopes={WRITER["id"]: {"rooms": frozenset(rooms)}})
     return repo, svc, Feed(svc)
 
 
@@ -549,15 +549,15 @@ def test_a_key_without_a_list_writes_only_org_and_private(fab):
     put(f, "task:op", "room", principal=OPERATOR, room_id=fab.room)
 
 
-def test_a_key_may_address_only_its_listed_rooms_and_missions(fab):
-    repo, _, f = _restricted(rooms=["room-a"], missions=["m-1"])
+def test_a_key_may_address_only_its_listed_rooms(fab):
+    repo, _, f = _restricted(rooms=["room-a"])
     put(f, "agent:a", "room", room_id="room-a")
     with pytest.raises(PermissionError):
         put(f, "agent:b", "room", room_id="room-b")
     with pytest.raises(PermissionError):
         put(f, "agent:c", "room")                                       # bare room scope is not on the list either
-    put(f, "agent:m", "mission", room_id="room-a", mission_id="m-1")
-    for ctx in ({"room_id": "room-a", "mission_id": "m-2"}, {"room_id": "room-b", "mission_id": "m-1"},
+    put(f, "agent:m", "room", room_id="room-a")
+    for ctx in ({"room_id": "room-a", "mission_id": "m-1"}, {"room_id": "room-a", "mission_id": "m-2"}, {"room_id": "room-b", "mission_id": "m-1"},
                 {"mission_id": "m-1"}):
         with pytest.raises(PermissionError):
             put(f, "agent:x", "mission", **ctx)
@@ -574,7 +574,7 @@ def test_key_scopes_come_from_operator_yaml_config_and_the_http_refusal_is_typed
     from herdr_engineering.control_plane.api import ControlPlaneServer
     keys = {"in-" + "a": "ingest", "in-" + "b": "ingest"}
     server = ControlPlaneServer(ControlPlaneRepo(), api_keys=keys,
-                                lineage_key_scopes={"in-" + "a": {"rooms": ["room-a"], "missions": []}})
+                                lineage_key_scopes={"in-" + "a": {"rooms": ["room-a"]}})
     threading.Thread(target=server.serve, daemon=True).start()
     server.wait_until_ready()
     try:

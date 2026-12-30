@@ -56,11 +56,11 @@ class Feed:
 
 
 class _AnyKey:
-    """Test double for control_plane.lineage_key_scopes: every key may address any room/mission."""
+    """Test double for control_plane.lineage_key_scopes: every key may address any room."""
 
     @staticmethod
     def get(_id, default=None):
-        return {"rooms": ("*",), "missions": ("*",)}
+        return {"rooms": ("*",)}
 
 
 def make():
@@ -411,7 +411,7 @@ def http():
     keys = {"op-" + "k": "operator", "vw-" + "k": "viewer", "in-" + "k": "ingest"}
     # the ingest key is explicitly allowed to address any room (operator YAML control_plane.lineage_key_scopes)
     server = ControlPlaneServer(ControlPlaneRepo(), api_keys=keys,
-                                lineage_key_scopes={"in-" + "k": {"rooms": ["*"], "missions": ["*"]}})
+                                lineage_key_scopes={"in-" + "k": {"rooms": ["*"]}})
     threading.Thread(target=server.serve, daemon=True).start()
     server.wait_until_ready()
     base = f"http://127.0.0.1:{server.port}"
@@ -472,10 +472,9 @@ def test_rebuild_from_durable_rows_equals_live_state():
     """Restart path: fabric_events rows -> bridge._rebuild_events -> import_state."""
     import asyncio
 
-    from tests.control_plane.test_envelope_v2 import V2Conn
-
     from herdr_engineering.control_plane import bridge
     from herdr_engineering.control_plane.sink import DurableEventSink
+    from tests.control_plane.test_envelope_v2 import V2Conn
 
     conn = V2Conn()
     repo = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=asyncio.run))
@@ -714,7 +713,8 @@ def test_wildcard_remove_is_commutative_and_does_not_leak_reason():
     f = Feed(svc)
     f.node("review:a")
     f.node("pr:1")
-    E = lambda c: {"edge_type": "reviewed", "from_id": "review:a", "to_id": "pr:1", "attrs": {"commit": c}}
+    def E(c):
+        return {"edge_type": "reviewed", "from_id": "review:a", "to_id": "pr:1", "attrs": {"commit": c}}
     f.send("edge.add", E("c1"), entity_id="A")
     ops = Feed(svc, source="ops")
     ops.send("edge.remove", {"edge_type": "reviewed", "from_id": "review:a", "to_id": "pr:1",
@@ -796,7 +796,7 @@ def test_attrs_caps_are_cumulative_not_per_event():
     g = Feed(svc, source="big")
     with pytest.raises(ValueError, match="total size"):
         for i in range(10):
-            g.node("task:big", attrs={"k%d" % i: "x" * 5000})
+            g.node("task:big", attrs={f"k{i}": "x" * 5000})
     with pytest.raises(ValueError, match="too many attrs|total size"):
         f.edge("dependency", "task:x", "task:y", {f"e{i}": "x" * 100 for i in range(64)})
         f.edge("dependency", "task:x", "task:y", {f"f{i}": "x" * 100 for i in range(64)})
@@ -1588,7 +1588,7 @@ def test_commons_field_visibility_is_per_writer_in_both_directions():
         assert g.get_node(A, "pr:p")["node"]["attrs"]["z"] == "secret-a"
     # an operator-only scope is gated by the same rule
     fv.node("pr:q", scope="org", label="q")
-    fa.node("pr:q", scope="mission", label="ops-only")
+    fa.node("pr:q", scope="room", label="ops-only")
     assert "ops-only" not in _view_json(repo.graph, OTHER, "pr:q")
     assert "ops-only" in _view_json(repo.graph, OPERATOR, "pr:q")
 
@@ -1726,7 +1726,7 @@ def test_property_hidden_writers_never_change_what_a_reader_sees_of_commons():
         for step in range(40):
             who = rng.choice(names + ["victim"])
             node = rng.choice(["pr:1", "pr:2", "commit:c1"])
-            scope = "private" if who == "victim" else rng.choice(["org", "org", "mission"])
+            scope = "private" if who == "victim" else rng.choice(["org", "org", "room"])
             attrs = {rng.choice("xyz"): rng.choice("pqr")}
             script.append((who, node, scope, attrs))
 
@@ -1797,7 +1797,7 @@ def test_admission_limit_errors_do_not_depend_on_hidden_writers():
         feed_for(svc, "x", P("x")).edge("produced", "commit:c", "pr:p", nodes=False)
     assert str(ei.value) == "lineage object limit reached"
     # a commons attr overflow caused by other (possibly hidden) writers says the same
-    fo = feed_for(svc, "o", P("o"))
+    feed_for(svc, "o", P("o"))
     with pytest.raises(ValueError) as ei2:
         for i in range(40):
             feed_for(svc, f"big{i}", P(f"big{i}")).node("pr:q", scope="private",

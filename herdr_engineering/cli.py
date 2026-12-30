@@ -4992,7 +4992,7 @@ def _self_report_services(repo, *, host_id, web_port, dsn=None,
     """Register the control-plane's own stack services (idempotent).
 
     The Services page is otherwise dead in production: the herdr plugin emits
-    only host/mission/session events and nothing reports services. Self-
+    only host/session events and nothing reports services. Self-
     reporting the stack makes the page show real data, and ``upsert_service``
     keys by (host, name) so restarting the web never duplicates a row.
     """
@@ -5192,13 +5192,13 @@ def _cmd_cp_web(args) -> int:
             return _store.secure_section("control_plane").get("federation")     # raises while the file is unusable
         raw_scopes = cp.get("lineage_key_scopes") or {}
         if not isinstance(raw_scopes, dict):
-            raise SystemExit("fleet config control_plane.lineage_key_scopes must map an api key to {rooms: [...], missions: [...]}")
+            raise SystemExit("fleet config control_plane.lineage_key_scopes must map an api key to {rooms: [...]}")
         for key, allow in raw_scopes.items():
-            if (str(key) not in (api_keys or {}) or not isinstance(allow, dict) or set(allow) - {"rooms", "missions"}
-                    or not all(isinstance(allow.get(n, []), list) and all(isinstance(v, str) and v for v in allow.get(n, []))
-                               for n in ("rooms", "missions"))):
+            if (str(key) not in (api_keys or {}) or not isinstance(allow, dict) or set(allow) - {"rooms"}
+                    or not isinstance(allow.get("rooms", []), list)
+                    or not all(isinstance(v, str) and v for v in allow.get("rooms", []))):
                 raise SystemExit("fleet config control_plane.lineage_key_scopes: each entry must name a configured api key "
-                                 "and hold only rooms/missions lists of non-empty strings")
+                                 "and hold only a rooms list of non-empty strings")
         if any((api_keys or {}).get(str(k)) == "operator" for k in raw_scopes):
             raise SystemExit("fleet config control_plane.lineage_key_scopes: an entry names an operator-role key; operator keys "
                              "are not restricted, so the entry would silently do nothing. Remove it or use a non-operator key")

@@ -565,12 +565,11 @@ class ControlPlaneServer:
         self._build_assistant_apps(assistant_apps_dsn)
         self._build_reminders(assistant_apps_dsn)
         from .ingest import IngestService
-        # operator YAML: {api key: {rooms: [...], missions: [...]}} -> principal ids (the key itself is never kept)
+        # operator YAML: {api key: {rooms: [...]}} -> principal ids (the key itself is never kept)
         scopes = {}
         for key, allow in (lineage_key_scopes or {}).items():
             digest = hashlib.sha256(str(key).encode()).hexdigest()[:12]
-            scopes[f"key:{digest}"] = {"rooms": frozenset(allow.get("rooms") or ()),
-                                       "missions": frozenset(allow.get("missions") or ())}
+            scopes[f"key:{digest}"] = {"rooms": frozenset(allow.get("rooms") or ())}
         self.ingest = IngestService(repo, key_scopes=scopes, system_graph=system_graph)
         # ADR-0008 P1: hot `control_plane.federation` section (None = off). Nothing mints a peer principal yet.
         self.ingest.peer_source = federation_source
@@ -1395,11 +1394,8 @@ class ControlPlaneServer:
         """Ingest one envelope the HCN service built for an external agent. The principal's allowed room is
         registered from the envelope's own room (which the service took from the enrollment), so the
         existing per-principal scope check applies unchanged."""
-        # a room service (T14 consultation thread) writes under the subject's mission label: the envelope's own
-        # mission id, which the service took from the node's scope, is the one mission it may address
-        mission = envelope.get("mission_id") if str(principal["id"]).startswith("collab:room:") else None
         self.ingest.key_scopes[principal["id"]] = {
-            "rooms": frozenset({envelope["room_id"]}), "missions": frozenset({mission} if mission else ())}
+            "rooms": frozenset({envelope["room_id"]})}
         return self.ingest.ingest(envelope, principal, valid=valid)
 
     def _start_review_gate(self, repo, fleet_config):

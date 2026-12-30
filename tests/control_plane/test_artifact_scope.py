@@ -28,7 +28,7 @@ ACL_OWNER, ACL_READER = "api-key:aaaaaaaaaaaa1111:agent", "api-key:bbbbbbbbbbbb2
 def version(n, parent=None, **extra):
     return {"version_id": f"ver_{n}", "artifact_id": "art_1", "version_number": n, "parent_version_id": parent,
             "output_manifest": [{"sha256": DIGEST, "storage_key": f"sha256/bb/bb/{DIGEST}", "name": "p.png"}],
-            "mission_id": "m1", **extra}
+            "session_id": "s1", **extra}
 
 
 class World:
@@ -55,12 +55,12 @@ def test_id_mapping():
     assert artifact_id_of("pr:github.com/o/r#1") is None
 
 
-def test_gated_scope_is_org_or_the_named_room_or_mission_and_ungated_stays_private():
+def test_gated_scope_is_org_or_the_named_room_and_ungated_stays_private():
     assert visibility_fields(gated=False, room_id="r1") == {"visibility_scope": "private"}
     assert visibility_fields(gated=True) == {"visibility_scope": "org"}
     assert visibility_fields(gated=True, room_id="r1") == {"visibility_scope": "room", "room_id": "r1"}
-    assert visibility_fields(gated=True, room_id="r1", mission_id="m1") == {
-        "visibility_scope": "mission", "room_id": "r1", "mission_id": "m1"}
+    with pytest.raises(TypeError):
+        visibility_fields(gated=True, room_id="r1", mission_id="m1")
     assert install_gate(ControlPlaneRepo().graph, None) is None
 
 
@@ -105,7 +105,7 @@ def test_revoke_and_expiry_narrow_on_the_next_read_and_after_rebuild():
 
 def test_neighborhood_and_edges_do_not_leak_an_unreadable_artifact():
     w = World()
-    w.commit(1)                                         # produced edge from mission:m1
+    w.commit(1)                                         # produced edge from the session
     assert w.repo.graph.neighborhood(OWNER, "artifact:art_1", depth=1)["nodes"]
     with pytest.raises(KeyError):
         w.repo.graph.neighborhood(STRANGER, "artifact:art_1", depth=1)
@@ -122,7 +122,7 @@ def test_person_principal_needs_an_explicit_acl_grant():
     w = World()
     w.commit(1)
     person = {"kind": "member", "id": "user:alice", "authenticated_by": "collab",
-              "access": {"rooms": frozenset(), "room_ws": frozenset(), "room_missions": frozenset()}}
+              "access": {"rooms": frozenset(), "room_ws": frozenset()}}
     # org-labelled lineage is never readable by a person, whatever the ACL says: fail closed
     w.acl.grant("art_1", "user:alice", {"read"})
     assert not w.sees(person)
@@ -133,7 +133,7 @@ def test_room_context_label_reaches_room_members_and_the_acl_still_gates():
     w.scope = visibility_fields(gated=True, room_id="r1")
     assert w.commit(1)["scope"] == {"visibility_scope": "room", "room_id": "r1"}
     member = {"kind": "member", "id": "user:alice", "authenticated_by": "collab",
-              "access": {"rooms": frozenset({"r1"}), "room_ws": frozenset(), "room_missions": frozenset()}}
+              "access": {"rooms": frozenset({"r1"}), "room_ws": frozenset()}}
     assert not w.sees(member)                           # room member, not on the ACL
     w.acl.grant("art_1", "user:alice", {"read"})
     assert w.sees(member)                               # both the room label and the ACL agree

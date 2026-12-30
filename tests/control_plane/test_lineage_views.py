@@ -46,7 +46,7 @@ def edge(f, etype, a, b, attrs=None, scope="room", nodes=True, **ctx):
 
 
 def node(f, nid, scope="room", state=None, label=None, attrs=None, **ctx):
-    """Upsert with the room/mission context in the ENVELOPE (where scopes are resolved)."""
+    """Upsert with the room context in the ENVELOPE (where scopes are resolved)."""
     f.known.add(nid)
     body = {"node_type": nid.split(":")[0], "node_id": nid, "label": label, "state": state, "attrs": attrs}
     return f.send("node.upsert", {k: v for k, v in body.items() if v is not None}, scope, **ctx)

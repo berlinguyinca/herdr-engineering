@@ -561,7 +561,7 @@ def test_keyed_http_delivery_is_pinned_to_the_target_owner_and_acks_are_authenti
     svc.steering = normalize_steering(ON)
     keys = {"in-" + "a": "ingest", "in-" + "b": "ingest", "view-" + "k": "viewer"}
     server = ControlPlaneServer(ControlPlaneRepo(), api_keys=keys, collab=svc,
-                                lineage_key_scopes={"in-" + "a": {"rooms": ["*"], "missions": ["*"]}})
+                                lineage_key_scopes={"in-" + "a": {"rooms": ["*"]}})
     threading.Thread(target=server.serve, daemon=True).start()
     server.wait_until_ready()
 
