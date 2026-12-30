@@ -253,7 +253,7 @@ function weekRow(item, m) {
     <span class="ov-tag ${attention ? 'ov-alert' : ''}">${esc(LIFECYCLE_LABEL[item.lifecycle] || item.lifecycle)}<br>${detailToggle(item, m.detailIds.has(item.work_id))}</span>${m.detailIds.has(item.work_id) ? weekDetails(item, m.timeZone) : ''}</li>`;
 }
 const detailToggle = (item, open) => `<button type="button" class="hd-btn hd-btn--quiet hd-btn--sm wk-detail-toggle" data-week-detail="${esc(item.work_id)}" aria-expanded="${open}" aria-controls="wk-d-${esc(domId(item.work_id))}">${open ? 'Hide details' : 'Details'}</button>`;
-const domId = value => String(value).replace(/[^A-Za-z0-9_-]/g, '_');
+const domId = value => encodeURIComponent(value);
 const stampIn = (iso, timeZone) => { try { return new Intl.DateTimeFormat('en-CA', {timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}).format(new Date(iso)); } catch { return String(iso); } };
 // Only fields that exist on the WorkSummary: lifecycle, coverage, timestamps, evidence entries, links, session ids.
 function weekDetails(item, timeZone) {

@@ -309,3 +309,11 @@ test('stale history after reassignment counts one start and preserves unrelated 
  assert.equal(model.week.started.coverage,'partial');
  assert.equal(model.groups[0].items[0].work_id,'session:new/agent%2Fone');
 });
+
+test('expanded weekly details have distinct targets for escaped and literal punctuation',()=>{
+ const sessions=[agent('a/b'),agent('a_2Fb')];
+ const html=render({sessions,weekDetails:['session:a%2Fb','session:a_2Fb']});
+ const controls=[...html.matchAll(/aria-controls="(wk-d-[^"]+)"/g)].map(m=>m[1]);
+ assert.equal(new Set(controls).size,2);
+ for(const id of controls)assert.equal(html.split('id="'+id+'"').length,2);
+});
