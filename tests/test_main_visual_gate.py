@@ -60,3 +60,23 @@ def test_pinned_tip_detected_independently_of_local_tracking_refs(tmp_path, monk
     assert not needs(tip, tip)
     for ref in ("main", "origin/main", "refs/heads/main", "refs/remotes/origin/main"):
         assert needs(tip, ref)
+
+
+def test_unrelated_checkout_cannot_change_the_source_of_main(tmp_path, monkeypatch):
+    import subprocess
+
+    from tests.deploy_visual_source import URL, published_main
+
+    needs = runpy.run_path(str(CHECK))["needs_verification"]
+    tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    published_main(tmp_path, ROOT, "HEAD")
+    other = tmp_path / "other"
+    other.mkdir()
+    published_main(other, ROOT, "HEAD^")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(other)
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "config", f"url.{other}/upstream.git.insteadOf", URL], check=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(other / ".gitconfig"))
+    assert needs(tip, tip)

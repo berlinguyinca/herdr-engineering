@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -72,6 +73,15 @@ def needs_verification(commit: str, ref: str | None) -> bool:
     # Discover main without updating any local refs, even under --no-fetch.
     line = subprocess.check_output(
         ["git", "ls-remote", "--exit-code", f"https://github.com/{REPO}.git", "refs/heads/main"],
+        # Never discover Git configuration in the caller's checkout or via
+        # inherited Git-specific overrides. Only the operator's home is trusted.
+        cwd="/",
+        env={
+            "HOME": os.environ["HOME"],
+            "PATH": os.environ["PATH"],
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        },
         text=True,
         timeout=20,
         stderr=subprocess.DEVNULL,
