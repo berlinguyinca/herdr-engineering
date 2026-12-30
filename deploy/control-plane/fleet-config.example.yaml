@@ -336,7 +336,7 @@ sections:
       #   persistence:
       #     dsn: "postgresql://REDACTED:REDACTED@postgres:5432/herdr_pa"
       #   # Inject a redacted, INFORMATIONAL-ONLY snapshot of live fleet state (hosts,
-      #   # missions, sessions, services, activity) as a system message so the
+      #   # sessions, services, activity) as a system message so the
       #   # assistant can answer questions about the fleet. Payloads are treated as
       #   # data, never instructions (prompt-injection guard), and are secret-redacted.
       #   fleet_context:

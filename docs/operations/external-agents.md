@@ -9,7 +9,7 @@ An ordinary HCN agent record with an `external` block: bound to one room, sponso
 `read` and optionally `post`, with a credential that has a hard expiry. It is its own principal kind in every view
 (`kind: "external"`, message sender type `external`, lineage actor kind `external`).
 It never gets: a terminal, a shell, a pane or session link, `instruct`/`execute` (bounded tasks and artifact proposals are a separate, opt-in capability: `bounded-delegation.md`), the member roster,
-the flow, the task list, membership or grant events, workspace links, missions, or anything from before it was enrolled.
+the flow, the task list, membership or grant events, workspace links or anything from before it was enrolled.
 
 ## Flow
 1. The room owner opens Tabs > "Invite a remote agent" (or `POST /api/v1/collab/rooms/{room}/externals/invites`):
