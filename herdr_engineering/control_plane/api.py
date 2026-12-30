@@ -326,6 +326,7 @@ class ControlPlaneServer:
                  public_port=None, public_host=None, collab_only=False,
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
+                 policy_class_owner=None,
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
@@ -601,6 +602,8 @@ class ControlPlaneServer:
                     for key, role in self._keys.items())):
             raise ValueError("watcher_stop_owner must identify a configured operator")
         self.watcher_stop_owner = watcher_stop_owner
+        from .class_lifecycle import check_owner
+        self.policy_class_owner = check_owner(policy_class_owner, self._keys)
         self.api_key = api_key  # kept for backward compat / introspection
         self.allow_open = allow_open
         # One person on a private tailnet: the open listener's caller is trusted as the operator for the assistant's
@@ -2214,6 +2217,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 # (Tailnet trust boundary); the fail-closed guard enforces this
                 return "operator"
             supplied = self.headers.get("X-API-Key", "")
+            if not supplied.strip():
+                return None
             # constant-time compare to avoid a timing side channel
             for candidate, role in server._keys.items():
                 if secrets.compare_digest(supplied, candidate):
@@ -3367,6 +3372,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self._rate_limit():
                 return None
             try:
+                if resource == "policy-classes":
+                    from .class_lifecycle import route as policy_route
+                    return policy_route(self, server, parts[4:])
                 if resource == "decisions":
                     from .decision_routes import route
                     return route(self, server, parts[4:])
@@ -3779,6 +3787,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if resource == "scheduler" and parts[4:] == ["capacity"]:
                 from .cluster_reservations import route as capacity_route
                 return capacity_route(self, server)
+            if resource == "scheduler" and parts[4:] == ["accounting"]:
+                from .pipeline_accounting import route as accounting_route
+                return accounting_route(self, server)
             if resource == "scheduler":
                 if len(parts) == 4:
                     return self._json({**server.scheduler.overview(), "admission_enabled": server.scheduler_admission})
@@ -4045,11 +4056,15 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if len(parts) > 4 and parts[4] == "stream":
                     return self._sse()
                 if len(parts) == 4:
-                    # per-entity stream: /api/v1/events?entity_type=mission&entity_id=m1
+                    # Per-entity stream for a specific session, host or service.
                     etype = _q(self.path, "entity_type")
                     eid = _q(self.path, "entity_id")
-                    from .projection_history import hidden_history
-                    if etype and hidden_history(etype):
+                    from .projection_history import (
+                        PRIVATE_FEED_STREAMS,
+                        hidden_history,
+                        private_activity,
+                    )
+                    if etype and (hidden_history(etype) or etype.casefold() in PRIVATE_FEED_STREAMS):
                         return self._json({'error':'not found'},404)
                     if etype == "lineage":
                         return self._json({"error": "not found"}, 404)  # read via the scope-checked /api/v1/graph
@@ -4078,8 +4093,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                         except ValueError as exc:
                             return self._json({"error": str(exc)},
                                               409 if str(exc) == "staleHistoryCursor" else 400)
-                        return self._json({**page, "events": [_redact_event(event) for event in page["events"]]})
-                    return self._json({"events": [_redact_event(event) for event in r.stream(etype, eid)]})
+                        return self._json({**page, "events": [_redact_event(event) for event in page["events"] if not private_activity(event)]})
+                    return self._json({"events": [_redact_event(event) for event in r.stream(etype, eid) if not private_activity(event)]})
             if resource == "artifacts" and len(parts) > 5 and parts[5] == "download":
                 if not self._registry_read_ok(parts[4]):
                     return self._json({"error": "not found"}, 404)
@@ -6075,6 +6090,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if isinstance(event, dict) and event.get("entity_type") == "watcher_control":
                 from .watcher_admission import can_view
                 return can_view(self, server)
+            from .projection_history import private_activity
+            if isinstance(event, dict) and private_activity(event):
+                return False
             if isinstance(event, dict) and event.get("entity_type") == "decision_inbox":
                 from .decision_routes import operator as decision_operator
                 return decision_operator(self, server)

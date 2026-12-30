@@ -9,9 +9,9 @@ import {escapeHtml as esc} from './herdr-web-components/util.js';
 import {classifyDashboardError, dashboardErrorMessage} from './dashboard-load-state.js';
 
 export function mountEventHistory(container, client, entityType, entityId, {
-  missionTitles = async () => ({}), onStatus = () => {}, timeoutMs = 15000, slowMs = 350,
+  onStatus = () => {}, timeoutMs = 15000, slowMs = 350,
 } = {}) {
-  let disposed = false, page = null, before = null, titles = {}, latestKey = '', unseen = false;
+  let disposed = false, page = null, before = null, latestKey = '', unseen = false;
   let pinned = false, failedNavigation = null;
   let pending = null, controller = null, generation = 0, background = false, slow = false, error = '';
   const newer = [];
@@ -48,7 +48,7 @@ export function mountEventHistory(container, client, entityType, entityId, {
     if (page) {
       const previousKeys = new Set([...el('rows').children].map(child => child.dataset.key));
       const html = page.events.map(event => {
-        const description = describeEvent(event, {missionTitles: titles});
+        const description = describeEvent(event);
         return `<div class="hd-card" role="listitem" data-key="${esc(eventKey(event))}"><div class="hd-card__title">${esc(description.title)}</div><div class="hd-card__sub">${esc(description.detail)}</div><div class="hd-card__sub">seq ${esc(event.sequence ?? 'unknown')} · ${esc(formatTimestamp(event.source_timestamp))}</div></div>`;
       }).join('');
       morph(el('rows'), html);
@@ -156,9 +156,6 @@ export function mountEventHistory(container, client, entityType, entityId, {
   function visibility() {if (document.hidden) controller?.abort(); else void load(before);}
   container.addEventListener('click', click);
   document.addEventListener('visibilitychange', visibility);
-  Promise.resolve().then(missionTitles).then(value => {
-    if (!disposed) {titles = value || {}; draw();}
-  }).catch(() => {}); // Names are optional enrichment, never a history dependency.
   const ready = load(null, 'initial');
   return {ready, refresh: () => load(before), html: () => container.innerHTML,
     dispose() {disposed = true; generation++; controller?.abort();

@@ -1,7 +1,7 @@
 {
   "generatedFrom": "packages/app.js + tests/playwright/dashboard-routes.mjs",
-  "routeCount": 55,
-  "surfaceCount": 69,
+  "routeCount": 51,
+  "surfaceCount": 63,
   "navGroups": [
     "Monitor",
     "Agents",
@@ -207,7 +207,6 @@
       },
       "params": {},
       "query": {
-        "mission": "filter",
         "provider": "filter",
         "repository": "filter",
         "search": "text",
@@ -353,7 +352,6 @@
       },
       "params": {},
       "query": {
-        "mission": "",
         "provider": "",
         "repository": "",
         "search": "",
@@ -487,182 +485,6 @@
       ]
     },
     {
-      "route": "/missions",
-      "hash": "#/missions",
-      "title": "Missions",
-      "view": "viewMissions",
-      "nav": {
-        "group": "Agents",
-        "label": "Agents",
-        "entry": "/herd",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": {
-        "label": "Missions",
-        "siblings": [
-          "/herd",
-          "/missions",
-          "/handoffs",
-          "/communications"
-        ]
-      },
-      "params": {},
-      "query": {
-        "status": "sub-view selector (see subviews)",
-        "tab": "sub-view selector (see subviews)"
-      },
-      "subviews": [
-        {
-          "id": "current",
-          "label": "Current",
-          "via": {
-            "hash": "/missions"
-          }
-        },
-        {
-          "id": "unconfirmed",
-          "label": "Unconfirmed",
-          "via": {
-            "hash": "/missions?tab=unconfirmed"
-          }
-        },
-        {
-          "id": "failed",
-          "label": "Failed",
-          "via": {
-            "hash": "/missions?tab=failed"
-          }
-        },
-        {
-          "id": "finished",
-          "label": "Finished",
-          "via": {
-            "hash": "/missions?tab=finished"
-          }
-        }
-      ],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": "[data-mission-key]",
-      "surfaces": [
-        {
-          "slug": "dashboard-missions",
-          "hash": "/missions",
-          "step": "missions"
-        },
-        {
-          "slug": "dashboard-missions-finished",
-          "hash": "/missions?tab=finished"
-        }
-      ]
-    },
-    {
-      "route": "/missions/:id",
-      "hash": "#/missions/M-301",
-      "title": "Mission (recorded history)",
-      "view": "viewMission",
-      "nav": {
-        "group": "Agents",
-        "label": "Agents",
-        "entry": "/herd",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": null,
-      "params": {
-        "id": {
-          "example": "M-301",
-          "how": "a mission_id from GET /api/v1/missions; a pi:<id> key opens the live Pi mission instead (see the next row)"
-        }
-      },
-      "query": {},
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": "#mission-history details[data-history-panel]",
-      "surfaces": [
-        {
-          "slug": "dashboard-mission-detail",
-          "hash": "/missions/M-301"
-        },
-        {
-          "slug": "dashboard-mission-detail-pi",
-          "hash": "/missions/pi:M-201"
-        }
-      ]
-    },
-    {
-      "route": "/missions/:id/tests",
-      "hash": "#/missions/M-301/tests",
-      "title": "Mission tests and builds",
-      "view": "viewMissionTests",
-      "nav": {
-        "group": "Agents",
-        "label": "Agents",
-        "entry": "/herd",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": null,
-      "params": {
-        "id": {
-          "example": "M-301",
-          "how": "a mission_id from GET /api/v1/missions"
-        }
-      },
-      "query": {},
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": "#mission-tests .hd-card",
-      "surfaces": [
-        {
-          "slug": "dashboard-mission-tests",
-          "hash": "/missions/M-301/tests"
-        }
-      ]
-    },
-    {
-      "route": "/missions/:id/reviews",
-      "hash": "#/missions/M-301/reviews",
-      "title": "Mission reviews and PRs",
-      "view": "viewMissionReviews",
-      "nav": {
-        "group": "Agents",
-        "label": "Agents",
-        "entry": "/herd",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": null,
-      "params": {
-        "id": {
-          "example": "M-301",
-          "how": "a mission_id from GET /api/v1/missions"
-        }
-      },
-      "query": {},
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": "#mission-reviews .hd-card",
-      "surfaces": [
-        {
-          "slug": "dashboard-mission-reviews",
-          "hash": "/missions/M-301/reviews"
-        }
-      ]
-    },
-    {
       "route": "/herd",
       "hash": "#/herd",
       "title": "Agents",
@@ -678,7 +500,6 @@
         "label": "Agents",
         "siblings": [
           "/herd",
-          "/missions",
           "/handoffs",
           "/communications"
         ]
@@ -1549,7 +1370,6 @@
         "label": "Communications",
         "siblings": [
           "/herd",
-          "/missions",
           "/handoffs",
           "/communications"
         ]
@@ -1780,7 +1600,6 @@
       "sectionTabs": null,
       "params": {},
       "query": {
-        "mission": "filter",
         "model": "filter",
         "project": "filter",
         "window": "1h|6h|24h|7d|30d"
@@ -2064,7 +1883,6 @@
         "label": "Handoffs",
         "siblings": [
           "/herd",
-          "/missions",
           "/handoffs",
           "/communications"
         ]

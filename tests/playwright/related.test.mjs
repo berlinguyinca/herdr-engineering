@@ -1,4 +1,4 @@
-// Cross-linking: the Related panel on detail pages (mission, agent, host, service), click-through
+// Cross-linking: the Related panel on detail pages (agent, host, service), click-through
 // between them, the failed-request state, and containment at phone width.
 import { test } from 'node:test';
 import assert from 'node:assert';
@@ -94,28 +94,17 @@ async function withApp(fn, env = {}) {
 }
 
 async function openAlpha(page, base) {
-  const { missions } = await (await fetch(`${base}/api/v1/missions`)).json();
-  const alpha = missions.find((m) => m.title === 'Alpha');
-  await page.goto(`${base}/#/missions/${encodeURIComponent(alpha.mission_id)}`);
+  const {sessions} = await (await fetch(base+'/api/v1/sessions')).json();
+  const agent = sessions.find(s=>s.repository_id==='org/app');
+  await page.goto(base+'/#/herd/session/'+encodeURIComponent(agent.session_id));
 }
 
 const group = (page, title) => page.locator('.rel dt', { hasText: title }).locator('xpath=following-sibling::dd[1]');
 
-test('a mission links to its agent, host, review, pull request and CI run, and the links arrive', async () => {
+test('a session links to its host and related services', async () => {
   await withApp(async ({ page, base }) => {
     await openAlpha(page, base);
     await page.locator('.rel dl').waitFor({ timeout: 8000 });
-    for (const title of ['Agents', 'Host', 'Reviews', 'Pull requests', 'CI runs']) await group(page, title).waitFor();
-    assert.match(await group(page, 'Pull requests').textContent(), /org\/app #214.*external/);
-    const pr = group(page, 'Pull requests').locator('a[target="_blank"]');
-    assert.equal(await pr.getAttribute('href'), 'https://github.com/org/app/pull/214');
-    assert.equal(await pr.getAttribute('rel'), 'noopener noreferrer');
-    // the PR also links to its trail page (how the agents got there), an in-app route
-    assert.equal(await group(page, 'Pull requests').locator('a[data-pr-trail]').getAttribute('href'), '#/pr/org/app/214');
-    await group(page, 'Agents').locator('a').first().click();
-    await page.waitForURL(/#\/herd\/session\//);
-    await page.locator('.rel dl').waitFor({ timeout: 8000 });
-    assert.match(await group(page, 'Mission').textContent(), /Alpha/);
     await group(page, 'Host').locator('a').click();
     await page.waitForURL(/#\/hosts\/beast/);
     await group(page, 'Services').waitFor({ timeout: 8000 });
@@ -130,14 +119,6 @@ test('a mission links to its agent, host, review, pull request and CI run, and t
   });
 });
 
-test('a CI link from the mission opens the CI page filtered to that run', async () => {
-  await withApp(async ({ page, base }) => {
-    await openAlpha(page, base);
-    await group(page, 'CI runs').waitFor({ timeout: 8000 });
-    const href = await group(page, 'CI runs').locator('a').getAttribute('href');
-    assert.match(href, /^#\/ci\?search=12&repository=7$/);
-  });
-});
 
 test('a failed related request says so instead of showing nothing', async () => {
   await withApp(async ({ page, base }) => {
@@ -170,7 +151,6 @@ test('the LLM session page, a CI run and a selected project link to their neighb
     const agent = sessions.find((s) => s.repository_id === 'org/app');
     await page.goto(`${base}/#/llm/session/${encodeURIComponent(agent.session_id)}`);
     await page.locator('.rel dl').waitFor({ timeout: 8000 });
-    assert.match(await group(page, 'Mission').textContent(), /Alpha/);
     await page.goto(`${base}/#/ci?repository=7&search=12`);
     await page.locator('h1', { hasText: 'CI' }).waitFor();
     assert.match(await page.locator('.ig-note', { hasText: 'Filtered to' }).first().innerHTML(), /<a href="#\/github\?repository=7">7<\/a>/);

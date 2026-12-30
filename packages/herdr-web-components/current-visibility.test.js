@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import {reportFreshness, recordVisibility, recordOutcome, REPORT_FRESH_MS} from '../record-state.js';
 import {serviceState, selectServices, renderServiceDetails} from '../services-view.js';
 import {sessionEntries, selectSessions} from '../sessions-view.js';
-import {missionEntries, filterMissions} from '../mission-catalog-view.js';
 import {overviewModel, renderOverviewSection} from '../overview-view.js';
 
 const now=Date.parse('2026-10-20T12:00:00Z');
 const stamp=offset=>new Date(now+offset).toISOString();
-const live={mission_key:'pi:live',mission:{status:'EXECUTING'},activity_snapshot_at:stamp(-1000),freshness:{state:'live',age_seconds:1},activity:{health:'stalled'}};
 
 test('report visibility uses source time, rejects missing, malformed, and future timestamps',()=>{
   assert.equal(reportFreshness(stamp(-1000),now),'current');
@@ -43,32 +41,18 @@ test('services expire without a status update and remain inspectable through fil
 });
 test('session defaults exclude old and missing reports, while Unconfirmed remains searchable',()=>{
   const rows=[{session_id:'fresh',status:'active',updated_at:stamp(0)}, {session_id:'old',status:'active',updated_at:stamp(-REPORT_FRESH_MS-1)}, {session_id:'missing',status:'active'}, {session_id:'done',status:'closed'}];
-  const entries=sessionEntries(rows,[],now);
+  const entries=sessionEntries(rows,now);
   assert.deepEqual(selectSessions(entries).map(e=>e.id),['fresh']);
   assert.deepEqual(selectSessions(entries,{tab:'unconfirmed',search:'old'}).map(e=>e.id),['old']);
   assert.equal(selectSessions(entries,{tab:'finished'}).length,1);
-  assert.equal(selectSessions(sessionEntries(rows,[],now+REPORT_FRESH_MS+1)).length,0);
-});
-test('missions require actual fresh activity evidence and keep real stalls visible',()=>{
-  const missing={...live,mission_key:'pi:missing',activity_snapshot_at:undefined};
-  const stale={...live,mission_key:'pi:stale',activity_snapshot_at:stamp(-120000)};
-  const future={...live,mission_key:'pi:future',activity_snapshot_at:stamp(6000)};
-  const done={...stale,mission_key:'pi:done',mission:{status:'COMPLETE'}};
-  const entries=missionEntries([live,missing,stale,future,done],[{mission_id:'recorded',status:'active',updated_at:stamp(0)}],now,now);
-  assert.deepEqual(filterMissions(entries,{tab:'current'}).map(e=>e.key),['pi:live','recorded']);
-  assert.equal(entries.find(e=>e.key==='pi:live').group,'attention');
-  assert.equal(filterMissions(entries,{tab:'unconfirmed'}).length,3);
-  assert.equal(filterMissions(entries,{tab:'finished'}).length,1);
-  assert.equal(missionEntries([live],[],now,now+31000)[0].tab,'unconfirmed');
+  assert.equal(selectSessions(sessionEntries(rows,now+REPORT_FRESH_MS+1)).length,0);
 });
 test('overview current totals match catalogs and retain clear history links',()=>{
-  const data={projections:[live],sessions:[{session_id:'old',status:'active',updated_at:stamp(-REPORT_FRESH_MS-1)}],services:[{service_id:'old',catalog:{scope:'herdr'},status:'healthy',updated_at:stamp(-REPORT_FRESH_MS-1)}]};
+  const data={sessions:[{session_id:'old',status:'active',updated_at:stamp(-REPORT_FRESH_MS-1)}],services:[{service_id:'old',catalog:{scope:'herdr'},status:'healthy',updated_at:stamp(-REPORT_FRESH_MS-1)}]};
   const model=overviewModel(data,now,now);
   assert.equal(model.sessions.current.length,0);
   assert.equal(model.sessions.unconfirmed.length,1);
   assert.equal(model.services.current,0);
-  assert.equal(model.missions.current.length,1);
-  assert.equal(overviewModel(data,now,now+31000).missions.current.length,0);
   const html=renderOverviewSection('sessions',data,{sessions:{loaded:true}},now,now);
   assert.match(html,/#\/herd\?tab=unconfirmed/);
   assert.doesNotMatch(html,/#\/herd\/session\/old/);
@@ -103,22 +87,6 @@ test('main service catalog requires confirmed HerdR origin and keeps host listen
   assert.deepEqual(selectServices(rows,{scope:'local',now}).map(s=>s.service_id),['invalid','legacy','unassigned']);
   assert.equal(overviewModel({services:rows},now,now).services.current,1);
   assert.match(renderOverviewSection('services',{services:rows},{services:{loaded:true}},now,now),/#\/system-services/);
-});
-
-test('native open mission phases remain Current only with recent reports',()=>{
-  for(const phase of ['specification','implementation','review','repair','validation','pr']) {
-    for(const lifecycle of [{status:phase},{stage:phase}]) {
-      const record={mission_id:`mission-${phase}`,updated_at:stamp(0),...lifecycle};
-      assert.equal(recordVisibility(record,now),'current',phase);
-      const fresh=missionEntries([],[record],now,now)[0];
-      assert.equal(fresh.tab,'current');
-      assert.equal(fresh.group,'recorded');
-      const old=missionEntries([],[record],now,now+REPORT_FRESH_MS+1)[0];
-      assert.equal(old.tab,'unconfirmed');
-      assert.equal(recordOutcome(record),'current');
-    }
-  }
-  assert.equal(recordVisibility({status:'napping',updated_at:stamp(0)},now),'unconfirmed');
 });
 
 test('fresh legacy heartbeats cannot revive an expired or missing HerdR listener observation',()=>{

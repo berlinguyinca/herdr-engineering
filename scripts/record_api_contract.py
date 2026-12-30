@@ -79,8 +79,14 @@ def capture(dsn: str, as_of: float) -> dict:
     repo = ControlPlaneRepo(now=lambda: as_of)
     try:
         load_into(repo, source)
+        # Session streams can retain just the head. History routes still
+        # depend on the source's connection and event loop during capture.
+        return _record_restored(repo)
     finally:
         source.close()
+
+
+def _record_restored(repo: ControlPlaneRepo) -> dict:
     viewer = secrets.token_hex(32)
     app = ControlPlaneServer(repo, host="127.0.0.1", port=0, api_keys={viewer: "viewer"})
     # Bind synchronously and run the actual request handler without starting

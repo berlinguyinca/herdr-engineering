@@ -17,7 +17,7 @@ Phases (each lists only items that exist; a phase with no evidence says so and w
 Attribution is by evidence only. A handoff attaches by an explicit ``session_id``, or by an ``agent_id`` that belongs to exactly one
 known session (this one); a handoff that names neither on a side leaves that side's counts unknown (null), because it may be this
 agent's. A review attaches by ``session_id``; a commit or PR by ``session_commits``' rules (commit, branch+window). Agents that
-merely share the mission are ``hints`` and never feed a number in ``learning_record``. A pull request's signals cover every agent on
+merely share the workspace are ``hints`` and never feed a number in ``learning_record``. A pull request's signals cover every agent on
 that PR; they are carried only when the PR trail itself lists this agent.
 
 Derived, and labelled so:
@@ -383,11 +383,11 @@ def build(session, *, sessions, view, pull_requests, handoffs, handoffs_truncate
                "ci": "ok" if ci_ok else "unavailable", "tools": tool_state, "event_stream": stream_state}
 
     # ---- assigned
-    mission = _text(session.get("mission_id"), 160)
+    workspace = _text(session.get("workspace_id"), 160)
     record = {"kind": "session_record", "at": _iso(session.get("created_at")), "rule": "session_record", "session_id": _text(sid, 160),
               "name": _text(session.get("name") or session.get("title") or session.get("display_name")), "role": _text(session.get("agent_role"), 80),
               "runtime": _text(session.get("runtime"), 40), "model": _text(session.get("model"), 80), "host_id": _text(session.get("host_id"), 80),
-              "mission_id": mission, "branch": _text(_branch(session.get("branch")), 200), "repository": _text(session.get("repository_id"), 200),
+              "workspace_id": workspace, "branch": _text(_branch(session.get("branch")), 200), "repository": _text(session.get("repository_id"), 200),
               "parent_session_id": _text(session.get("parent_session_id"), 160)}
     assigned_items = [record, *({"kind": "handoff_in", **h} for h in ins[:MAX_HANDOFFS])]
     if handoff_state == "unavailable":
@@ -547,10 +547,14 @@ def build(session, *, sessions, view, pull_requests, handoffs, handoffs_truncate
         "outcome": outcome_sig,
     }
 
-    hints = [{"session_id": _text(s.get("session_id"), 160), "name": _text(s.get("name") or s.get("title")), "status": _text(s.get("status"), 40)}
-             for s in sessions if mission and s.get("mission_id") == session.get("mission_id") and s.get("session_id") != sid][:10]
+    hints = [{"session_id": s["session_id"], "name": _text(s.get("name") or s.get("title")), "status": _text(s.get("status"), 40)}
+             for s in sessions if workspace and isinstance(s.get("session_id"), str)
+             and 0 < len(s["session_id"]) <= 300 and s["session_id"] != sid
+             and _text(s["session_id"], 300) == s["session_id"]
+             and all(isinstance(session.get(k), str) and session[k].strip() and s.get(k) == session[k]
+                     for k in ("workspace_id", "host_id", "herdr_session"))][:10]
     return {"session_id": _text(sid, 160), "sources": sources, "phases": phases, "learning_record": record_out,
-            "hints": {"mission_id": mission, "same_mission_sessions": hints, "note": "Agents that share this mission are a hint only; they feed no number."},
+            "hints": {"workspace_id": workspace, "same_workspace_sessions": hints, "note": "Agents that share this workspace are a hint only; they feed no number."},
             "derived": {"retries": "A call whose agent, tool and arguments equal an earlier call that ended in an error.",
                         "restarts": "A move from a terminal status to a non-terminal one, in the recorded sequence.",
                         "runs": f"Tool calls separated by more than {int(RUN_GAP.total_seconds() // 60)} minutes of silence."},

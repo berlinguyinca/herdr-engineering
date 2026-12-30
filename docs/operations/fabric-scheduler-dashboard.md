@@ -73,6 +73,24 @@ Rollback the UI increment by reverting its commit. Policy changes are durable;
 restore an earlier mode through the API/UI with the current expected revision
 rather than deleting receipts. Reverting UI code does not revert saved policy.
 
+## Verify a placement preview
+
+On Scheduling, check the admission status and enter a request ID, family,
+CPU count and memory. Select **Preview automatic placement**. A proposed
+host is a simulation. If no host qualifies, read the rejection codes before
+changing the request. Editing an input clears the result. Neither outcome
+submits a request or starts a process. Confirm that preview IDs do not
+appear in the queue or history.
+
+The admission flag gates HTTP reservations and their execution claims.
+The placement preview remains available when admission is disabled.
+The adapter registry has a reservation step, but the production server
+does not construct that registry for every launch. Collaboration spawns
+use their own slots and throttles. A task claim, an assistant runtime
+claim, or a host heartbeat does not prove a scheduler reservation.
+Keep automatic native placement deferred until the operator accepts
+the launch and recovery coverage tracked in [#290](https://github.com/berlinguyinca/herdr-engineering/issues/290).
+
 ## Slurm reservations
 
 Open **Scheduling → Slurm reservations** after migration 0074. This ledger
@@ -104,3 +122,33 @@ connection. Only a new successful hold permits a first attempt. After an
 uncertain submission, reconcile the actual job before releasing its hold
 or issuing another operation. Use `release` only after confirming the work
 ended or never started. No external launcher is enabled by this change.
+
+## Pipeline session accounting
+
+Migration 0079 adds the session ledger for the nightly pipeline. A trusted local
+caller records with `pipeline_accounting.start` and `pipeline_accounting.record`,
+each on one independent database connection. Nothing writes to it yet, and it never
+starts, stops, merges or reverts anything.
+
+- A session holds its agent, role, pool, cluster and job, room, Herdr session,
+  worktree reference, branch, repository, issue and task. References are short
+  identifiers. Paths, addresses, URLs and credentials are refused.
+- Repeating an identical receipt returns `False` and changes nothing. The same
+  receipt with other details raises `Conflict`.
+- After a session ends, only verdicts, one merge and one revert are accepted, plus
+  late receipts for activity that happened before the end.
+- `for_issue` lists the sessions of an issue. `history` returns one session with
+  its receipts in the order they happened.
+
+`GET /api/v1/scheduler/accounting` returns the aggregates to operators:
+
+| Field | Meaning |
+| --- | --- |
+| `live` | Sessions with no recorded end |
+| `reverts` | Merges of the last 7 days and how many of those were reverted |
+| `judges` | Verdicts and FAIL rate by task type over 28 days |
+| `failures` | Reaps and failed ends by cause and Pacific week over 12 weeks |
+| `claude_nights` | Recorded Claude tokens for the last 7 nights, noon to noon Pacific |
+
+A rate of `null` means nothing was observed. A night missing from `claude_nights`
+has no usage receipt, which is different from a night with 0 tokens.

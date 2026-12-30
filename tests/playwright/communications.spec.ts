@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 test("agent section navigation fits a phone viewport", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto("/#/missions");
+  await page.goto("/#/herd");
   await expect(
     page.locator("#subnav").getByRole("link", { name: "Communications" }),
   ).toBeVisible();
@@ -99,4 +99,29 @@ test("real dashboard shows communication history, links, redaction and distinct 
         ],
       }),
     );
+});
+
+for (const [name, selector] of [
+  ["lineage", '[data-lineage-agent="sender"]'],
+  ["usage", '[data-session-id="sender"] [data-llm-link]'],
+  ["detail", '[data-session-id="sender"] [data-session-link]'],
+] as const) test(`a late handoff preserves keyboard focus on ${name}`, async ({ page }) => {
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => { resume = resolve; });
+  await page.route("**/api/v1/handoffs/tree", async route => {
+    await ready;
+    await route.continue();
+  });
+  try {
+    await page.goto("/#/herd");
+    const sender = page.locator(selector);
+    await sender.focus({timeout: 5000});
+    await expect(sender).toBeFocused();
+    await expect(page.locator(".al-handoff")).toHaveCount(0);
+    resume();
+    await expect(page.locator(".al-handoff")).toHaveCount(1);
+    await expect(sender).toBeFocused();
+  } finally {
+    resume();
+  }
 });

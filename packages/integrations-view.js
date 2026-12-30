@@ -46,7 +46,7 @@ export function integrationEntries(data={},kind='ci') {
     id:kind==='reviews' ? String(record.review_id || record.id || '') : ciRunKey(record),
     tab:integrationOutcome(record,kind),
     project:short(record.project_id || record.project || record.repository) || 'Project not reported',
-    search:[record.title,record.provider_url,record.repository,record.repository_id,record.project_id,record.project,record.branch,record.revision,record.commit_sha,record.run_number,record.review_id,record.status,record.state,record.mission_id,record.session_id].filter(v=>v!=null).join(' ').toLowerCase(),
+    search:[record.title,record.provider_url,record.repository,record.repository_id,record.project_id,record.project,record.branch,record.revision,record.commit_sha,record.run_number,record.review_id,record.status,record.state,record.session_id].filter(v=>v!=null).join(' ').toLowerCase(),
   })).sort((a,b)=>integrationTimestamp(b.record.updated_at || b.record.created_at)-integrationTimestamp(a.record.updated_at || a.record.created_at));
 }
 const canonicalProvider = value => {
@@ -54,12 +54,11 @@ const canonicalProvider = value => {
   try {const url=new URL(provider);return url.origin+url.pathname.replace(/\/+$/,'');}
   catch {return provider;}
 };
-export function selectIntegrations(entries,{tab='current',search='',repository='',provider='',mission='',session='',branch='',days=0,scope='all',start=null,end=null,project=null,mode='days',run_number=null}={}) {
+export function selectIntegrations(entries,{tab='current',search='',repository='',provider='',session='',branch='',days=0,scope='all',start=null,end=null,project=null,mode='days',run_number=null}={}) {
   const terms=search.toLowerCase().trim().split(/\s+/).filter(Boolean),providerKey=canonicalProvider(provider);
   const now=Date.now();
   const eligible=entries.filter(e=>(!project||ciProjectKey(e.record)===ciProjectKey(project)) && (!providerKey || canonicalProvider(e.record.provider_url)===providerKey) && (!repository || e.record.repository===repository || e.record.repository_id===repository || String(e.record.provider_repo_id)===repository)
     && (!branch || e.record.branch===branch) && ciRunInScope(e.record,scope,e.record)
-    && (!mission || (e.record.mission_key || e.record.mission_id)===mission || records(e.record.related_missions).some(r=>(r.mission_key || r.mission_id)===mission))
     && (!session || e.record.session_id===session || records(e.record.related_sessions).some(r=>r.session_id===session)) && terms.every(t=>e.search.includes(t)));
   const selected=new Set(ciSelectRunWindow(eligible.map(e=>e.record),{days,start,end,mode,run_number},now));
   return eligible.filter(e=>selected.has(e.record)&&(tab==='all'||e.tab===tab));
@@ -82,7 +81,7 @@ const external = (url,label) => {
 };
 // failed: the first load failed (its message shows in [data-ig-error]), so no skeleton is left behind.
 export function integrationHealth(data,kind='ci',{failed=false}={}) {
-  if (!data) return failed ? '' : skeleton(kind==='ci'?'CI runs':'reviews',{rows:1,height:20,inStatus:true});
+  if (!data) return failed ? '' : skeleton(kind==='ci'?'CI runs':'reviews',{rows:1,height:36,inStatus:true});
   const labels={not_configured:'Woodpecker is not configured. Add a CI token to the server configuration.',auth_error:'Woodpecker authentication failed. The server credential needs attention.',unavailable:'Woodpecker could not be reached.',partial:'Some CI repositories could not refresh.',syncing:'Discovering CI repositories and runs…'};
   const error=kind==='ci' ? labels[data.status] || (data.available===false ? 'CI data is unavailable.' : '') : data.error;
   const progress=data.progress;
@@ -103,7 +102,7 @@ export function integrationRow(entry,kind='ci') {
   return `<article class="ig-row" data-entry="${esc(entry.id)}"${running?' data-state="running"':''}><div class="ig-main">
     ${kind==='ci' ? `<button type="button" class="ig-title" data-run="${esc(entry.id)}">${esc(title)}</button>` : `<strong class="ig-title">${esc(title)}</strong>`}
     <p class="ig-note">${esc(short(r.repository)||'Repository not reported')}${r.branch ? ` · ${esc(short(r.branch,80))}` : ''}${r.revision ? ` · <code>${esc(short(r.revision,12))}</code>` : ''}</p>
-    ${kind==='reviews' ? `<div class="ig-links">${entry.tab==='current' ? external(r.review_url || r.url,'Open in Plannotator') : '<span class="ig-note">Recorded review</span>'}${r.mission_key || r.mission_id ? `<a href="#/missions/${esc(encodeURIComponent(r.mission_key || r.mission_id))}">Mission</a>` : ''}${r.session_id ? `<a href="#/herd/session/${esc(encodeURIComponent(r.session_id))}">Agent</a><a href="#/herd/session/${esc(encodeURIComponent(r.session_id))}?tab=evolution">How the agent got here</a>` : ''}${(()=>{const href=prTrailHref(r.repository,r.pull_request_number);return href ? `<a href="${esc(href)}">PR #${esc(r.pull_request_number)} trail</a>` : '';})()}</div>${r.summary ? `<p class="ig-summary">${esc(short(r.summary))}</p>` : ''}${r.stale ? '<p class="ig-warning">Review launcher report is stale; open upstream to check its state.</p>' : ''}<details class="ig-review-details" data-review-details="${esc(entry.id)}"><summary>Plan and feedback</summary>${r._detailsError ? `<p class="ig-warning" role="status">${esc(r._detailsError)}</p>` : ''}${r.plan ? `<pre class="ig-log">${esc(text(r.plan).slice(0,50000))}${text(r.plan).length>50000?'\n… Plan display truncated.':''}</pre>` : ''}${r.feedback ? `<p class="ig-review-feedback">${esc(text(r.feedback).slice(0,10000))}</p>` : ''}${!r.plan && !r.feedback ? `<p class="ig-note">${r._detailsLoaded?'No plan text or feedback was recorded.':r._detailsError?'Close and reopen to retry.':'Loading review details…'}</p>` : ''}</details>` : ''}
+    ${kind==='reviews' ? `<div class="ig-links">${entry.tab==='current' ? external(r.review_url || r.url,'Open in Plannotator') : '<span class="ig-note">Recorded review</span>'}${r.session_id ? `<a href="#/herd/session/${esc(encodeURIComponent(r.session_id))}">Agent</a><a href="#/herd/session/${esc(encodeURIComponent(r.session_id))}?tab=evolution">How the agent got here</a>` : ''}${(()=>{const href=prTrailHref(r.repository,r.pull_request_number);return href ? `<a href="${esc(href)}">PR #${esc(r.pull_request_number)} trail</a>` : '';})()}</div>${r.summary ? `<p class="ig-summary">${esc(short(r.summary))}</p>` : ''}${r.stale ? '<p class="ig-warning">Review launcher report is stale; open upstream to check its state.</p>' : ''}<details class="ig-review-details" data-review-details="${esc(entry.id)}"><summary>Plan and feedback</summary>${r._detailsError ? `<p class="ig-warning" role="status">${esc(r._detailsError)}</p>` : ''}${r.plan ? `<pre class="ig-log">${esc(text(r.plan).slice(0,50000))}${text(r.plan).length>50000?'\n… Plan display truncated.':''}</pre>` : ''}${r.feedback ? `<p class="ig-review-feedback">${esc(text(r.feedback).slice(0,10000))}</p>` : ''}${!r.plan && !r.feedback ? `<p class="ig-note">${r._detailsLoaded?'No plan text or feedback was recorded.':r._detailsError?'Close and reopen to retry.':'Loading review details…'}</p>` : ''}</details>` : ''}
     </div><div class="ig-state"><strong class="${['failed','changes'].includes(entry.tab)?'ig-warning':''}">${esc(status)}</strong><span>${kind==='ci' ? elapsed(r) : age(r.updated_at || r.created_at)}</span>${kind==='reviews' ? `<span>${esc(r.kind==='code'?'Code review':'Plan review')}</span>` : ''}</div></article>`;
 }
 export function newOperationId() {
@@ -152,8 +151,8 @@ export function renderPipeline(pipeline,{loading=false,error='',log=null,logErro
 }
 
 // The filter names the entity it came from and links back to it (cross-linking), never from free text.
-function filterLink(repository,mission,session) {
-  const [kind,id]=repository?['project',repository]:mission?['mission',mission]:['session',session];
+function filterLink(repository,session) {
+  const [kind,id]=repository?['project',repository]:['session',session];
   const href=entityHref(kind,id);
   return href?`<a href="${esc(href)}">${esc(id)}</a>`:esc(id);
 }
@@ -169,10 +168,10 @@ const commandCenterStyles=`<style>
 .ci-workspace-tabs{margin:8px 0 20px}.ig-group,.ig-inspector{box-shadow:var(--shadow)}.ig-inspector{border-top:3px solid var(--accent)}.ci-slot-detail{animation:ci-slot-in .18s ease-out}@keyframes ci-slot-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 </style>`;
 
-export function mountIntegrations(container,client,{kind='ci',tab='current',search='',repository='',provider='',mission='',session='',workspace:startWorkspace=''}={}) {
+export function mountIntegrations(container,client,{kind='ci',tab='current',search='',repository='',provider='',session='',workspace:startWorkspace=''}={}) {
   const isCi=kind==='ci';
   const tabs=isCi ? [['current','Current'],['failed','Failed'],['finished','Finished']] : [['current','Current'],['changes','Changes requested'],['failed','Failed'],['finished','Finished']];
-  const state={tab:tabs.some(([key])=>key===tab)?tab:'current',search,repository,provider,mission,session,page:0,group:'project',branch:'',days:isCi?14:0,period:30};
+  const state={tab:tabs.some(([key])=>key===tab)?tab:'current',search,repository,provider,session,page:0,group:'project',branch:'',days:isCi?14:0,period:30};
   let related=null,relatedFailed=false,disposed=false,data=null,error='',selected=null,pipeline=null,detailError='',log=null,logError='',step='',actionMessage='';
   let timer=null,clock=null,signature='',detailSignature='',chartSignature='';
   // Retry/Cancel need control_plane.ci_actions: they are not offered while the server does not advertise ci_actions_v1.
@@ -192,21 +191,21 @@ export function mountIntegrations(container,client,{kind='ci',tab='current',sear
   const reviewCache=new Map();
   const title=isCi?'CI':'Reviews';
   const chip=freshnessSources(()=>container.querySelector('herdr-freshness'));
-  container.innerHTML=`${styles}${!isCi?ciChartStyles+reviewDecisionStyles:''}${isCi?ciChartStyles+ciInsightStyles+testExplorerStyles+ciPipelineStyles+commandCenterStyles+'<style>'+ciFixStyles+'</style>':''}<div class="hd-live-head"><h1>${title}</h1><herdr-freshness interval="5000"></herdr-freshness></div><p class="ig-intro"${isCi?' hidden':''}>${isCi?'Follow builds from queue to finished steps. Inspect output and open the original run in Woodpecker.':'Review plans and code in Plannotator, with decisions linked to the mission and revision they belong to.'}</p>
+  container.innerHTML=`${styles}${!isCi?ciChartStyles+reviewDecisionStyles:''}${isCi?ciChartStyles+ciInsightStyles+testExplorerStyles+ciPipelineStyles+commandCenterStyles+'<style>'+ciFixStyles+'</style>':''}<div class="hd-live-head"><h1>${title}</h1><herdr-freshness interval="5000"></herdr-freshness></div><p class="ig-intro"${isCi?' hidden':''}>${isCi?'Follow builds from queue to finished steps. Inspect output and open the original run in Woodpecker.':'Review plans and code in Plannotator, with decisions linked to the session and revision they belong to.'}</p>
     <div data-ig-health role="status"></div><p data-ig-error class="ig-warning" role="status"></p>
     ${isCi?'<div data-ci-attention></div><div data-ci-observability></div><div data-ci-health></div>':'<div data-rv-decisions></div><div data-rv-trend></div>'}
     <div class="ig-tabs hd-tabs" role="tablist" aria-label="${title} outcome">${tabs.map(([key,label])=>`<button type="button" role="tab" id="ig-tab-${key}" data-tab="${key}" aria-controls="ig-results" aria-selected="${state.tab===key}" tabindex="${state.tab===key?0:-1}">${label} <strong data-count="${key}">…</strong></button>`).join('')}</div>
     <div class="ig-controls"><label>Search ${isCi?'runs':'reviews'}<input data-ig-search type="search" value="${esc(search)}" placeholder="Project, repository, branch or revision"></label><label>Group by<select data-ig-group><option value="project">Project / repository</option><option value="none">Most recent</option></select></label></div>
     ${isCi ? '<div class="ig-controls ci-report-filters"><label>Repository<select data-ci-repository><option value="">All repositories</option></select></label><label>Branch<select data-ci-branch><option value="">All branches</option></select></label><label>Period<select data-ci-period><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option></select></label></div><div data-ci-insights></div>' : ''}
-    ${repository || mission || session ? `<p class="ig-note">Filtered to ${filterLink(repository,mission,session)} · <a href="#/${kind}">Clear context</a></p>` : ''}
+    ${repository || session ? `<p class="ig-note">Filtered to ${filterLink(repository,session)} · <a href="#/${kind}">Clear context</a></p>` : ''}
     ${isCi ? '<details class="ci-charts" data-ci-charts><summary>Run durations · project, language & cache health</summary><div class="ig-controls ci-cache-controls"><label>Cache and trend window<select data-ci-performance-window><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option></select></label><p class="ci-chart-note">Cache and regression windows use an independent 7 or 14 days; the main period controls run and test history.</p></div><div class="ci-charts-body" data-ci-charts-body></div></details>' : ''}
     <p class="ig-note" data-ig-count></p><div class="ig-layout"><section id="ig-results" role="tabpanel" aria-labelledby="ig-tab-${state.tab}"></section><aside class="ig-inspector" aria-label="Pipeline inspector" hidden></aside></div>
     <div class="ig-pages"><button type="button" class="hd-btn" data-page="previous">Previous</button><span data-ig-page></span><button type="button" class="hd-btn" data-page="next">Next</button></div><div data-ig-runners></div>${!isCi ? '<details class="ig-runners"><summary>Start a review</summary><p>Start Plannotator from the project workspace with <code>herdr-plannotator --help</code>. Its review link and upstream decision appear here when the launcher is connected to this control plane.</p></details>' : ''}`;
   const el=selector=>container.querySelector(selector);
   let attentionView=null;
-  if(isCi&&typeof client.getCi==='function'&&!(mission||session))attentionView=mountCiAttention(el('[data-ci-attention]'),client,{onModel:m=>{const badge=(key,n)=>{const b=el(`[data-ci-badge="${key}"]`);if(!b)return;b.textContent=String(n||'');b.hidden=!n;};badge('overview',m.failures.length);badge('runs',m.running.length);}});
+  if(isCi&&typeof client.getCi==='function'&&!(session))attentionView=mountCiAttention(el('[data-ci-attention]'),client,{onModel:m=>{const badge=(key,n)=>{const b=el(`[data-ci-badge="${key}"]`);if(!b)return;b.textContent=String(n||'');b.hidden=!n;};badge('overview',m.failures.length);badge('runs',m.running.length);}});
   if(isCi){
-    healthView=mountCiHealth(el('[data-ci-health]'),client,{repository,mission,session,search:search || undefined,
+    healthView=mountCiHealth(el('[data-ci-health]'),client,{repository,session,search:search || undefined,
       onContext:context=>{const next={days:['7','14','30'].includes(context.mode)?Number(context.mode):null,mode:['runs','hours'].includes(context.mode)?context.mode:'days',run_number:context.run_number,scope:context.scope,start:context.start,end:context.end,branch:context.branch,search:context.search,failuresOnly:context.failuresOnly,project:context.project};observabilityView?.setContext(next);if(observabilityView)applyCiContext(next);},
       onSelectRun:record=>openCiRun(record),
       onSelectStep:(record,stepId)=>{
@@ -216,7 +215,7 @@ export function mountIntegrations(container,client,{kind='ci',tab='current',sear
     const slot=el('[data-health-pipeline-slot]');
     if(slot)slot.append(el('.ig-inspector'));
     if(typeof client.getCiSummary==='function') {
-      observabilityView=mountCiObservability(el('[data-ci-observability]'),client,{repository,provider,mission,session,search:search||undefined,
+      observabilityView=mountCiObservability(el('[data-ci-observability]'),client,{repository,provider,session,search:search||undefined,
         onProjectPicked:()=>{workspace='health';draw();},
         onContext:context=>{
           healthView?.setObservabilityContext(context);

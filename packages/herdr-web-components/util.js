@@ -11,7 +11,7 @@ export function escapeHtml(s) {
   }[c]));
 }
 
-// Mission titles often start life as a pasted prompt ("- \"Phase 0 ...", "# Heading").
+// Titles often start life as a pasted prompt ("- \"Phase 0 ...", "# Heading").
 // Strip leading list/heading/quote markers and wrapping quotes or backticks so the
 // text reads as a title; the full original stays available in the record.
 export function cleanTitle(value) {

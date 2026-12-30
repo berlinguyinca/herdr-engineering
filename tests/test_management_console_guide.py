@@ -40,3 +40,10 @@ def test_failure_playbook_contains_a_signal_and_a_recovery_step(case):
     line = next(row for row in GUIDE.read_text().splitlines() if row.startswith(f"| {case} |"))
     assert len(line.split("|")) == 5
     assert all(cell.strip() for cell in line.split("|")[1:-1])
+
+
+def test_unaccepted_dispatch_guidance_links_to_receipt_contract():
+    guide = GUIDE.read_text()
+    assert "dispatch_unaccepted" in guide
+    assert "(router-evidence.md)" in guide
+    assert "never retries" in guide

@@ -1,21 +1,22 @@
 """G1: read-only, cross-entity lifecycle events for a half-open time window (Work Command Center weekly history).
 
-Reads the repo's event streams (mission and session entities only) and returns one canonical started / finished /
-failed / paused_quota event per work item, with an evidence reference to the stored event. It writes nothing and
+Reads session streams and returns the first start and finish plus each distinct failure and quota pause, with an evidence reference to the stored event. It writes nothing and
 exposes no payload content, only ids, kinds and timestamps.
 
 Coverage is deliberately conservative. ``complete`` can only be true when the window starts at or after the
 earliest stored lifecycle event (the horizon) AND event emission is provably complete. Emission is NOT provable in
-this build (``EMISSION_PROVEN``): a start event is written when the control plane first sees a mission or session,
+this build (``EMISSION_PROVEN``): a start event is written when the control plane first sees a session,
 not when the agent really started; the durable sink is best-effort (a failed write is swallowed); events recorded
-while suppressed (rebuilds) are never written; and a mission that never reports an end is never given a finish.
+while suppressed (rebuilds) are never written; and a session that never reports an end is never given a finish.
 So ``complete`` is always false today; the horizon tells the reader how far back the store reaches.
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 MAX_SPAN = timedelta(days=31)
 DEFAULT_LIMIT = 200
@@ -27,12 +28,10 @@ REASONS = (
     "work that never reports an end has no finish event",
 )
 
-MISSION_FINISHED = frozenset({"complete", "cancelled"})
-MISSION_FAILED = frozenset({"failed"})
 SESSION_FINISHED = frozenset({"finished", "complete", "completed", "closed", "stopped", "canceled", "cancelled",
                               "succeeded", "done", "archived", "merged"})
+LIFECYCLE_TYPES = frozenset({"SessionStarted", "SessionUpdated", "SessionTerminated", "SessionFailed"})
 SESSION_FAILED = frozenset({"failed", "error", "crashed"})
-_QUOTA = re.compile(r"quota", re.I)
 _ZONED = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$", re.I)
 
 
@@ -81,106 +80,133 @@ def _payload(event: dict) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _stage(event: dict) -> str | None:
-    payload = _payload(event)
-    kind = event.get("event_type")
-    value = payload.get("to") if kind == "MissionStageChanged" else payload.get("stage") if kind in (
-        "MissionUpdated", "MissionStarted") else None
-    return value.strip().lower() if isinstance(value, str) else None
-
-
-def _mission_candidates(key: str, stream: list[dict]):
-    """(kind, event) pairs; the caller keeps the earliest per kind."""
+def _session_candidates(stream):
+    previous = None
     for event in stream:
-        kind = event.get("event_type")
-        if kind in ("MissionStarted", "MissionCreated"):
-            yield "started", event
-        stage = _stage(event)
-        if stage in MISSION_FINISHED:
-            yield "finished", event
-        elif stage in MISSION_FAILED:
-            yield "failed", event
-        if kind in ("MissionUpdated", "MissionStageChanged"):
-            p = _payload(event)
-            if any(isinstance(p.get(f), str) and _QUOTA.search(p[f]) for f in ("status", "stage", "to")):
-                yield "paused_quota", event
-
-
-def _session_candidates(stream: list[dict]):
-    for event in stream:
+        if "_bucket" in event:
+            if event["_bucket"] in {"started","finished","failed","paused_quota"}:
+                yield event["_bucket"], event
+            continue
         kind = event.get("event_type")
         if kind == "SessionStarted":
             yield "started", event
         status = _payload(event).get("status")
-        status = status.strip().lower().replace("-", "_") if isinstance(status, str) else None
-        if kind in ("SessionStarted", "SessionUpdated") and status:
-            if status in SESSION_FINISHED:
-                yield "finished", event
-            elif status in SESSION_FAILED:
-                yield "failed", event
-            elif _QUOTA.search(status):
-                yield "paused_quota", event
+        status = status.strip().lower().replace("-", "_").replace(" ", "_") if isinstance(status, str) else None
+        category = None
+        if kind == "SessionFailed" or status in SESSION_FAILED:
+            category = "failed"
+        elif kind == "SessionTerminated" or status in SESSION_FINISHED:
+            category = "finished"
+        elif status == "paused_quota":
+            category = "paused_quota"
+        if category and previous != category:
+            yield category, event
+        previous = category
 
 
 def _record(kind: str, event: dict, when: datetime, work_id: str, source: str, entity_id: str, **extra) -> dict:
     return {"_us": int(when.timestamp() * 1_000_000), "kind": kind, "work_id": work_id, "source": source, "entity_id": entity_id,
-            "occurred_at": _iso(when), "evidence": {"ref": event.get("event_id"), "event_type": event.get("event_type")},
+            "occurred_at": _iso(when), "evidence": {"ref": event.get("event_id"), "event_type": event.get("event_type"),
+                **({"actor_id": event["actor"]["id"]} if isinstance(event.get("actor"), dict) and event["actor"].get("id") else {})},
             **{k: v for k, v in extra.items() if v is not None}}
 
 
+def _component(value: str) -> str:
+    """Match work-summary.js component encoding, reserving slash for the separator."""
+    return quote(value, safe=":!*'()")
+
+
+async def read_session_history(conn, table: str):
+    """Retain distinct attention transitions plus the first start, finish, stamp and host."""
+    # Keep the earliest report in each lifecycle category, plus the first
+    # host observed in stream order. A started report can also be terminal.
+    query = f"""
+        WITH reports AS (
+          SELECT entity_id,event_type,event_id,source_timestamp,sequence,ingest_timestamp,
+                 payload->>'host_id' AS host,
+                 translate(lower(regexp_replace(payload->>'status','^\\s+|\\s+$','','g')), '- ', '__') AS status,
+                 actor->>'id' AS principal
+          FROM {table}
+          WHERE entity_type='session' AND entity_id <> '' AND source_sequence IS NULL AND event_type=ANY($3::text[])
+        ), classified AS (
+          SELECT *, CASE WHEN event_type='SessionFailed' OR status=ANY($1::text[]) THEN 'failed'
+               WHEN event_type='SessionTerminated' OR status=ANY($2::text[]) THEN 'finished'
+               WHEN status='paused_quota' THEN 'paused_quota' END AS category
+          FROM reports
+        ), transitions AS (
+          SELECT *,lag(category) OVER (PARTITION BY entity_id ORDER BY source_timestamp,sequence,ingest_timestamp,event_id,principal) AS previous
+          FROM classified
+        )
+        SELECT DISTINCT ON (entity_id, bucket, CASE WHEN bucket IN ('failed','paused_quota') THEN source_timestamp END)
+               entity_id,event_type,event_id,source_timestamp,host,status,principal,sequence,ingest_timestamp,bucket
+        FROM transitions CROSS JOIN LATERAL unnest(ARRAY[
+          'horizon', CASE WHEN host <> '' THEN 'host' END,
+          CASE WHEN event_type='SessionStarted' THEN 'started' END,
+          CASE WHEN category IS DISTINCT FROM previous THEN category END
+        ]) AS categories(bucket)
+        WHERE bucket IS NOT NULL
+        ORDER BY entity_id, bucket, CASE WHEN bucket IN ('failed','paused_quota') THEN source_timestamp END,
+                 CASE WHEN bucket <> 'host' THEN source_timestamp END,
+                 sequence, ingest_timestamp,event_id,principal"""
+    selected = {}
+    async with conn.transaction(readonly=True):
+        async for row in conn.cursor(query, list(SESSION_FAILED), list(SESSION_FINISHED), list(LIFECYCLE_TYPES), prefetch=500):
+            slots = selected.setdefault(("session", row["entity_id"]), {})
+            event = {"event_type": row["event_type"], "event_id": row["event_id"],
+                     "source_timestamp": row["source_timestamp"], "actor": {"id": row["principal"]},
+                     "payload": {"status": row["status"], "host_id": row["host"]}}
+            bucket=row["bucket"]
+            event["_bucket"]=bucket
+            slots[(bucket,row["source_timestamp"]) if bucket in {"failed","paused_quota"} else bucket]=event
+    return [(key, ([slots.pop("host")] if "host" in slots else []) + list(slots.values()))
+            for key, slots in selected.items()]
+
+
 def _canonical(repo) -> tuple[list[dict], datetime | None]:
-    """One event per (work item, kind): the earliest stored one. Also the earliest lifecycle stamp in the store."""
+    """Retain recurring attention evidence and the earliest lifecycle stamp."""
     out: list[dict] = []
     horizon: datetime | None = None
     with repo._event_lock:
-        streams = [(k, list(v)) for k, v in repo._events.items() if k[0] in ("mission", "session") and v]
-        sessions = {sid: dict(rec) for sid, rec in repo._sessions.items()}
-    for (etype, eid), stream in streams:
+        history = getattr(repo._durable_history, "weekly_session_history", None)
+        streams = [] if history else [(k, [e for e in v if e.get("source_sequence") is None and e.get("event_type") in LIFECYCLE_TYPES])
+                                   for k, v in repo._events.items() if k[0] == "session" and k[1] and v]
+        sessions = {sid: {"host_id": rec.get("host_id")} for sid, rec in repo._sessions.items()}
+    if history:
+        streams = history()
+    for (_, eid), stream in streams:
         stamped = [(w, e) for e in stream if (w := _when(e)) is not None]
         if stamped:
             first = min(w for w, _ in stamped)
             horizon = first if horizon is None or first < horizon else horizon
         when = {id(e): w for w, e in stamped}
-        best: dict[str, tuple[datetime, dict]] = {}
-        if etype == "mission":
-            if eid.startswith("herdr-ws:"):
-                continue
-            pairs = _mission_candidates(eid, stream)
-        else:
-            pairs = _session_candidates(stream)
-        for kind, event in pairs:
+        best = {}
+        ordered = (event for _,event in sorted(stamped,key=lambda pair:pair[0]))
+        for kind, event in _session_candidates(ordered):
             w = when.get(id(event))
             if w is None:
                 continue
-            if kind not in best or w < best[kind][0]:
-                best[kind] = (w, event)
+            identity = (kind,w if kind in {"failed","paused_quota"} else None)
+            if identity not in best:
+                best[identity] = (w,event)
         if not best:
             continue
-        if etype == "mission":
-            for kind, (w, event) in best.items():
-                out.append(_record(kind, event, w, f"mission:{eid}", "mission", eid, mission_key=eid))
-        else:
-            first_event = stream[0]
-            host = next((_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None) \
-                or sessions.get(eid, {}).get("host_id")
-            mkey = next((_payload(e).get("mission_key") for e in reversed(stream) if _payload(e).get("mission_key")), None) \
-                or sessions.get(eid, {}).get("mission_key") or first_event.get("mission_id") or None
-            if mkey is None:
-                mkey = next((_payload(e).get("mission_id") for e in stream if _payload(e).get("mission_id")), None)
-            if isinstance(mkey, str) and mkey.startswith("herdr-ws:"):
-                mkey = None
-            work_id = f"session:{host}/{eid}" if host else f"session:{eid}"
-            for kind, (w, event) in best.items():
-                out.append(_record(kind, event, w, work_id, "session", eid, host_id=host, mission_key=mkey))
+        host = sessions.get(eid, {}).get("host_id") or next(
+            (_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None)
+        host = repo._canonical_host(host) if isinstance(host, str) else None
+        work_id = f"session:{_component(host)}/{_component(eid)}" if host else f"session:{_component(eid)}"
+        for (kind,_), (w, event) in best.items():
+            out.append(_record(kind, event, w, work_id, "session", eid, host_id=host))
     return out, horizon
 
 
 def _key(item: dict) -> tuple[int, str, str]:
-    return item["_us"], item["work_id"], item["kind"]
+    # The stored session ID is stable when a host is first reported or renamed.
+    # The display work_id includes the latest host and must not order cursors.
+    return item["_us"], hashlib.sha256(item["entity_id"].encode()).hexdigest(), item["kind"]
 
 
 def _cursor(item: dict) -> str:
-    raw = "\x1f".join((str(item["_us"]), item["work_id"], item["kind"]))
+    raw = "\x1f".join(map(str, _key(item)))
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
@@ -189,7 +215,7 @@ def _decode_cursor(raw: object) -> tuple[int, str, str]:
         if not isinstance(raw, str) or not 1 <= len(raw) <= 600 or not re.fullmatch(r"[A-Za-z0-9_-]+", raw):
             raise ValueError
         parts = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode().split("\x1f")
-        if len(parts) != 3:
+        if len(parts) != 3 or not re.fullmatch("[a-f0-9]{64}", parts[1]):
             raise ValueError
         return int(parts[0]), parts[1], parts[2]
     except (ValueError, UnicodeError):

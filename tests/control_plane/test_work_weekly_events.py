@@ -39,7 +39,7 @@ def serve(repo, work_center=True, keys=None):
 @pytest.fixture
 def world():
     clock = Clock()
-    repo = ControlPlaneRepo(now=clock)
+    repo = ControlPlaneRepo(now=clock, host_aliases={"old": "canonical"})
     server, thread = serve(repo)
 
     def get(query="", key="reader", path="/api/v1/work/weekly-events"):
@@ -66,60 +66,58 @@ def kinds(body):
     return sorted((e["work_id"], e["kind"]) for e in body["events"])
 
 
-def test_started_and_finished_missions_in_window(world):
+def test_started_and_finished_sessions_in_window(world):
     repo, clock, get = world
     clock.at("2026-11-03T10:00:00+00:00")
-    repo.upsert_mission("m1", title="One", stage="implementation", source="pi")
+    repo.upsert_session("m1", host_id="h", status="running")
     clock.at("2026-11-04T10:00:00+00:00")
-    repo.set_mission_stage("pi:m1", "complete", source="herdr")
+    repo.upsert_session("m1", host_id="h", status="completed")
     status, body = get(WEEK)
     assert status == 200
-    assert kinds(body) == [("mission:pi:m1", "finished"), ("mission:pi:m1", "started")]
+    assert kinds(body) == [("session:h/m1", "finished"), ("session:h/m1", "started")]
     finished = next(e for e in body["events"] if e["kind"] == "finished")
     assert finished["occurred_at"] == "2026-11-04T10:00:00Z"
-    assert finished["evidence"]["ref"] and finished["evidence"]["event_type"] == "MissionStageChanged"
+    assert finished["evidence"]["ref"] and finished["evidence"]["event_type"] == "SessionUpdated"
 
 
 def test_window_is_half_open(world):
     repo, clock, get = world
     clock.at("2026-11-02T00:00:00+00:00")           # exactly since: included
-    repo.upsert_mission("edge-start", title="a", source="pi")
+    repo.upsert_session("edge-start", host_id="h", status="running")
     clock.at("2026-11-09T00:00:00+00:00")           # exactly until: excluded
-    repo.upsert_mission("edge-end", title="b", source="pi")
+    repo.upsert_session("edge-end", host_id="h", status="running")
     clock.at("2026-11-01T23:59:59+00:00")           # just before since
-    repo.upsert_mission("before", title="c", source="pi")
+    repo.upsert_session("before", host_id="h", status="running")
     _, body = get(WEEK)
-    assert kinds(body) == [("mission:pi:edge-start", "started")]
+    assert kinds(body) == [("session:h/edge-start", "started")]
 
 
 def test_repeated_updates_do_not_duplicate_lifecycle(world):
     repo, clock, get = world
     clock.at("2026-11-03T10:00:00+00:00")
-    repo.upsert_mission("m1", title="One", stage="implementation", source="pi")
+    repo.upsert_session("m1", host_id="h", status="running")
     for hour in (11, 12, 13):                       # heartbeats
         clock.at(f"2026-11-03T{hour}:00:00+00:00")
-        repo.upsert_mission("m1", title="One", stage="implementation", source="pi")
+        repo.upsert_session("m1", host_id="h", status="running")
     clock.at("2026-11-04T10:00:00+00:00")
-    repo.upsert_mission("m1", title="One", stage="complete", source="pi")
+    repo.upsert_session("m1", host_id="h", status="completed")
     clock.at("2026-11-05T10:00:00+00:00")
-    repo.upsert_mission("m1", title="One", stage="complete", source="pi")   # still complete
+    repo.upsert_session("m1", host_id="h", status="completed")
     _, body = get(WEEK)
-    assert kinds(body) == [("mission:pi:m1", "finished"), ("mission:pi:m1", "started")]
+    assert kinds(body) == [("session:h/m1", "finished"), ("session:h/m1", "started")]
     assert next(e for e in body["events"] if e["kind"] == "finished")["occurred_at"] == "2026-11-04T10:00:00Z"
 
 
-def test_cross_entity_sessions_and_missions_with_reassociation(world):
+def test_sessions_have_independent_evidence(world):
     repo, clock, get = world
     clock.at("2026-11-03T09:00:00+00:00")
-    repo.upsert_mission("m1", title="One", source="pi")
-    repo.upsert_session("s-owned", host_id="h1", mission_id="pi:m1", source="pi")
+    repo.upsert_session("s-owned", host_id="h1")
     repo.upsert_session("s-free", host_id="h1")
     _, body = get(WEEK)
     by_id = {e["work_id"]: e for e in body["events"]}
-    assert "mission:pi:m1" in by_id
+    assert set(by_id) == {"session:h1/s-free", "session:h1/s-owned"}
+    assert all(e["source"] == "session" and not any(k.endswith("_key") for k in e) for e in by_id.values())
     assert by_id["session:h1/s-free"]["kind"] == "started"
-    assert by_id["session:h1/s-free"].get("mission_key") is None
-    assert by_id["session:h1/s-owned"]["mission_key"] == "pi:m1"   # client drops it: owned by the mission
 
 
 def test_session_finished_from_terminal_status(world):
@@ -135,15 +133,14 @@ def test_session_finished_from_terminal_status(world):
 def test_quota_pause_only_with_evidence(world):
     repo, clock, get = world
     clock.at("2026-11-03T09:00:00+00:00")
-    repo.upsert_mission("m1", title="One", source="pi")
-    repo.upsert_mission("m2", title="Two", source="pi")
+    repo.upsert_session("m1", host_id="h", status="running")
+    repo.upsert_session("m2", host_id="h", status="running")
     clock.at("2026-11-03T10:00:00+00:00")
-    repo.record_event("mission", "pi:m1", "MissionUpdated", {"stage": "implementation", "status": "PAUSED_QUOTA"},
-                      mission_id="m1")
+    repo.upsert_session("m1", host_id="h", status="paused_quota")
     _, body = get(WEEK)
     paused = [e for e in body["events"] if e["kind"] == "paused_quota"]
-    assert [e["work_id"] for e in paused] == ["mission:pi:m1"]
-    assert paused[0]["evidence"]["event_type"] == "MissionUpdated"
+    assert [e["work_id"] for e in paused] == ["session:h/m1"]
+    assert paused[0]["evidence"]["event_type"] == "SessionUpdated"
 
 
 def test_coverage_is_never_complete_and_reports_horizon(world):
@@ -151,9 +148,9 @@ def test_coverage_is_never_complete_and_reports_horizon(world):
     _, empty = get(WEEK)
     assert empty["coverage"]["complete"] is False and empty["coverage"]["horizon"] is None
     clock.at("2026-10-20T00:00:00+00:00")
-    repo.upsert_mission("old", title="old", source="pi")
+    repo.upsert_session("old", host_id="h", status="running")
     clock.at("2026-11-03T00:00:00+00:00")
-    repo.upsert_mission("new", title="new", source="pi")
+    repo.upsert_session("new", host_id="h", status="running")
     _, body = get(WEEK)
     cov = body["coverage"]
     assert cov["complete"] is False                       # emission is not provable, even though horizon < since
@@ -168,7 +165,7 @@ def test_limit_truncates_and_pages(world):
     repo, clock, get = world
     for i in range(5):
         clock.at(f"2026-11-03T0{i}:00:00+00:00")
-        repo.upsert_mission(f"m{i}", title="t", source="pi")
+        repo.upsert_session(f"m{i}", host_id="h", status="running")
     status, first = get(WEEK + "&limit=2")
     assert status == 200 and len(first["events"]) == 2
     assert first["coverage"]["truncated"] is True and first["next_cursor"]
@@ -179,7 +176,7 @@ def test_limit_truncates_and_pages(world):
         seen += [e["work_id"] for e in page["events"]]
         cursor = page.get("next_cursor")
         assert page["coverage"]["truncated"] is bool(cursor)
-    assert seen == [f"mission:pi:m{i}" for i in range(5)]
+    assert seen == [f"session:h/m{i}" for i in range(5)]
 
 
 @pytest.mark.parametrize("query", [
@@ -201,7 +198,7 @@ def test_bad_parameters_are_400(world, query):
 def test_zone_offsets_are_honoured(world):
     repo, clock, get = world
     clock.at("2026-11-02T00:30:00+00:00")
-    repo.upsert_mission("m1", title="One", source="pi")
+    repo.upsert_session("m1", host_id="h", status="running")
     # 2026-11-01T17:00-08:00 == 2026-11-02T01:00Z: the 00:30Z start is before it
     _, body = get("since=2026-11-01T17:00:00-08:00&until=2026-11-08T17:00:00-08:00")
     assert body["events"] == []
@@ -213,9 +210,9 @@ def test_auth_matches_events_endpoint(world):
     repo, clock, get = world
     ev = "/api/v1/events"
     for key in (None, "wrong"):
-        assert get(WEEK, key=key)[0] == get("entity_type=mission&entity_id=x", key=key, path=ev)[0] == 401
+        assert get(WEEK, key=key)[0] == get("entity_type=session&entity_id=x", key=key, path=ev)[0] == 401
     for key in ("reader", "writer"):                                     # roles allowed to read events can read this
-        assert get(WEEK, key=key)[0] == get("entity_type=mission&entity_id=x", key=key, path=ev)[0] == 200
+        assert get(WEEK, key=key)[0] == get("entity_type=session&entity_id=x", key=key, path=ev)[0] == 200
 
 
 def test_post_is_not_supported(world):
@@ -241,7 +238,7 @@ def test_flag_off_is_not_found():
 def test_response_leaks_no_payload_fields(world):
     repo, clock, get = world
     clock.at("2026-11-03T09:00:00+00:00")
-    repo.upsert_mission("m1", title="secret title", purpose="secret purpose", cwd="/home/x", source="pi")
+    repo.upsert_session("m1", host_id="h", summary="secret title", cwd="/home/x")
     _, body = get(WEEK)
     raw = json.dumps(body)
     assert "secret" not in raw and "/home/x" not in raw
@@ -250,13 +247,66 @@ def test_response_leaks_no_payload_fields(world):
 def test_workspace_lifecycle_is_not_completed_work(world):
     repo, clock, get = world
     clock.at("2026-11-03T10:00:00+00:00")
-    repo.upsert_mission("herdr-ws:w1", title="Workspace", stage="active")
-    repo.set_mission_stage("herdr-ws:w1", "complete")
     assert repo.session_analytics()["total"] == 0
     assert not kinds(get(WEEK)[1])
-    assert repo.get_mission("herdr-ws:w1")["stage"] == "complete"
-    repo.upsert_session("inside", host_id="h", mission_id="herdr-ws:w1")
+    repo.upsert_session("inside", host_id="h", workspace_id="w1")
     assert repo.session_analytics()["total"] == 1
     _, body = get(WEEK)
     assert kinds(body) == [("session:h/inside", "started")]
-    assert not body["events"][0].get("mission_key")
+
+
+def test_weekly_links_use_the_same_host_identity_as_session_list(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    repo.upsert_session("s1", host_id="old")
+    repo.upsert_session("s1", host_id="old", status="completed")
+    assert repo.list_sessions()[0]["host_id"] == "canonical"
+    assert kinds(get(WEEK)[1]) == [("session:canonical/s1", "finished"), ("session:canonical/s1", "started")]
+
+
+def test_escaped_session_components_do_not_merge(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    repo.upsert_session("a/b")
+    repo.upsert_session("b", host_id="a")
+    repo.upsert_session("a%2Fb")
+    repo.upsert_session("c", host_id="a/b")
+    rows = get(WEEK)[1]["events"]
+    assert sorted(e["work_id"] for e in rows) == sorted([
+        "session:a%2Fb", "session:a/b", "session:a%252Fb", "session:a%2Fb/c"
+    ])
+
+
+def test_paging_large_encoded_identifiers(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    for suffix in ("a", "b"):
+        repo.upsert_session("/%" * 125 + suffix, host_id="h")
+    _, first = get(WEEK + "&limit=1")
+    assert 0 < len(first["next_cursor"]) <= 600
+    status, second = get(WEEK + "&limit=1&after=" + first["next_cursor"])
+    assert status == 200 and second["next_cursor"] is None
+    assert second["events"][0]["work_id"] != first["events"][0]["work_id"]
+
+
+def test_explicit_session_termination_is_recorded_without_a_final_snapshot(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    repo.record_event("session", "gone", "SessionTerminated", {}, session_id="gone")
+    repo.record_event("session", "bad", "SessionTerminated", {"status":"failed"}, session_id="bad")
+    assert sorted(kinds(get(WEEK)[1])) == [("session:bad","failed"), ("session:gone","finished")]
+
+
+def test_same_timestamp_cursor_keeps_session_identity_after_reassignment(world):
+    repo,clock,get=world
+    clock.at("2026-11-03T00:00:00+00:00")
+    for i in range(12):
+        repo.upsert_session(f"s{i}",host_id=None,status="running")
+    _,first=get(WEEK+"&limit=6")
+    clock.at("2026-11-04T00:00:00+00:00")
+    for i in range(12):
+        repo.upsert_session(f"s{i}",host_id="replacement",status="running")
+    _,second=get(WEEK+"&limit=6&"+urllib.parse.urlencode({"after":first["next_cursor"]}))
+    rows=first["events"]+second["events"]
+    assert len(rows)==12 and {r["entity_id"] for r in rows}=={f"s{i}" for i in range(12)}
+    assert second["next_cursor"] is None

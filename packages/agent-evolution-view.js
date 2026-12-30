@@ -75,9 +75,8 @@ export function renderItem(item) {
   const li = (body, problem = false) => `<li data-kind="${esc(kind)}" data-problem="${problem ? 'true' : 'false'}">${body}</li>`;
   if (kind === 'session_record') {
     const bits = [i.name, i.role, i.runtime, i.model, i.host_id].map(text).filter(Boolean);
-    const mission = text(i.mission_id) ? `<a href="#/missions/${esc(encodeURIComponent(text(i.mission_id)))}">mission ${esc(text(i.mission_id))}</a>` : '';
     const where = [text(i.repository), text(i.branch)].filter(Boolean).join(' · ');
-    return li(`${stamp(i.at)}<span class="ev-tag">Started</span> ${chips(bits)}${where ? `<small>${esc(where)}</small> ` : ''}${mission}${why(i.rule)}`);
+    return li(`${stamp(i.at)}<span class="ev-tag">Started</span> ${chips(bits)}${where ? `<small>${esc(where)}</small> ` : ''}${why(i.rule)}`);
   }
   if (kind === 'handoff_in' || kind === 'handoff_out') {
     const accept = Number.isFinite(i.time_to_accept_s) && i.time_to_accept_s > 0 ? ` · accepted after ${esc(formatDuration(i.time_to_accept_s * 1000))}` : '';
@@ -140,8 +139,8 @@ export function renderEvolution(data) {
     return `<li class="ev-phase" data-phase="${esc(p.key)}" data-state="${esc(p.state)}"><h2>${esc(p.title)}${label ? ` <small>· ${esc(label)}</small>` : ''}</h2>${reason}${dated}`
       + `${items ? `<ul class="ev-items" aria-label="${esc(p.title)}">${items}</ul>` : ''}${more}</li>`;
   }).join('');
-  const hints = list(obj(m.hints).same_mission_sessions);
-  const hint = hints.length ? `<p class="ev-note" data-ev-hints>Possibly related, because they share this agent's mission (not counted anywhere above): ${hints.map((h) => { const label = esc(text(obj(h).name) || text(obj(h).session_id) || 'unnamed agent'), href = sessionHref(obj(h).session_id); return href ? `<a href="${esc(href)}">${label}</a>` : label; }).join(', ')}.</p>` : '';
+  const hints = list(obj(m.hints).same_workspace_sessions);
+  const hint = hints.length ? `<p class="ev-note" data-ev-hints>Possibly related, because they share this agent's workspace (not counted anywhere above): ${hints.map((h) => { const label = esc(text(obj(h).name) || text(obj(h).session_id) || 'unnamed agent'), href = sessionHref(obj(h).session_id); return href ? `<a href="${esc(href)}">${label}</a>` : label; }).join(', ')}.</p>` : '';
   const derived = Object.entries(m.derived).map(([k, v]) => `${k}: ${v}`);
   const foot = derived.length ? `<p class="ev-note" data-ev-derived>Derived, not reported — ${esc(derived.join(' · '))}</p>` : '';
   const raw = `<details class="ev-raw" data-ev-raw><summary>Learning record (as stored for later analysis)</summary><pre>${esc(JSON.stringify(m.record, null, 2))}</pre></details>`;

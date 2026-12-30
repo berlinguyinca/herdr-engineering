@@ -45,7 +45,7 @@ source installation, `herdr-eng fleet recover` exposes the same interface.
    Status never prompts, reloads, resumes, or probes a model. It may read an existing
    pending maintenance operation by its durable ID; a successful reload receipt
    remains separate from work progress and never clears the no-replay journal.
-   Typed mission progress remains pending separate authoritative verification.
+   Older recovery plans remain readable and require manual reconciliation.
    During an active recovery batch, status returns the ledger with verification
    deferred. Repeat status to cover the next oldest entries. A timeout never
    justifies replay; a second plan cannot replay the same failed turn.
@@ -61,7 +61,7 @@ To upgrade old handlers within the same paced recovery operation, plan/run with
 `--pi-revision FULL_REVIEWED_COMMIT`. Apply stages that exact immutable release
 once per host through the existing fleet staging path, then journals typed
 prepare/reload, verifies same-process custody and the new handler before resume.
-The native owned-mission revision/generation and current UI are rechecked before
+The session control contract, process identity and current UI are rechecked before
 each mutation; pauses, completed work and missing outage evidence are excluded
 before considering an upgrade. A running native operation is polled by its durable
 operation ID; a lost response is never permission to repeat the action.
@@ -69,9 +69,9 @@ operation ID; a lost response is never permission to repeat the action.
 `bootstrap_required` means the process loaded an older runtime than its installed
 release. Use existing `herdr-eng fleet rollout` maintenance first, or a separately
 supervised SDK `/reload` for an idle interactive session. After changing runtime,
-create a fresh recovery plan. An unavailable
-owned-mission inventory remains excluded: ping liveness or control-plane metadata
-does not establish mission ownership. No automatic process kill is performed.
+create a fresh recovery plan. A missing or unsupported session control contract
+excludes the session. A heartbeat alone cannot establish process ownership.
+No automatic process kill is performed.
 
 A model picker, approval dialog, missing exact model acknowledgement, changed
 process or changed conversation stops that attempt. Inspect before intervening.
@@ -89,18 +89,9 @@ tool calls and current error-turn calls remain excluded. Actual assistant model
 metadata supersedes older restored aliases; a newer explicit model change wins. Missing model capability metadata is not permission to
 fall back from vision or reduce context. Provider credentials stay on each host.
 
-Current Pi Engineering releases have no missions: their sessions report none and are
-recovered as plain sessions. The rest of this section applies only to a session on an
-older runtime that still reports one.
-
-Mission recovery requires the loaded runtime capability
-`mission.resume.selected-model.v1` and its positive `interactiveIdle` attestation.
-Only a single owned, explicitly eligible, unpaused mission with current inference
-outage evidence is resumed. The typed request includes its revision/generation
-fences and the live-tested exact provider/model; its receipt must acknowledge the
-same selection. Older runtimes are excluded before any model change. Never use
-`/mission resume ID --model EXACT`: deployed slash syntax only supports `auto`.
-Never unpin unrelated missions globally.
+Only plans marked `recoveryMode=session` can issue commands. Reconcile a
+previous attempt before creating a new plan. Keep the original journal so a
+previously attempted interactive turn cannot be repeated.
 
 ## HerdR menu
 

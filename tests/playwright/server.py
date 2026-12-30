@@ -28,8 +28,6 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo  # noqa: E402
 
 
 def _seed(repo):
-    m1 = repo.create_mission("Alpha", purpose="first mission")
-    m2 = repo.create_mission("Beta", purpose="second mission")
     # Model a listener whose process ancestry was observed inside a native pane.
     native = "herdr:beast:ui-service-fixture:svc%3Ap1"
     repo.upsert_session(native, host_id="beast", agent_role="service-runner",
@@ -45,7 +43,7 @@ def _seed(repo):
         return repo.register_service(name, "beast", port, session_id=native,
                                      ownership=launch, **options)
 
-    s1 = repo.create_session(mission_id=m1, agent_role="pi", model="gpt-4o")
+    s1 = repo.create_session(agent_role="pi", model="gpt-4o")
     repo.upsert_host("beast", "beast", "100.64.8.65", inventory={
         "tools": {"claude": "2.1.0", "pi": "1.2.0"}, "plugins": {"claude:superpowers": "7.0.0"}})
     repo.upsert_host("bender", "bender", "100.64.8.6", inventory={
@@ -53,12 +51,10 @@ def _seed(repo):
     repo.upsert_host("mac.lan", "macbook-pro", "100.64.8.100")
     owned_service("web", 8080)
     repo.register_service("gateway", "bender", 9000)
-    repo.record_event("mission", m1, "MissionStarted",
-                      {"stage": "ready", "title": "Alpha"}, mission_id=m1)
     repo.record_event("session", s1, "SessionStarted",
                       {"cwd": "/home/user/work", "status": "active",
-                       "attach": f"herdr workspace focus {m1}"},
-                      mission_id=m1, session_id=s1)
+                       "attach": "herdr workspace focus w1"},
+                      session_id=s1)
     if os.environ.get("SERVICES_SEED") == "1":
         owned_service("Spectra API", 18012, owner="python",
                               project="metabolomics", source_port=8080,
@@ -71,46 +67,7 @@ def _seed(repo):
         repo._services[stale]["updated_at"] = "2020-01-01T00:00:00+00:00"
         owned_service("Unsafe <script>window.catalogXss=true</script>", 18015,
                               route="javascript:alert(1)")
-    # Non-herdr-sourced mission: keyed by mission_key 'pi:MSN-PI1' (UI-008).
-    repo.upsert_mission("MSN-PI1", title="Pi mission", purpose="from pi",
-                       stage="implementation", source="pi")
-    repo.record_event("mission", "pi:MSN-PI1", "MissionStageChanged",
-                      {"from": "planning", "to": "implementation"},
-                      mission_id="MSN-PI1")
-    # Merged timeline entities for the pi mission (UI-009): one passed test
-    # run and one merged pull request -> timeline kinds 'test' and 'pr'/'merge'.
-    repo.upsert_test_run('run-1', mission_id='pi:MSN-PI1', status='passed',
-                         passed=3, failed=0, skipped=0, total=3)
-    repo.upsert_pull_request('pr-1', mission_id='pi:MSN-PI1', number=42,
-                             url='https://example.com/pr/42', status='merged',
-                             branch='ws/x', base='main')
-    # Delivery sections for mission m1 (Alpha): a failing test run, a build, a
-    # review with a blocking finding and an open pull request.
-    repo.upsert_test_run('alpha-run-fail', mission_id=m1, status='failed',
-                         passed=2, failed=1, skipped=0, total=3,
-                         started_at='2026-10-01T10:00:00+00:00',
-                         ended_at='2026-10-01T10:00:42+00:00')
-    repo.upsert_test_run('alpha-build-1', mission_id=m1, status='ok', kind='build',
-                         started_at='2026-10-01T09:55:00+00:00',
-                         ended_at='2026-10-01T09:55:18+00:00')
-    repo.upsert_review('alpha-review-1', mission_id=m1, reviewer='codex',
-                       status='completed', verdict='changes_requested',
-                       started_at='2026-10-01T11:00:00+00:00',
-                       completed_at='2026-10-01T11:05:00+00:00')
-    repo.upsert_review('alpha-review-unknown', mission_id=m1, reviewer='automation',
-                       status='completed', verdict='UNKNOWN',
-                       started_at='2026-10-01T11:10:00+00:00',
-                       completed_at='2026-10-01T11:10:01+00:00')
-    repo.add_review_finding('alpha-review-1', severity='blocker',
-                            summary='Parser crashes on empty input',
-                            detail='Reproduce with an empty spectra file.')
-    repo.upsert_pull_request('alpha-pr-1', mission_id=m1, number=7,
-                             url='https://example.com/pr/7', status='open',
-                             branch='ws/alpha', base='main')
-    repo.upsert_pull_request('alpha-pr-unsafe', mission_id=m1, number=99,
-                             url='javascript:alert(1)', status='open',
-                             branch='unsafe', base='main')
-    return m1, m2, s1
+    return s1
 
 
 def _seed_inspector(repo, sid):
@@ -132,7 +89,7 @@ def _seed_inspector(repo, sid):
          "failures": [{"name": "test_parse_empty", "message": "AssertionError: expected []", "file": "t.py", "line": 12}]},
         {"kind": "usage", "input_tokens": 1200, "output_tokens": 300, "context_tokens": 40000,
          "context_window": 200000, "model": "gpt-4o"},
-        {"kind": "association", "mission_id": "m-alpha", "branch": "perf/parser", "worktree": "/wt/parser",
+        {"kind": "association", "branch": "perf/parser", "worktree": "/wt/parser",
          "handoff_from": "w0:p0", "pr": {"number": 42, "url": "https://github.com/o/r/pull/42", "repo": "o/r"}},
         {"kind": "model", "model": "gpt-4o", "previous_model": "gpt-4o-mini", "reason": "handoff"},
     ]})
@@ -162,56 +119,24 @@ def _seed_attention(repo):
     return sid
 
 
-def _seed_related(repo, session_id, mission_id):
+def _seed_related(repo, session_id):
     """Foreign keys for the Related panel: the dashboard agent gets a repository, branch and host, and
-    the mission gets a review, a pull request and a CI run on the same branch."""
+    the repository gets a review, a pull request and a CI run on the same branch."""
     repo.upsert_session(session_id, host_id="beast", repository_id="org/app", branch="fix/parser")
-    repo.upsert_review("rev-1", mission_id=mission_id, session_id=session_id, reviewer="codex",
+    repo.upsert_review("rev-1", session_id=session_id, reviewer="codex",
                        status="done", verdict="approved")
-    repo.upsert_pull_request("pr-rel", mission_id=mission_id, repository="org/app", number=214,
+    repo.upsert_pull_request("pr-rel", repository="org/app", number=214,
                              status="open", branch="fix/parser")
     repo.observe_ci_pipeline({"repository": "org/app", "provider_repo_id": 7, "run_number": 12,
                               "branch": "fix/parser", "state": "success"})
 
-
-def _seed_pi_activity(repo):
-    """G9: a Pi activity snapshot (contract v4 shape) for the existing Pi mission pi:MSN-PI1, through the real ingest path,
-    plus an agent that names that mission. Pi reports a next action and links issue org/app#321 and PR org/app#42."""
-    from datetime import UTC, datetime
-
-    from herdr_engineering.control_plane.ingest import IngestService
-    now = datetime.now(UTC).isoformat()
-    IngestService(repo).ingest({
-        "entity_type": "mission_activity", "entity_id": "pi:MSN-PI1", "source": "pi", "event_type": "mission_activity.snapshot",
-        "payload": {"contract_version": 1, "host_id": "beast", "instance_id": "i", "session_id": "native-1", "observed_at": now,
-                    "snapshot_at": now, "mission_revision": 1, "connection": "connected",
-                    "mission": {"id": "MSN-PI1", "title": "Pi mission", "status": "EXECUTING", "created_at": "2026-10-14T12:00:00Z",
-                                "links": [{"kind": "issue", "repository": "org/app", "number": 321},
-                                          {"kind": "pull_request", "repository": "org/app", "number": 42}]},
-                    "activity": {"health": "active", "nextAction": "Run the integration suite", "nextActionAt": now}}})
-    sid = repo.create_session(agent_role="pi", model="gpt-4o")
-    repo.upsert_session(sid, host_id="beast", mission_id="pi:MSN-PI1", status="running")
-    return sid
-
-
-def _seed_missions(repo, m1, s1):
-    """Missions in each state for the story page: Alpha succeeded with an outcome, Gamma failed, Delta ended
-    before outcomes were kept, Beta (the base seed) still running."""
-    from herdr_engineering.control_plane.mission_outcome import MissionOutcomes, missions_config
-    outcomes = MissionOutcomes(repo, missions_config(None))
-    repo.mission_outcomes = outcomes
-    _seed_related(repo, s1, m1)
-    repo.set_mission_stage(m1, "complete")
-    repo.upsert_mission("gamma", title="Gamma", stage="implementation")
-    repo.set_mission_stage("gamma", "failed")
-    repo.upsert_mission("delta", title="Delta", stage="implementation")
-    repo.mission_outcomes = None
-    repo.set_mission_stage("delta", "complete")
-
-
 def main():
     repo = ControlPlaneRepo()
-    _m1, _m2, _s1 = _seed(repo)
+    _s1 = _seed(repo)
+    if os.environ.get("WEEKLY_SEED") == "1":
+        for sid, status in (("first", "completed"), ("second", "stopped"), ("third", "failed")):
+            repo.upsert_session(sid, host_id="beast", status="active")
+            repo.upsert_session(sid, host_id="beast", status=status)
     if os.environ.get("INSPECTOR_SEED", "1") != "0":
         _seed_inspector(repo, _s1)
     if os.environ.get("LLM_SEED") == "1":
@@ -219,11 +144,7 @@ def main():
     if os.environ.get("ATTENTION_SEED") == "1":
         _seed_attention(repo)
     if os.environ.get("RELATED_SEED") == "1":
-        _seed_related(repo, _s1, _m1)
-    if os.environ.get("MISSION_STORY_SEED") == "1":
-        _seed_missions(repo, _m1, _s1)
-    if os.environ.get("PI_ACTIVITY_SEED") == "1":
-        _seed_pi_activity(repo)
+        _seed_related(repo, _s1)
 
     # A fixture price table for the Usage page's spend estimate (production reads control_plane.usage.prices from YAML).
     usage_prices = ([{"model": "qwen*", "input": 100.0, "output": 200.0, "cached": None, "cached_in_input": False}]
@@ -250,7 +171,7 @@ def main():
         # org/app#214 (RELATED_SEED) was produced by the dashboard agent; it handed work to a Claude agent, which accepted, and a second
         # handoff was rejected.
         actor = {"actor_id": "fixture", "kind": "agent"}
-        base = {"source_harness": "pi", "target_harness": "claude", "source_session_id": _s1, "mission_id": _m1}
+        base = {"source_harness": "pi", "target_harness": "claude", "source_session_id": _s1}
         svr.handoffs.create({**base, "handoff_id": "h-ok", "target_session_id": "s-claude", "goal": "write the parser tests"}, actor)
         for state in ("claimed", "accepted", "in_progress"):
             svr.handoffs.transition("h-ok", state, actor)
@@ -264,7 +185,7 @@ def main():
         actor = {"actor_id": "fixture", "kind": "agent"}
         svr.handoffs.create({"handoff_id": "h-in", "source_harness": "claude", "target_harness": "pi", "source_session_id": "s-claude", "target_session_id": _s1,
                              "goal": "fix the parser crash on empty input", "completed": ["reproduced the crash"], "remaining": ["patch", "tests"],
-                             "decisions": ["keep the public API"], "mission_id": _m1}, actor)
+                             "decisions": ["keep the public API"]}, actor)
         for state in ("claimed", "accepted"):
             svr.handoffs.transition("h-in", state, actor)
         for status in ("failed", "running"):

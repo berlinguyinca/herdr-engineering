@@ -23,10 +23,8 @@ async function withApp(fn){
 async function seed(page,{services=[],sessions=[],hosts,ci}={}){
  const fresh=new Date().toISOString();
  await page.route('**/api/v1/hosts',route=>route.fulfill({json:{hosts:hosts||[{host_id:'beast',host_name:'Beast',status:'healthy',last_seen:fresh}]}}));
- await page.route('**/api/v1/services',route=>route.fulfill({json:{services:services.map(s=>({...s,catalog:{scope:'herdr',...s.catalog}}))}}));
+ await page.route('**/api/v1/services*',route=>route.fulfill({json:{services:services.map(s=>({...s,catalog:{scope:'herdr',...s.catalog}}))}}));
  await page.route('**/api/v1/sessions',route=>route.fulfill({json:{sessions}}));
- await page.route('**/api/v1/missions',route=>route.fulfill({json:{missions:[]}}));
- await page.route('**/api/v1/mission-activity',route=>route.fulfill({json:{activities:[]}}));
  await page.route('**/api/v1/ci',route=>route.fulfill({json:ci||{available:true,status:'connected',last_success_at:fresh,pipelines:{}}}));
 }
 
@@ -67,7 +65,7 @@ test('topology preserves open groups and search focus across polling, partial fa
  let reads=0;const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const service={service_id:'parser',service_name:'Spectra parser',host_id:'beast',status:'healthy',updated_at:new Date().toISOString(),catalog:{scope:'herdr',category:'development',label:'Development apps'}};
  await seed(page,{services:[service]});
- await page.route('**/api/v1/services',route=>{reads++;return reads===1?route.fulfill({json:{services:[service]}}):route.fulfill({status:503,json:{error:'temporary service feed failure'}});});
+ await page.route('**/api/v1/services*',route=>{reads++;return reads===1?route.fulfill({json:{services:[service]}}):route.fulfill({status:503,json:{error:'temporary service feed failure'}});});
  await page.goto(`${base}/#/topology`);
  await page.locator('[data-tx-disclosure="host:beast"]>summary').click();
  await page.locator('[data-tx-disclosure="host:beast/service:development"]>summary').click();
@@ -115,32 +113,25 @@ test('topology group pagination preserves keyboard focus through refresh and the
  assert.equal(await page.locator('[data-tx-disclosure="project:project-25"]>summary').evaluate(e=>e===document.activeElement),true);
 }));
 
-test('topology does not report zero current missions while one mission feed has never loaded',async()=>withApp(async(page,base)=>{
+test('topology does not report zero current agents while the agent feed has never loaded',async()=>withApp(async(page,base)=>{
  let unavailable=true;
  await seed(page);
- await page.route('**/api/v1/missions',route=>route.fulfill({json:{missions:[{mission_id:'manual',title:'Manual plan',host_id:'beast',status:'active',updated_at:new Date().toISOString()}]}}));
- await page.route('**/api/v1/mission-activity',route=>unavailable?route.fulfill({status:503,json:{error:'temporarily unavailable'}}):route.fulfill({json:{activities:[]}}));
+ await page.route('**/api/v1/sessions',route=>unavailable?route.fulfill({status:503,json:{error:'temporarily unavailable'}}):route.fulfill({json:{sessions:[{session_id:'s1',status:'active',host_id:'beast',updated_at:new Date().toISOString()}]}}));
  await page.goto(`${base}/#/topology`);
- await page.waitForFunction(()=>document.body.innerText.includes('Live missions could not refresh.'),null,{timeout:10000});
- await page.locator('[data-tx-disclosure="host:beast"]>summary').click();
- await page.getByText('Manual plan',{exact:true}).waitFor();
- const metric=page.locator('[data-tx-metrics]>div').filter({hasText:'current missions'}).locator('strong');
+ await page.waitForFunction(()=>document.body.innerText.includes('Agents could not refresh.'),null,{timeout:10000});
+ const metric=page.locator('[data-tx-metrics]>div').filter({hasText:'current agents'}).locator('strong');
  assert.equal(await metric.innerText(),'—');
  assert.match(await page.locator('[data-tx-result]').innerText(),/Partial view/);
  unavailable=false;
- await page.waitForFunction(()=>[...document.querySelectorAll('[data-tx-metrics]>div')].find(e=>e.innerText.includes('current missions'))?.querySelector('strong')?.textContent==='1',null,{timeout:12000});
+ await page.waitForFunction(()=>[...document.querySelectorAll('[data-tx-metrics]>div')].find(e=>e.innerText.includes('current agents'))?.querySelector('strong')?.textContent==='1',null,{timeout:12000});
 }));
 
 // Task 14 extras, on the shared fixture (stub API, fake clock).
-const projection=(n,health)=>({contract_version:1,mission_key:`pi:M${n}`,host_id:'beast',observed_at:T0,snapshot_at:T0,activity_snapshot_at:T0,connection:'connected',
- mission:{id:`M${n}`,title:`Mission ${n}`,status:'EXECUTING'},freshness:{state:'live',age_seconds:1,stale_after_seconds:3600,disconnect_after_seconds:7200},
- activity:{health,currentActivity:{summary:`Working ${n}`}}});
 
 test('topology: a current row shows a status dot whose colour follows the row (attention differs from ok)',async()=>withPage(async(page,base)=>{
  await boot(page,base,'/topology',p=>({
   '/api/v1/hosts':{hosts:[{host_id:'beast',host_name:'Beast',status:'healthy',last_seen:T0}]},
-  '/api/v1/services':{services:[]},'/api/v1/sessions':{sessions:[]},'/api/v1/missions':{missions:[]},
-  '/api/v1/mission-activity':{activities:[projection(1,'active'),projection(2,'stalled')]},
+  '/api/v1/services':{services:[]},'/api/v1/sessions':{sessions:['active','blocked'].map(status=>({session_id:status,host_id:'beast',status,updated_at:T0}))},
   '/api/v1/ci':{available:true,status:'connected',pipelines:{}},
  })[p]||{});
  await page.locator('[data-tx-disclosure="host:beast"]>summary').click();

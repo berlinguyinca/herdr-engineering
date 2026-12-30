@@ -66,14 +66,14 @@ function fakeFetch(routes) {
   };
 }
 
-test('listMissions requests the v1 endpoint and parses JSON', async () => {
+test('listSessions requests the v1 endpoint and parses JSON', async () => {
   const client = new HerdrClient('http://x', {
     fetchImpl: fakeFetch([
-      { path: '/api/v1/missions', body: { missions: [{ id: 'm1' }] } },
+      { path: '/api/v1/sessions', body: { sessions: [{ id: 'm1' }] } },
     ]),
   });
-  const res = await client.listMissions();
-  assert.deepEqual(res, { missions: [{ id: 'm1' }] });
+  const res = await client.listSessions();
+  assert.deepEqual(res, { sessions: [{ id: 'm1' }] });
 });
 
 test('sendMessage posts message + artifact_ids as JSON', async () => {
@@ -97,7 +97,7 @@ test('ApiError carries status and body on non-2xx', async () => {
       text: async () => JSON.stringify({ error: 'forbidden' }),
     }),
   });
-  await assert.rejects(() => client.listMissions(), (err) => {
+  await assert.rejects(() => client.listSessions(), (err) => {
     assert.ok(err instanceof ApiError);
     assert.equal(err.status, 403);
     assert.equal(err.message, 'forbidden');
@@ -141,7 +141,7 @@ test('calls fetch detached so native Window.fetch does not throw', async () => {
     return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
   }
   const client = new HerdrClient('', { fetchImpl: browserFetch });
-  const res = await client.listMissions();
+  const res = await client.listSessions();
   assert.deepEqual(res, { ok: true });
 });
 
@@ -159,9 +159,9 @@ test('connectEvents dispatches parsed events and disconnects cleanly', () => {
     createEventSource: () => fakeES,
     autoReconnectMs: 0,
   });
-  fakeES.onmessage({ data: '{"event_type":"MissionCreated"}' });
+  fakeES.onmessage({ data: '{"event_type":"SessionStarted"}' });
   fakeES.onmessage({ data: 'not-json' }); // ignored, no crash
-  assert.deepEqual(seen, [{ event_type: 'MissionCreated' }]);
+  assert.deepEqual(seen, [{ event_type: 'SessionStarted' }]);
   disconnect();
   assert.equal(fakeES.closed, true);
 });
@@ -191,7 +191,7 @@ test('connectEvents does not filter on sequence (sequences restart after a serve
     createEventSource: () => fakeES, autoReconnectMs: 0,
   });
   const send = (seq, eid) => fakeES.onmessage({
-    data: JSON.stringify({ event_type: 'X', event_id: eid, entity_type: 'mission', entity_id: 'm1', sequence: seq }),
+    data: JSON.stringify({ event_type: 'X', event_id: eid, entity_type: 'session', entity_id: 'm1', sequence: seq }),
   });
   send(5, 'a'); send(1, 'b'); send(1, 'b');
   assert.deepEqual(seen.map((e) => e.event_id), ['a', 'b']);
@@ -241,43 +241,11 @@ test('getTests requests /api/v1/tests', async () => {
   assert.deepEqual(r.adapters, ['pytest']);
 });
 
-test('mission activity GETs encode exact namespaces and forward cancellation', async () => {
-  const calls = [];
-  const client = new HerdrClient('', { fetchImpl: async (url, opts) => {
-    calls.push({url, opts}); return {ok: true, text: async () => '{}'};
-  }});
-  const signal = new AbortController().signal;
-  await client.listMissionActivity({signal});
-  await client.missionActivity('pi:MSN/1', {signal});
-  assert.equal(calls[0].url, '/api/v1/mission-activity');
-  assert.equal(calls[1].url, '/api/v1/missions/pi%3AMSN%2F1/activity');
-  assert.ok(calls.every(c => c.opts.method === 'GET' && c.opts.signal === signal));
-});
-
-test('mission delivery reads encode exact namespaces and forward cancellation', async () => {
-  const calls = [];
-  const client = new HerdrClient('', { fetchImpl: async (url, opts) => {
-    calls.push({url, opts}); return {ok: true, text: async () => '{}'};
-  }});
-  const signal = new AbortController().signal;
-  await client.missionTests('pi:MSN/1', {signal});
-  await client.missionBuilds('pi:MSN/1', {signal});
-  await client.missionReviews('pi:MSN/1', {signal});
-  await client.missionPulls('pi:MSN/1', {signal});
-  assert.deepEqual(calls.map(c => c.url), [
-    '/api/v1/missions/pi%3AMSN%2F1/tests',
-    '/api/v1/missions/pi%3AMSN%2F1/builds',
-    '/api/v1/missions/pi%3AMSN%2F1/reviews',
-    '/api/v1/missions/pi%3AMSN%2F1/pulls',
-  ]);
-  assert.ok(calls.every(c => c.opts.method === 'GET' && c.opts.signal === signal));
-});
-
-test('listMissions preserves status filtering while forwarding cancellation', async () => {
+test('listSessions preserves status filtering while forwarding cancellation', async () => {
  const controller=new AbortController();let request;
  const client=new HerdrClient('',{fetchImpl:async(url,opts)=>{request={url,opts};return{ok:true,status:200,text:async()=>'{}'};}});
- await client.listMissions('in progress',{signal:controller.signal});
- assert.equal(request.url,'/api/v1/missions?status=in%20progress');assert.equal(request.opts.signal,controller.signal);
+ await client.listSessions('in progress',{signal:controller.signal});
+ assert.equal(request.url,'/api/v1/sessions?status=in%20progress');assert.equal(request.opts.signal,controller.signal);
 });
 
 test('dashboard reads preserve filters and forward cancellation signals', async () => {
@@ -700,10 +668,10 @@ test('memory detail encodes optional selectors and preserves id-only callers and
   } });
   const controller = new AbortController();
   await client.getMemoryRecord('fixture:a/b');
-  await client.getMemoryRecord('fixture:a/b', { kind: 'summary', scope: 'mission:release', project: 'other&project', signal: controller.signal });
+  await client.getMemoryRecord('fixture:a/b', { kind: 'summary', scope: 'subscope:release', project: 'other&project', signal: controller.signal });
   assert.equal(calls[0].url, '/api/v1/memory/fixture%3Aa%2Fb');
   const selected = new URL(calls[1].url, 'http://fixture.test');
-  assert.deepEqual(Object.fromEntries(selected.searchParams), { kind: 'summary', scope: 'mission:release', project: 'other&project' });
+  assert.deepEqual(Object.fromEntries(selected.searchParams), { kind: 'summary', scope: 'subscope:release', project: 'other&project' });
   assert.equal(calls[1].signal.aborted, false);
   controller.abort();
   assert.equal(calls[1].signal.aborted, true);

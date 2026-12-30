@@ -1,6 +1,6 @@
-// Shared lifecycle classification for mission/session tabs. Freshness is separate:
+// Shared lifecycle classification for session tabs. Freshness is separate:
 // missing or stale telemetry never implies a terminal outcome.
-const normalize = value => typeof value === 'string' ? value.trim().toLowerCase().replaceAll('-', '_').replaceAll(' ', '_') : '';
+export const normalize = value => typeof value === 'string' ? value.trim().toLowerCase().replaceAll('-', '_').replaceAll(' ', '_') : '';
 const failed = new Set(['failed', 'error', 'crashed']);
 const finished = new Set(['finished', 'complete', 'completed', 'closed', 'stopped', 'canceled', 'cancelled', 'succeeded', 'done', 'archived', 'merged']);
 const current = new Set(['active', 'working', 'busy', 'running', 'executing', 'pending', 'queued', 'planned', 'planning', 'specification', 'implementation', 'review', 'repair', 'validation', 'pr', 'implementing', 'testing', 'reviewing', 'waiting', 'blocked', 'stalled', 'paused', 'open', 'idle', 'starting', 'created', 'ready', 'in_progress']);

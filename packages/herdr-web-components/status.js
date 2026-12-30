@@ -1,7 +1,7 @@
 // herdr-web-components — status metadata (Spec §9-10).
 //
 // Pure, DOM-free module so it is unit-testable with `node --test`. Maps the
-// canonical mission stages and generic statuses onto a semantic color token
+// stages and generic statuses onto a semantic color token
 // AND a human label. The label/icon is the primary signal; color is always
 // secondary (never color-alone — a11y, Spec §88).
 
@@ -33,7 +33,7 @@ export const STATUS_META = Object.freeze({
   unknown: { token: '--status-waiting', label: 'Unknown' },
 });
 
-// Mission stage -> status lookup (Spec §10). Unknown stages map to Unknown.
+// Stage -> status lookup (Spec §10). Unknown stages map to Unknown.
 export function statusForStage(stage) {
   return STATUS_META[String(stage || 'unknown').toLowerCase()] ||
     STATUS_META.unknown;

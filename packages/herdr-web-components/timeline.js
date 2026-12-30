@@ -1,4 +1,4 @@
-// herdr-web-components — mission timeline (pure renderer + light-DOM element).
+// herdr-web-components — event timeline (pure renderer + light-DOM element).
 //
 // renderTimeline is a pure function (node-testable, no DOM). HerdrTimeline is
 // a build-free custom element that renders into light DOM via renderTimeline.

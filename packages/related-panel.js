@@ -5,10 +5,10 @@ import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { entityHref, forgePrUrl, prTrailHref } from './entity-links.js';
 
 const GROUPS = [
-  ['mission', 'Mission', 'mission'], ['agents', 'Agents', 'session'], ['host', 'Host', 'host'], ['service', 'Services', 'service'],
+  ['agents', 'Agents', 'session'], ['host', 'Host', 'host'], ['service', 'Services', 'service'],
   ['ci', 'CI runs', 'ci'], ['review', 'Reviews', 'review'], ['pr', 'Pull requests', 'pr'],
 ];
-const SOURCE_NAME = { sessions: 'agents', missions: 'missions', ci: 'CI', services: 'services', llm: 'LLM usage' };
+const SOURCE_NAME = { sessions: 'agents', ci: 'CI', services: 'services', llm: 'LLM usage' };
 
 export const relatedStyles = `<style>.rel{margin:14px 0}.rel h2{font-size:15px;margin:0 0 8px}.rel dl{display:grid;grid-template-columns:minmax(80px,auto) minmax(0,1fr);gap:6px 14px;margin:0}
 .rel dt{color:var(--text-secondary)}.rel dd{margin:0;display:flex;flex-wrap:wrap;gap:4px 12px;overflow-wrap:anywhere}.rel .rel-state{color:var(--text-secondary);font-size:12px}
@@ -63,7 +63,7 @@ export function mountRelated(el, client, kind, id, opts = {}) {
     (answer) => { if (live && el.isConnected) el.innerHTML = renderRelated(answer, opts); },
     (error) => {
       if (!live || !el.isConnected || error?.name === 'AbortError') return;
-      // An entity with no stored record (a live-only Pi mission) simply has no recorded neighbours.
+      // An entity with no stored record simply has no recorded neighbours.
       el.innerHTML = error?.status === 404 ? renderRelated({ relations: {} }, opts) : renderRelated(null, { ...opts, error: error?.message || 'failed' });
     });
   return () => { live = false; controller.abort(); };

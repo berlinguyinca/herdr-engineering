@@ -164,17 +164,14 @@ test('tiles compare counts with the previous window and add input, cache and que
   assert.doesNotMatch(renderLlm(state(), data()), /vs previous/, 'no previous window, no comparison');
 });
 
-test('a mission filter, a missions tab, a queue chart and an open-agent link are offered', () => {
+test('a queue chart and an open-agent link are offered', () => {
   const d = data();
-  d.missions = { groups: [group({ key: 'mission-1' })] };
   d.series.queue = { points: pts([null, 40, null, 90]) };
-  const html = renderLlm(state({ missionNames: ['mission-1'], filters: { project: '', model: '', mission: 'mission-1' } }), d);
-  assert.match(html, /data-llm-filter="mission"/);
-  assert.match(html, /href="#\/missions\/mission-1">mission-1</);
+  const html = renderLlm(state(), d);
+  assert.deepEqual([...html.matchAll(/data-llm-filter="([^"]+)"/g)].map(m => m[1]), ['project','model']);
   assert.match(html, /Queue p95/);
   assert.match(html, /class="llm-ext" href="#\/herd\/session\/herdr%3Abeast%3Aeng%3Aw1%3Ap1"/);
   assert.doesNotMatch(html, /llm-ext" href="#\/herd\/session\/unmatched/);   // an unmatched id is no agent
-  assert.doesNotMatch(renderLlm(state(), data()), /data-llm-filter="mission"/, 'no missions, no filter');
 });
 
 test('handoffChains sums usage over agents joined by recorded handoffs and leaves the rest out', () => {

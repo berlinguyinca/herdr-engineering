@@ -49,7 +49,7 @@ class ContractError(ValueError):
 
 
 # --------------------------------------------------------------------------- kinds and graph mapping
-ENTITY_KINDS = ("project", "team", "room", "mission", "issue", "task", "agent", "agent_session", "host",
+ENTITY_KINDS = ("project", "team", "room", "issue", "task", "agent", "agent_session", "host",
                 "artifact", "artifact_version", "review", "decision", "external_action")
 EDGE_KINDS = ("contains", "assigned_to", "depends_on", "delegated_to", "spawned", "reviews", "implements",
               "produced", "derived_from", "discussed_in", "supersedes", "references", "approved_by",
@@ -61,7 +61,7 @@ EDGE_KINDS = ("contains", "assigned_to", "depends_on", "delegated_to", "spawned"
 # such type yet, so it is "added" too.
 GRAPH_NODE_MAP: dict[str, tuple[str, str]] = {
     "project": ("project", "added"), "team": ("team", "added"),
-    "room": ("room", "exists"), "mission": ("mission", "exists"), "issue": ("issue", "exists"),
+    "room": ("room", "exists"), "issue": ("issue", "exists"),
     "task": ("task", "exists"), "agent": ("agent", "exists"), "agent_session": ("session", "exists"),
     "host": ("host", "exists"), "artifact": ("artifact", "exists"),
     "artifact_version": ("artifact_version", "added"),
@@ -84,20 +84,20 @@ EXTENDED_NODE_TYPES = frozenset(NODE_TYPES) | ADDED_NODE_TYPES     # what P02 re
 EXTENDED_EDGE_TYPES = frozenset(EDGE_TYPES) | ADDED_EDGE_TYPES
 
 _ANY = frozenset(ENTITY_KINDS)
-_WORK = frozenset({"task", "issue", "mission"})
+_WORK = frozenset({"task", "issue"})
 _ART = frozenset({"artifact", "artifact_version"})
 # edge type -> (allowed from kinds, allowed to kinds). "supersedes" additionally requires equal kinds.
 EDGE_ENDPOINTS: dict[str, tuple[frozenset, frozenset]] = {
-    "contains": (frozenset({"project", "team", "room", "mission", "issue", "task", "artifact"}),
-                 frozenset({"room", "mission", "issue", "task", "artifact", "artifact_version"})),
+    "contains": (frozenset({"project", "team", "room", "issue", "task", "artifact"}),
+                 frozenset({"room", "issue", "task", "artifact", "artifact_version"})),
     "assigned_to": (frozenset({"task", "issue"}), frozenset({"agent", "team"})),
     "depends_on": (_WORK, _WORK),
-    "delegated_to": (frozenset({"task", "agent", "mission"}), frozenset({"agent", "agent_session"})),
-    "spawned": (frozenset({"agent", "task", "mission", "agent_session"}),
+    "delegated_to": (frozenset({"task", "agent"}), frozenset({"agent", "agent_session"})),
+    "spawned": (frozenset({"agent", "task", "agent_session"}),
                 frozenset({"agent_session", "agent", "task"})),
     "reviews": (frozenset({"review"}), _ART | _WORK),
     "implements": (frozenset({"task"}) | _ART, frozenset({"issue", "task"})),
-    "produced": (frozenset({"task", "agent_session", "mission", "agent"}), _ART),
+    "produced": (frozenset({"task", "agent_session", "agent"}), _ART),
     "derived_from": (_ART, _ART),
     "discussed_in": (_WORK | _ART | {"decision"}, frozenset({"room"})),
     "supersedes": (_ANY, _ANY),
@@ -215,12 +215,12 @@ def _ts(value: Any, what: str) -> None:
 def validate_scope(scope: Any) -> None:
     if not isinstance(scope, Mapping) or not scope.get("tenant_id"):
         raise ContractError("scope.tenant_id required")
-    if scope.get("visibility") not in ("private", "mission", "room", "org"):
-        raise ContractError("scope.visibility must be one of private|mission|room|org")
+    if scope.get("visibility") not in ("private", "room", "org"):
+        raise ContractError("scope.visibility must be one of private|room|org")
     if scope["visibility"] == "room" and not scope.get("room_id"):
         raise ContractError("room visibility needs scope.room_id (a bare room scope is operator-only in graph.can_see)")
-    if scope["visibility"] == "mission" and not (scope.get("mission_id") and scope.get("room_id")):
-        raise ContractError("mission visibility needs scope.mission_id and scope.room_id")
+    if set(scope) - {"tenant_id","user_id","visibility","room_id","workspace_ids","project_id","team_id"}:
+        raise ContractError("unknown scope field")
 
 
 def validate_refs(refs: Any) -> None:
@@ -274,12 +274,10 @@ def event_from_envelope(ev: Any, *, tenant_id: str, entity_urns: Iterable[str] =
     """Project an ``events.Event`` (envelope v2) onto the contract event. ``trace_id`` is carried when the
     envelope has one (migration 0033); correlation falls back to the entity id so the field is never empty."""
     actor = ev.actor if isinstance(ev.actor, dict) else {"kind": "system", "id": ev.source or "unknown"}
-    vis = ev.visibility_scope if ev.visibility_scope in ("private", "mission", "room", "org") else "private"
+    vis = ev.visibility_scope if ev.visibility_scope in ("private", "room", "org") else "private"
     scope: dict[str, Any] = {"tenant_id": tenant_id, "visibility": vis}
-    if vis in ("room", "mission") and ev.room_id:
+    if vis == "room" and ev.room_id:
         scope["room_id"] = ev.room_id
-    if vis == "mission" and ev.mission_id:
-        scope["mission_id"] = ev.mission_id
     out = {
         "event_id": ev.event_id, "schema_version": ev.schema_version, "event_type": ev.event_type,
         "source": ev.source or "unknown", "source_sequence": ev.source_sequence if ev.source_sequence is not None else ev.sequence,

@@ -75,7 +75,7 @@ export function handoffText(row) {
   const refs = (row.artifact_refs || []).map((r) => `- ${typeof r === 'string' ? r : [r.artifact_id, r.version_id].filter(Boolean).join(' @ ') || JSON.stringify(r)}`).join('\n') || '(none)';
   const prov = Object.entries(row.provenance || {}).map(([k, v]) => `- ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n') || '(none)';
   return [`HANDOFF ${row.handoff_id} · ${String(row.state).replace('_', ' ')}`, `From: ${side(row.source)}`, `To:   ${side(row.target)}`,
-    row.mission_id ? `Mission: ${row.mission_id}` : '', row.room_id ? `Room: ${row.room_id}` : '',
+    row.room_id ? `Room: ${row.room_id}` : '',
     `Created: ${row.created_at || '?'}${row.created_by ? ` by ${typeof row.created_by === 'string' ? row.created_by : row.created_by.id || JSON.stringify(row.created_by)}` : ''} · updated ${row.updated_at || '?'}`,
     '', 'GOAL', String(row.goal || ''), '', 'ACCOMPLISHED', bullets(row.completed), '', 'MISSING / NEXT', bullets(row.remaining),
     '', 'DECISIONS', bullets(row.decisions), '', 'RISKS', bullets(row.risks), '', 'VALIDATION', bullets(row.validation),
@@ -94,7 +94,7 @@ export function detailHtml(row, chain) {
   return `<section class="hd-detail" data-handoff-detail-body aria-label="Handoff ${esc(row.handoff_id)}">
     <header><h2>${esc(who(row.source))} → ${esc(who(row.target))}</h2>
     <p><span class="hd-badge">${esc(String(row.state).replace('_', ' '))}</span> ${esc(SENTENCE[row.state] || '')}${ago(row.updated_at) ? ` · updated ${esc(ago(row.updated_at))}` : ''}${hint ? ` · model hint <code>${esc(hint)}</code>` : ''}</p>
-    ${row.mission_id ? `<p class="hd-muted">Mission <a href="#/missions/${encodeURIComponent(row.mission_id)}">${esc(row.mission_id)}</a></p>` : ''}</header>
+    </header>
     <h3>Handoff text — what the next agent was told</h3><p class="hd-goal" data-handoff-goal>${esc(row.goal || '')}</p>
     ${row.origin === 'lineage' ? `<h3>Model</h3><p data-handoff-model><strong>${esc(modelText(row))}</strong>${row.vision ? ` · ${esc(outcomeText(row.vision))}${typeof row.vision.request_id === 'string' && row.vision.request_id ? ` · request <code>${esc(row.vision.request_id)}</code>` : ''}` : ''}${row.cause ? ` · cause <code>${esc(row.cause)}</code>` : ''}${row.checkpoint ? ` · checkpoint <code>${esc(String(row.checkpoint).slice(0, 12))}</code>` : ''}</p>
       <p class="hd-muted">Pi records this handoff and its verified checkpoint, not a written summary: the work done so far is in the checkpoint, and the successor continues from it.</p>`
@@ -336,7 +336,7 @@ export function mountHandoffs(container, client, { freshness = () => null, open 
     attention.innerHTML = (ov.attention || []).length
       ? `<h2>Needs attention</h2><div class="hd-rows">${ov.attention.map(handoffCard).join('')}</div>${ov.attention_total > ov.attention.length ? `<p class="hd-muted">Showing ${ov.attention.length} of ${ov.attention_total}; open a workspace for the rest.</p>` : ''}` : '';
     const cards = (ov.workspaces || []).map((w) => workspaceCard(w, w.workspace === openWs)).join('');
-    wsList.innerHTML = (cards || '<p class="hd-muted">No handoffs recorded. A handoff appears here when one agent passes work to another (for example from one harness to another); until then the <a href="#/herd">Agents</a> page shows each mission\'s agents side by side.</p>')
+    wsList.innerHTML = (cards || '<p class="hd-muted">No handoffs recorded. A handoff appears here when one agent passes work to another (for example from one harness to another); until then the <a href="#/herd">Agents</a> page shows each agent\'s sessions side by side.</p>')
       + (ov.workspaces_omitted ? `<p class="hd-muted">${ov.workspaces_omitted} more workspaces not shown.</p>` : '');
     const reopen = openWs && wsList.querySelector(`[data-workspace="${CSS.escape(openWs)}"]`);
     if (reopen) void loadPage(reopen);

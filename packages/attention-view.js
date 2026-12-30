@@ -9,7 +9,7 @@ import { createFabricUrlResolver, linkifyFabricText } from './fabric-urls.js';
 
 const SEVERITIES = ['critical', 'warning', 'info'];
 const KINDS = {
-  mission_attention: 'Mission needs attention', mission_failed: 'Mission failed', agent_failed: 'Agent failed',
+  agent_failed: 'Agent failed',
   agent_blocked: 'Agent blocked', ci_failed: 'CI failed', review_changes: 'Review changes requested',
   service_down: 'Service down', host_stale: 'Host silent', control_plane: 'Control plane', fleet_drift: 'Fleet drift',
   llm_problems: 'LLM problems', ci_fix: 'CI fix', deployment_escalation: 'Deployment failed',

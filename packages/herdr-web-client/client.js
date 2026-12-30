@@ -591,44 +591,6 @@ export class HerdrClient {
     return this.request('/api/v1/scheduler/host-policy', { method: 'POST', body: request, signal });
   }
 
-  // -- missions -----------------------------------------------------------
-  listMissions(status, { signal } = {}) {
-    const q = status ? `?status=${encodeURIComponent(status)}` : '';
-    return this.request(`/api/v1/missions${q}`, { signal });
-  }
-
-  getMission(id) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}`);
-  }
-
-  missionTests(id, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}/tests`, { signal });
-  }
-
-  missionBuilds(id, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}/builds`, { signal });
-  }
-
-  missionReviews(id, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}/reviews`, { signal });
-  }
-
-  missionPulls(id, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}/pulls`, { signal });
-  }
-
-  listMissionActivity({ signal } = {}) {
-    return this.request('/api/v1/mission-activity', { signal });
-  }
-
-  missionActivity(id, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}/activity`, { signal });
-  }
-
-  missionTimeline(id) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(id)}/timeline`);
-  }
-
   // -- sessions -----------------------------------------------------------
   listSessions(status, { signal } = {}) {
     const q = status ? `?status=${encodeURIComponent(status)}` : '';
@@ -771,22 +733,12 @@ export class HerdrClient {
     return this.request(`/api/v1/llm/${encodeURIComponent(what)}${q.size ? `?${q}` : ''}`);
   }
 
-  /** Stored outcome summaries keyed by mission key, for the mission catalog rows. */
-  missionOutcomes({ signal } = {}) {
-    return this.request('/api/v1/mission-outcomes', { signal });
-  }
-
   /** G1: deduped started/finished/paused_quota lifecycle events in the half-open window [since, until) (needs work_center_v1). */
   weeklyEvents({ since, until, limit, after, signal } = {}) {
     const query = new URLSearchParams({ since, until });
     if (limit !== undefined) query.set('limit', String(limit));
     if (after !== undefined) query.set('after', after);
     return this.request(`/api/v1/work/weekly-events?${query}`, { signal });
-  }
-
-  /** One mission's story (header, needs, events, agents, outcome, usage). Rejects with status 404 when unknown. */
-  missionStory(key, { signal } = {}) {
-    return this.request(`/api/v1/missions/${encodeURIComponent(key)}/story`, { signal });
   }
 
   /** Neighbours of one entity (cross-linking). Rejects with status 404 for an unknown entity. */
