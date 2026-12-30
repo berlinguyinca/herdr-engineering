@@ -1901,3 +1901,20 @@ def test_an_already_covered_literal_cannot_advance_scope_revision():
             at=T0,
             reason="already covered",
         )
+
+
+@pytest.mark.parametrize("field", ["project", "milestone"])
+def test_widen_preserves_fixed_effective_context(field):
+    policy = make(**{field: "fixed"}, scope=pc.Scope(**{field + "s": ("fixed",)}))
+    with pytest.raises(pc.PolicyClassError, match="add scope"):
+        pc.widen(
+            policy, "scope", {field + "s": ["other"]}, actor="operator", at=T0, reason="no effect"
+        )
+
+
+@pytest.mark.parametrize("missing", ["at", "since"])
+def test_execution_reader_requires_explicit_endpoints(missing):
+    ledger = pc.SpendLedger(2, 3600)
+    ledger.record("policy", 1, T0)
+    with pytest.raises(pc.PolicyClassError):
+        ledger.spend_now("policy", **{"at": T0, "since": T0, missing: None})

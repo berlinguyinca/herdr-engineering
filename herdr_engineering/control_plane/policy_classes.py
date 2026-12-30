@@ -643,7 +643,7 @@ class SpendLedger:
 
     def spend_now(self, class_name: str, *, at: float, since: float) -> Fraction:
         """The shape ``evaluate`` calls: spend for one class at one instant."""
-        return self.spend(class_name, at, since=since)
+        return self.spend(class_name, _instant(at, "at"), since=_instant(since, "since"))
 
 
 # ---------------------------------------------------------------------------------------------------- evaluation
@@ -903,7 +903,7 @@ def widen(
         # scope: only additions, and a scope may never shrink.
         additions = _scope_additions(policy, value)
         changed = dataclasses.replace(policy, scope=_merge_scope(policy.scope, additions))
-        if changed.scope == policy.scope:
+        if _effective_scope(changed) == _effective_scope(policy):
             raise PolicyClassError("a widening must add scope")
     return dataclasses.replace(
         changed,
@@ -924,6 +924,18 @@ def widen(
             ),
         ),
     )
+
+
+def _effective_scope(policy: PolicyClass) -> Scope:
+    """Context patterns cannot grant a target excluded by the fixed class context."""
+    scope = policy.scope
+    for field, fixed in (("projects", policy.project), ("milestones", policy.milestone)):
+        patterns = getattr(scope, field)
+        if fixed is not None and patterns:
+            if not _glob_hits(patterns, fixed):
+                return Scope()
+            scope = dataclasses.replace(scope, **{field: (fixed,)})
+    return scope
 
 
 def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ...]]:
