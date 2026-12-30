@@ -5225,6 +5225,9 @@ def _cmd_cp_web(args) -> int:
     from .control_plane.usage_spend import usage_prices_config
     try:
         usage_prices = usage_prices_config(cp.get("usage"))
+        from .native_usage import NativeUsageExport
+        native_usage = NativeUsageExport.configure(cp.get("native_usage"), cp.get("usage") or {},
+                                                   usage_retention["raw_retention_days"])
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
     from .control_plane.agent_evolution import evolution_config
@@ -5475,7 +5478,7 @@ def _cmd_cp_web(args) -> int:
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
                              history_retention_enabled=cp.get("history_retention_enabled") is True,
-                             usage_retention=usage_retention, usage_prices=usage_prices, evolution=evolution, learning=learning, attention=attention,
+                             usage_retention=usage_retention, usage_prices=usage_prices, native_usage=native_usage, evolution=evolution, learning=learning, attention=attention,
                              ci_fix=ci_fix, missions=missions, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
                              public_port=args.collab_public_port,
                              public_host=args.collab_public_host,

@@ -1,0 +1,213 @@
+"""Produce private native reports from an operator-scoped control-plane usage stream."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .control_plane import usage_spend
+from .native_reports import _account, _label
+
+if TYPE_CHECKING:
+    from .control_plane.repo import ControlPlaneRepo
+
+
+def account_report(
+    repo: ControlPlaneRepo, scopes: list[dict], pricing: dict, *, as_of: datetime | None = None
+) -> list[dict[str, Any]]:
+    """Only configured project, source and key triples can contribute to a report."""
+    end = as_of or datetime.now(UTC)
+    if end.tzinfo is None or not isinstance(scopes, list) or len(scopes) > 128:
+        raise ValueError("Expected explicit scopes and a timezone-aware cutoff")
+    start = end.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+        days=29
+    )
+    prices = usage_spend.usage_prices_config(pricing)
+    by_scope, output = _sources(scopes)
+    days: dict[tuple, dict] = {}
+    seen: set[tuple] = set()
+    for project in sorted({key[0] for key in by_scope}):
+        # Raw events are retained in the projection until the usage sweep.
+        # Never fetch the entire durable project journal for an export.
+        with repo._event_lock:
+            snapshot = tuple(repo._events.get(("token_usage", project), ()))
+        for event in snapshot:
+            if event.get("event_type") != "token_usage.recorded":
+                continue
+            data = event.get("payload")
+            if isinstance(data, str):
+                data = json.loads(data)
+            if not isinstance(data, dict) or data.get("project") != project:
+                continue
+            scope_key = (project, data.get("source"), data.get("key_id"))
+            if not all(isinstance(x, str) for x in scope_key) or scope_key not in by_scope:
+                continue
+            at = datetime.fromisoformat(event["source_timestamp"])
+            if at.tzinfo is None or not start <= at <= end:
+                continue
+            if request := data.get("request_id"):
+                if not isinstance(request, str):
+                    raise ValueError("Invalid request reference")
+                pair = (scope_key, request)
+                if pair in seen:
+                    continue
+                seen.add(pair)
+            label = by_scope[scope_key]
+            date = at.astimezone(UTC).date().isoformat()
+            cell = days.setdefault(
+                (label, date), dict(date=date, input=0, output=0, estimated_usd=0.0)
+            )
+            tokens = {
+                kind: data.get(kind + "_tokens") for kind in ("input", "output", "cache_read")
+            }
+            if data.get("schema") == 2 and data.get("usage_known") is not True:
+                cell["estimated_usd"] = None
+                continue
+            if any(
+                type(tokens[k]) is not int or not 0 <= tokens[k] < 2**63
+                for k in ("input", "output")
+            ):
+                cell["estimated_usd"] = None
+                continue
+            cell["input"] += tokens["input"]
+            cell["output"] += tokens["output"]
+            model = data.get("model")
+            price = usage_spend.price_for(prices, model) if isinstance(model, str) else None
+            if price is None or type(tokens["cache_read"]) is not int or tokens["cache_read"] < 0:
+                cell["estimated_usd"] = None
+            elif cell["estimated_usd"] is not None:
+                cell["estimated_usd"] += usage_spend.cost(price, tokens, cached_in_input=True)
+    for (label, _), cell in sorted(days.items()):
+        if cell["estimated_usd"] is not None:
+            cell["estimated_usd"] = round(cell["estimated_usd"], 6)
+        output[label]["days"].append(cell)
+    return [_account(row) for _, row in sorted(output.items())]
+
+
+def publish_report(path: Path, owner: str, accounts: list[dict]) -> None:
+    """Replace one dedicated file atomically, refusing shared files and unrelated exports."""
+    if not owner or len(accounts) > 128:
+        raise ValueError("Owner and bounded accounts required")
+    parent = path.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise ValueError("Expected an owner-only directory")
+    if path.is_symlink():
+        raise ValueError("Expected dedicated report")
+    if path.exists():
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+                raise ValueError("Expected a private report")
+            prior = json.loads(stream.read(1000001))
+            if (
+                not isinstance(prior, dict)
+                or set(prior) != {"owner", "accounts"}
+                or prior["owner"] != owner
+                or not isinstance(prior["accounts"], list)
+                or any(
+                    not isinstance(a, dict)
+                    or not {"provider", "account", "days"} <= a.keys()
+                    or _account(a) != a
+                    for a in prior["accounts"]
+                )
+            ):
+                raise ValueError("Unexpected report owner or contents")
+    raw = json.dumps(
+        {"owner": owner, "accounts": [_account(a) for a in accounts]}, allow_nan=False
+    ).encode()
+    if len(raw) > 1000000:
+        raise ValueError("Report too large")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def _sources(scopes: list[dict]) -> tuple[dict, dict]:
+    by_scope = {}
+    output: dict[tuple[str, str], dict] = {}
+    for scope in scopes:
+        if not isinstance(scope, dict):
+            raise ValueError("Invalid account mapping")
+        identity = tuple(_label(scope.get(k)) for k in ("project", "source", "key_id"))
+        if identity in by_scope or identity[1] not in ("llm-proxy", "llm-gateway"):
+            raise ValueError("Duplicate or unsupported source")
+        row = _account({**scope, "days": []})
+        label = (row["provider"], row["account"])
+        if any(identity[2].casefold() == value.casefold() for value in label):
+            raise ValueError("Choose a public alias")
+        if label in output and output[label] != row:
+            raise ValueError("Inconsistent quota for alias")
+        output[label] = row
+        by_scope[identity] = label
+    identifiers = {key[2].casefold() for key in by_scope}
+    if any(name.casefold() in identifiers for pair in output for name in pair):
+        raise ValueError("Choose a public alias")
+    return by_scope, output
+
+
+@dataclass(frozen=True)
+class NativeUsageExport:
+    path: Path
+    owner: str
+    scopes: list[dict]
+    pricing: dict
+    retention_days: int
+
+    @classmethod
+    def configure(cls, raw: object, pricing: dict, retention_days: int) -> NativeUsageExport | None:
+        if raw is None:
+            return None
+        try:
+            if not isinstance(raw, dict) or set(raw) != {"path", "owner", "accounts"}:
+                raise ValueError
+            path = Path(raw["path"])
+            owner = _label(raw["owner"])
+            scopes = raw["accounts"]
+            if (
+                not path.is_absolute()
+                or not isinstance(scopes, list)
+                or not 1 <= len(scopes) <= 128
+            ):
+                raise ValueError
+            if any(
+                not isinstance(s, dict)
+                or set(s)
+                - {
+                    "project",
+                    "source",
+                    "key_id",
+                    "provider",
+                    "account",
+                    "session_remaining_percent",
+                    "weekly_remaining_percent",
+                }
+                for s in scopes
+            ):
+                raise ValueError
+            _, labels = _sources(scopes)
+            if any(owner.casefold() == name.casefold() for pair in labels for name in pair):
+                raise ValueError
+            usage_spend.usage_prices_config(pricing)
+            return cls(path, owner, scopes, pricing, min(30, retention_days))
+        except (ValueError, KeyError, TypeError):
+            raise ValueError("Invalid control_plane.native_usage mapping") from None
+
+    def refresh(self, repo: ControlPlaneRepo) -> None:
+        now = datetime.now(UTC)
+        rows = account_report(repo, self.scopes, self.pricing, as_of=now)
+        for row in rows:
+            row["generated_at"] = now.isoformat()
+            row["retention_days"] = self.retention_days
+        publish_report(self.path, self.owner, rows)

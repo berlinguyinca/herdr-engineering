@@ -1,0 +1,158 @@
+"""Exercise the native view over real in-memory control-plane events."""
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from herdr_engineering.native_reports import read_report
+from herdr_engineering.native_usage import account_report, publish_report
+
+NOW = datetime(2026, 12, 29, 12, tzinfo=UTC)
+RULE = {
+    "project": "garden",
+    "key_id": "private-id",
+    "source": "llm-proxy",
+    "provider": "Company",
+    "account": "Work",
+    "session_remaining_percent": 35,
+}
+PRICES = {"prices": [{"model": "sample", "input": 2, "output": 4, "cached": 1}]}
+
+
+def test_real_projection_is_scoped_and_uses_operator_pricing(tmp_path):
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    for project, key, name in [
+        ("garden", "private-id", "a"),
+        ("garden", "private-id", "a"),
+        ("garden", "other", "b"),
+        ("other", "private-id", "c"),
+    ]:
+        repo.record_token_usage(
+            project, "sample", 1000, 500, cache_read_tokens=200, key_id=key, request_id=name
+        )
+    result = account_report(repo, [RULE], PRICES, as_of=NOW)
+    (account,) = result
+    assert account["days"] == [
+        {"date": "2026-12-29", "input": 1000, "output": 500, "estimated_usd": 0.0038}
+    ]
+    assert account["session_remaining_percent"] == 35
+    assert "private-id" not in json.dumps(result)
+    path = tmp_path / "usage.json"
+    publish_report(path, "alice", result)
+    assert read_report(path, "alice") == {"accounts": result}
+    assert read_report(path, "bob") == {}
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_mixed_prices_and_days_do_not_invent_costs():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    for model in ("sample", "unpriced"):
+        repo.record_token_usage("garden", model, 1000, 500, key_id="private-id")
+    (row,) = account_report(repo, [RULE], PRICES, as_of=NOW)
+    assert row["days"][0]["estimated_usd"] is None
+    assert row["days"][0]["input"] == 2000
+    assert account_report(repo, [RULE], PRICES, as_of=NOW.replace(year=2027))[0]["days"] == []
+    assert account_report(repo, [RULE], PRICES, as_of=NOW.replace(year=2025))[0]["days"] == []
+
+
+def test_invalid_scopes_and_duplicate_mapping_fail_closed(tmp_path):
+    repo = ControlPlaneRepo()
+    for rules in (
+        [RULE, RULE],
+        [dict(RULE, key_id="")],
+        [dict(RULE, account="private-id")],
+        [dict(RULE, provider="name@example.org")],
+    ):
+        with pytest.raises(ValueError):
+            account_report(repo, rules, PRICES, as_of=NOW)
+    output = tmp_path / "existing"
+    output.write_text('{"owner":"other"}')
+    with pytest.raises(ValueError):
+        publish_report(output, "alice", [])
+    assert output.read_text() == '{"owner":"other"}'
+
+
+def test_automatic_export_and_retention_disclosure(tmp_path):
+    from herdr_engineering.native_usage import NativeUsageExport
+
+    path = tmp_path / "summary.json"
+    assert NativeUsageExport.configure(None, {}, 14) is None
+    config = {"owner": "alice", "path": str(path), "accounts": [RULE]}
+    job = NativeUsageExport.configure(config, PRICES, 14)
+    repo = ControlPlaneRepo()
+    repo.record_token_usage("garden", "sample", 123, 20, key_id="private-id")
+    job.refresh(repo)
+    report = read_report(path, "alice")
+    (account,) = report["accounts"]
+    assert account["days"][0]["input"] == 123
+    assert account["retention_days"] == 14
+    assert account["generated_at"].endswith("+00:00")
+    assert "private-id" not in path.read_text()
+    repo.record_token_usage("garden", "unpriced", 22, 30, key_id="private-id")
+    job.refresh(repo)
+    assert read_report(path, "alice")["accounts"][0]["days"][0]["input"] == 145
+    with pytest.raises(ValueError):
+        NativeUsageExport.configure(dict(config, path="relative"), PRICES, 14)
+    with pytest.raises(ValueError):
+        NativeUsageExport.configure(
+            dict(config, accounts=[dict(RULE, account="identity@example.org")]), PRICES, 14
+        )
+
+
+def test_sweep_exports_project_scoped_events(tmp_path):
+    from herdr_engineering.control_plane.api import ControlPlaneServer
+    from herdr_engineering.native_usage import NativeUsageExport
+
+    repo = ControlPlaneRepo()
+    path = tmp_path / "usage.json"
+    job = NativeUsageExport.configure(
+        {"owner": "alice", "accounts": [RULE], "path": str(path)}, PRICES, 14
+    )
+    server = ControlPlaneServer(repo, native_usage=job)
+    try:
+        repo.record_token_usage("garden", "sample", 100, 100, key_id="private-id")
+        server.sweep_once()
+        assert read_report(path, "alice")["accounts"][0]["days"][0]["output"] == 100
+    finally:
+        server.shutdown()
+
+
+def test_public_labels_cannot_reveal_another_scope_or_owner(tmp_path):
+    from herdr_engineering.native_usage import NativeUsageExport
+
+    other = dict(RULE, key_id="another-id", account="private-id")
+    with pytest.raises(ValueError):
+        account_report(ControlPlaneRepo(), [RULE, other], PRICES)
+    with pytest.raises(ValueError):
+        NativeUsageExport.configure(
+            {"owner": "Work", "accounts": [RULE], "path": str(tmp_path / "report")}, PRICES, 7
+        )
+
+
+def test_export_refuses_shared_directories_and_unrelated_files(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    with pytest.raises(ValueError):
+        publish_report(shared / "report", "owner", [])
+    existing = tmp_path / "private"
+    original = '{"owner":"owner","accounts":[{"private":"keep this"}]}'
+    existing.write_text(original)
+    existing.chmod(0o600)
+    with pytest.raises(ValueError):
+        publish_report(existing, "owner", [])
+    assert existing.read_text() == original
+
+
+def test_unknown_counts_do_not_erase_other_accounts_or_imply_free_usage():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    repo.record_token_usage("garden", "sample", 120, 20, key_id="private-id")
+    repo.record_token_usage(
+        "garden", "sample", None, None, key_id="private-id", v2={"usage_known": False}
+    )
+    [account] = account_report(repo, [RULE], PRICES, as_of=NOW)
+    assert account["days"] == [
+        {"date": "2026-12-29", "input": 120, "output": 20, "estimated_usd": None}
+    ]
