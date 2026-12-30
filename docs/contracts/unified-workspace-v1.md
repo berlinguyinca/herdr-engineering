@@ -13,7 +13,7 @@ alias once per tenant and refuses rebinding. Synthetic `new_urn()` (uuid4) is fo
 ## Kind to graph.py mapping (nothing in graph.py changes in P01)
 | contract kind | graph node type | status |
 |---|---|---|
-| room, mission, issue, task, agent, host, artifact, review, decision | same name | exists |
+| room, issue, task, agent, host, artifact, review, decision | same name | exists |
 | agent_session | `session` | exists |
 | project, team | `project`, `team` | ADDED by P02 (owned kinds, not COMMONS) |
 | artifact_version | `artifact_version` | ADDED by P02 (a version is immutable and individually linkable) |
@@ -29,13 +29,13 @@ alias once per tenant and refuses rebinding. Synthetic `new_urn()` (uuid4) is fo
 `EDGE_ENDPOINTS` (enforced by `validate_edge`, not yet by the live graph).
 
 ## Authoritative owners and correlation lookup
-HCN CollabService: room, team membership, room task. Pi Engineering: agent, agent_session, mission. Artifact
+HCN CollabService: room, team membership, room task. Pi Engineering: agent, agent_session. Artifact
 registry: artifact, artifact_version. GitHub (via alias): issue. Fabric events: event. Correlation lookup is by
 `correlation_id` / `causation_id` on events and edges; `trace_id` is optional because `events.py` has no such column today.
 
 ## Scope
-`visibility` reuses `graph.SCOPE_RANK` keys (`private|mission|room|org`); `room`/`mission` must name their context
-(`room_id`, `mission_id`), mirroring graph's contextual label which `can_see` resolves against HCN membership. A bare
+The contract accepts `private`, `room` and `org` visibility. Room records must identify
+the room through `room_id`. The reader verifies current HCN membership. A bare
 room scope is operator-only in the live graph, so the contract refuses it.
 
 ## Mutation rules
