@@ -236,7 +236,11 @@ def rollup_project(
 
     if blocked:
         derived = ProjectStatus.BLOCKED
-    elif overdue or judge_failed:
+    elif (
+        overdue
+        or judge_failed
+        or (project.target_date is not None and project.target_date < moment)
+    ):
         derived = ProjectStatus.AT_RISK
     else:
         derived = ProjectStatus.ON_TRACK

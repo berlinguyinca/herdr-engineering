@@ -16,7 +16,7 @@ The Tests surface must support:
 - cancel when native runner supports it;
 - filters for failed/running/flaky/recent;
 - historical duration/failure signals;
-- correlation to session/mission/commit/CI.
+- correlation to session, commit and CI run.
 
 ## Adapter architecture
 

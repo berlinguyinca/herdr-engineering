@@ -206,6 +206,10 @@ button.hd-linkbtn { box-shadow: none; font: inherit; font-size: .75rem; color: v
 @media (max-width: 900px) {
   /* a wide table scrolls sideways inside the page instead of being clipped at the edge or squeezed to one letter per line */
   #view table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  /* a table already inside a scrolling wrapper keeps its table layout so the wrapper, not the table, scrolls.
+     Not a stacked table: below 600px that one turns each row into a labelled block, so forcing display:table
+     here would undo the stacking it is meant to sit alongside. */
+  #view .hd-table-wrap > .hd-table:not(.hd-table--stack) { display: table; overflow-x: visible; }
   #view table th, #view table td { overflow-wrap: normal; word-break: normal; }
   #view table th { white-space: nowrap; }
   #view table th, #view table td { padding-left: 6px; padding-right: 6px; }
@@ -221,7 +225,8 @@ button.hd-linkbtn { box-shadow: none; font: inherit; font-size: .75rem; color: v
   /* the live dot stays beside the page title instead of wrapping onto a line of its own */
   .hd-live-head { flex-wrap: nowrap; align-items: center; gap: 4px 8px; }
   .hd-live-head > h1 { flex: 0 1 auto; }
-  .hd-live-head > herdr-freshness { flex: none; }
+  /* the chip keeps its dot beside the title but wraps its own message instead of pushing the page sideways */
+  .hd-live-head > herdr-freshness { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   /* pages whose title sits below the live head: the dot rides at the right of the title row, not on a line of its own */
   .hd-live-head:not(:has(> h1)) { justify-content: flex-end; height: 0; overflow: visible; position: relative; top: 26px; }
   .hd-live-head:not(:has(> h1)):has(+ .cx-embed) { justify-content: flex-start; height: auto; position: static; }

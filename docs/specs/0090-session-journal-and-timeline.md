@@ -27,7 +27,7 @@ Adapters should be independently retryable and idempotent.
 
 ## Session discovery and search
 
-Provide a recent-session view scoped by repository/directory as well as global search. Operators should be able to find sessions without copy/pasting old session IDs or prompts. Index at least repository, worktree, branch, machine, session start/end time, current status, explicit mission/issue identity, and bounded summary text. Selecting a historical session opens its retained timeline/evidence and, when still live, offers native reattach.
+Provide a recent-session view scoped by repository/directory as well as global search. Operators should be able to find sessions without copy/pasting old session IDs or prompts. Index at least repository, worktree, branch, machine, session start/end time, current status, explicit issue identity, and bounded summary text. Selecting a historical session opens its retained timeline/evidence and, when still live, offers native reattach.
 
 This is a projection over native Herdr/Pi session identity, not a second session runtime.
 
@@ -38,7 +38,7 @@ Each session gets four primary views:
 1. **CURRENT** — current observable state, task, repo/worktree/machine, blocking/attention state.
 2. **TIMELINE** — newest first; filterable by source/type/severity.
 3. **SUMMARY** — Started / Completed / Current / Next, incrementally maintained from explicit structured facts.
-4. **RELATED** — artifacts, dev previews, tests, CI, PR/review, mission/issue, sibling candidates.
+4. **RELATED** — artifacts, dev previews, tests, CI, PR/review, issue, sibling candidates.
 
 Do not expose hidden reasoning. Large logs are artifacts, not giant timeline events.
 
