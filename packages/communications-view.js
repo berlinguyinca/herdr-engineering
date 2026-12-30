@@ -1,4 +1,4 @@
-import { skeleton } from './motion.js';
+import { skeleton } from "./motion.js";
 import { escapeHtml as esc } from "./herdr-web-components/util.js";
 import { formatTimestamp } from "./herdr-web-components/format.js";
 const object = (value) =>
@@ -124,7 +124,7 @@ export function mountCommunications(container, client) {
     <div class="hd-live-head"><h1>Agent communications</h1><herdr-freshness></herdr-freshness></div>
     <p>Messages routed through HerdR. Delivered means accepted by the native transport; it does not mean read or completed. Harness-private channels are not included.</p>
     <div class="comm-actions"><button class="hd-btn" data-comm-latest>Latest</button><button class="hd-btn" data-comm-older hidden>Older messages</button></div>
-    <p data-comm-status role="status" aria-live="polite"></p><section class="comm-history" aria-label="Recorded communications">${skeleton("Communication history", {rows:2,height:44})}</section>`;
+    <p data-comm-status role="status" aria-live="polite"></p><section class="comm-history" aria-label="Recorded communications">${skeleton("Communication history", { rows: 2, height: 44 })}</section>`;
   const status = container.querySelector("[data-comm-status]");
   const history = container.querySelector(".comm-history");
   const chip = container.querySelector("herdr-freshness");
@@ -168,7 +168,7 @@ export function mountCommunications(container, client) {
     } catch (error) {
       if (disposed) return;
       if (!signature) history.replaceChildren();
-      chip?.touch?.(false, error?.message);
+      chip?.touch?.(false, error instanceof Error ? error.message : undefined);
       status.textContent = `Communication history unavailable. ${error instanceof Error ? error.message : "Please retry."}`;
     } finally {
       clearTimeout(timeout);

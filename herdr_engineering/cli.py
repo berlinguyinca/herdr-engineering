@@ -5224,6 +5224,8 @@ def _cmd_cp_web(args) -> int:
         raise SystemExit(f"fleet config {exc}") from None
     from .control_plane.usage_spend import usage_prices_config
     try:
+        from .control_plane.decision_routes import schedule_from
+        decision_schedule = schedule_from(cp.get("decision_schedule"))
         usage_prices = usage_prices_config(cp.get("usage"))
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
@@ -5472,6 +5474,7 @@ def _cmd_cp_web(args) -> int:
                              work_center_config=cp.get("work_center") if isinstance(cp.get("work_center"), dict) else None,
                              agent_ops_config=cp.get("agent_ops") if isinstance(cp.get("agent_ops"), dict) else None,
                              assistant_config=_assistant_config(cp),
+                             decision_schedule=decision_schedule,
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
                              history_retention_enabled=cp.get("history_retention_enabled") is True,

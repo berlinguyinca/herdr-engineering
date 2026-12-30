@@ -79,6 +79,13 @@ def clean_text(value: Any, limit: int) -> str:
     return _CTRL.sub("", value)[:limit] if isinstance(value, str) else ""
 
 
+def _identifier(value: Any) -> str | None:
+    # Do not sanitize a malformed ID into a different candidate's identity.
+    if not isinstance(value, str) or not value or value.strip() != value or not value.isprintable() or len(value)>256:
+        return None
+    return value
+
+
 def _get(graph, reader, node_id: str, edge_type: str | None = None):
     try:
         return graph.get_node(reader, node_id, edge_type=edge_type, limit=200)
@@ -273,7 +280,8 @@ def _card(graph, reader, approach_id: str, cfg: dict) -> dict | None:
     sr = {"source": "approach_owner", "writer": owner, "verified": False}
     cand = Candidate(
         id=candidate_id(clean_text(a.get("repo"), 200), approach_id, clean_text(a.get("branch"), 200)),
-        mission_id=clean_text(a.get("mission_id"), 128) or None, repository=clean_text(a.get("repo"), 200) or None,
+        repository=clean_text(a.get("repo"), 200) or None,
+        issue_id=_identifier(a.get("issue_id")), worker_session_id=_identifier(a.get("worker_session_id")),
         worktree_id=clean_text(a.get("worktree_id"), 128) or None, branch=clean_text(a.get("branch"), 200) or None,
         revision=head or None, status=facts["state"] or "unknown", changed_files=paths,
         diff_summary=f"+{_num(a.get('insertions')) or 0} -{_num(a.get('deletions')) or 0} "

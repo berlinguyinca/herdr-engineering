@@ -19,6 +19,7 @@
 
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +34,17 @@ const extension = join(
   "extension_data",
   "herdr-handoff-autopilot.ts",
 );
-const python = process.env.HERDR_TEST_PYTHON ?? "python3";
+
+// The extension needs the real herdr-eng CLI to decide whether to trigger a handoff.
+// Production installs resolve it from PATH; this test suite needs it importable from Python.
+// If HERDR_TEST_PYTHON is unset and the checkout has a .venv, use it — this makes `npm test`
+// work out of the box without every contributor exporting an environment variable.
+const python = (() => {
+  if (process.env.HERDR_TEST_PYTHON) return process.env.HERDR_TEST_PYTHON;
+  const local = join(repo, ".venv", "bin", "python");
+  if (existsSync(local)) return local;
+  return "python3";
+})();
 const skip = process.features.typescript
   ? false
   : "node cannot import a .ts extension without native TypeScript";
