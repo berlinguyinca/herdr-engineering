@@ -197,7 +197,7 @@ class PlanningBoard:
                     end = (
                         start + timedelta(days=7)
                         if unit == pt.Granularity.WEEK
-                        else (start.replace(day=1) + timedelta(days=32)).replace(day=1)
+                        else (pt._bucket(start, unit) + timedelta(days=32)).replace(day=1)
                     )
                 except OverflowError:
                     raise ValueError("invalid timeline window") from None

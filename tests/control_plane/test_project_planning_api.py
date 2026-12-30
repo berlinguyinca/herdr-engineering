@@ -230,3 +230,16 @@ def test_overlapping_transcript_does_not_double_bill_a_proxy_request(planning):
 def test_explicit_timeline_end_does_not_overflow_a_calendar_boundary(planning):
     read, *_ = planning
     assert read("timeline?start=9999-12-29&end=9999-12-31")[0] == 200
+
+
+def test_next_month_begins_at_midnight_even_for_a_midday_start(planning):
+    read, _, _, _ = planning
+    status, result = read("timeline?start=2026-12-20T12:00:00Z&granularity=month")
+    assert status == 200
+    assert result["end"] == "2027-01-01T00:00:00+00:00"
+
+
+def test_whitespace_only_project_name_is_rejected_in_storage(planning):
+    _, conn, run, _ = planning
+    with pytest.raises(asyncpg.CheckViolationError):
+        run(conn.execute("UPDATE console_project SET name=$1 WHERE project_id='agar'", " \t "))

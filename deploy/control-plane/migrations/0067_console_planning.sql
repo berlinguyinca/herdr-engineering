@@ -1,9 +1,9 @@
 -- Project dates and ownership are operator data, independent of the rebuildable
 -- work graph and the external GitHub project catalog. No inferred target dates.
 CREATE TABLE IF NOT EXISTS console_project (
-  tenant_id text NOT NULL CHECK (tenant_id <> ''),
-  project_id text NOT NULL CHECK (project_id <> ''),
-  name text NOT NULL CHECK (name <> ''),
+  tenant_id text NOT NULL CHECK (tenant_id ~ '[^[:space:]]'),
+  project_id text NOT NULL CHECK (project_id ~ '[^[:space:]]'),
+  name text NOT NULL CHECK (name ~ '[^[:space:]]'),
   repository_id text,
   target_date timestamptz,
   status_override text CHECK (status_override IN ('on_track','at_risk','blocked')),
@@ -14,8 +14,8 @@ CREATE TABLE IF NOT EXISTS console_project (
 CREATE TABLE IF NOT EXISTS console_milestone (
   tenant_id text NOT NULL,
   project_id text NOT NULL,
-  milestone_id text NOT NULL CHECK (milestone_id <> ''),
-  title text NOT NULL CHECK (title <> ''),
+  milestone_id text NOT NULL CHECK (milestone_id ~ '[^[:space:]]'),
+  title text NOT NULL CHECK (title ~ '[^[:space:]]'),
   due_at timestamptz,
   state text NOT NULL DEFAULT 'open' CHECK(state IN ('open','done')),
   issue_number integer CHECK(issue_number>0),
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS console_session_link (
   tenant_id text NOT NULL,
   project_id text NOT NULL,
   milestone_id text,
-  session_id text NOT NULL CHECK(session_id<>''),
+  session_id text NOT NULL CHECK(session_id ~ '[^[:space:]]'),
   judge_failed boolean NOT NULL DEFAULT false,
   PRIMARY KEY(tenant_id,session_id),
   FOREIGN KEY(tenant_id,project_id) REFERENCES console_project(tenant_id,project_id),
