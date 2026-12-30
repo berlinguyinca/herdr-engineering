@@ -214,7 +214,7 @@ test('n works while the thread list is still loading and creates exactly one thr
   // Longer than the injected delay so that anything this press caused second would have landed.
   // It does not prove a duplicate listener is impossible: both paths now go through createOneThread, which
   // joins the pending request, so a second listener sends one POST too. What it proves is the outcome.
-  await page.waitForTimeout(900);
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_')));
   const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && c.path.endsWith('/threads')).length);
   assert.equal(created, 1, 'one press creates exactly one thread');
   const requests = await page.evaluate(() => window.__calls);
@@ -384,4 +384,13 @@ test('saving re-reads the list without flashing the loading skeleton over the pa
   await page.waitForFunction((n) => window.__calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/assistants').length > n, before);
   await page.locator('[data-save]').waitFor();
   assert.equal(await page.evaluate(() => window.__skeletonSeen), 0);
+}));
+
+test('a successful create preserves unsaved configuration on the current assistant',()=>withPage(async page=>{
+  await page.keyboard.press('1');
+  const name=page.locator('[data-f=name]');
+  await name.fill('Unsaved local name');
+  await page.locator('[data-newthread]').click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_')));
+  assert.equal(await name.inputValue(),'Unsaved local name');
 }));

@@ -860,7 +860,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
   };
 
   const renderChat = (a) => `
-    <div class="hd-card">
+    <div class="hd-card" data-pa-chat>
       <div class="hd-card__title">Chat</div>
       <div id="pa-threads">${skeleton('threads')}</div>
       <div id="pa-messages" class="pa-chat" style="min-height:180px;margin-top:10px"></div>
@@ -927,11 +927,15 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         if (live && state.selectedId === a.assistant_id) live.textContent = `Could not start a conversation: ${error.message}`;
         return;
       }
-      // Creating a thread does not change the assistant list. Redraw immediately
-      // so another assistant cannot be selected during a redundant list read.
+      // Only the conversation changed. Preserve any edits in Configure.
       if (disposed || state.selectedId !== a.assistant_id || currentThread === created.thread_id) return;
+      const chat = container.querySelector('[data-pa-chat]');
+      if (!chat) return;
       currentThread = created.thread_id;
-      draw();
+      const restore = chat.contains(document.activeElement);
+      chat.outerHTML = renderChat(a);
+      void bindChat(container, a);
+      if (restore) container.querySelector('[data-newthread]')?.focus({preventScroll:true});
     });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendBtn.click(); } });
     sendBtn.addEventListener('click', async () => {
