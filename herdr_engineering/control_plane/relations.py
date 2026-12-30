@@ -1,13 +1,14 @@
 """Neighbours of one entity (cross-linking design 2026-10-24, step 2).
 
-Computed from the foreign keys the repo already holds (session -> mission/host/branch/
-repository, service -> host/session, test/review/PR -> mission, usage -> session/mission).
+Use session, parent, service, repository, commit and explicit pull-request references.
 The answer carries ids, labels and states only. A source that cannot be read is named in
 ``partial`` instead of showing an empty list that looks like "none".
 """
 from __future__ import annotations
 
-KINDS = ("mission", "session", "host", "service", "ci", "review", "pr", "project")
+from . import project_links, review_refs
+
+KINDS = ("session", "host", "service", "ci", "review", "pr", "project")
 CAP = 20
 _TEXT = 120
 
@@ -48,10 +49,6 @@ def _session_item(s, relation=None):
     return _item(s["session_id"], label, s.get("status"), relation=relation)
 
 
-def _mission_item(m):
-    return _item(m.get("mission_key") or m.get("mission_id"), m.get("title") or m.get("mission_id"), m.get("status"))
-
-
 def _ci_id(row):
     return f"{row.get('provider_repo_id') or row.get('repository')}:{row.get('run_number')}"
 
@@ -75,12 +72,16 @@ def _review_item(r):
 
 
 def _repo_match(session, row):
-    repo_id = session.get("repository_id")
-    if not repo_id:
-        return False
-    if repo_id not in (row.get("provider_repo_id") and str(row["provider_repo_id"]), row.get("repository")):
-        return False
-    return not session.get("branch") or not row.get("branch") or session["branch"] == row["branch"]
+    identity = project_links._identity(session)
+    sha = project_links._commit({"commit_sha":session.get("commit_sha")})
+    return bool(identity and sha and project_links._identity(row)==identity and project_links._commit(row)==sha
+                and not row.get("repository_identity_conflict") and not row.get("commit_identity_conflict"))
+
+
+def _review_match(review,pr):
+    number = review.get("pull_request_number")
+    return (type(number) is int and number>0 and type(pr.get("number")) is int and pr["number"]==number
+            and review_refs.same_repository(review.get("repository"),pr.get("repository")))
 
 
 def related(repo, kind, entity_id, *, now_llm=True):
@@ -96,13 +97,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
         sessions = repo.list_sessions()
     except Exception:  # noqa: BLE001 - one unreadable source must not hide the others
         sessions, partial = [], partial + ["sessions"]
-    try:
-        missions = repo.list_missions()
-    except Exception:  # noqa: BLE001
-        missions, partial = [], partial + ["missions"]
     by_session = {s["session_id"]: s for s in sessions}
-    by_mission = {m.get("mission_key") or m["mission_id"]: m for m in missions}
-
     def pipelines():
         try:
             return repo.ci_reports()["pipelines"]
@@ -110,12 +105,6 @@ def related(repo, kind, entity_id, *, now_llm=True):
             if "ci" not in partial:
                 partial.append("ci")
             return []
-
-    def mission_extras(mission_id):
-        for r in repo.list_reviews(mission_id):
-            c.add("review", _review_item(r))
-        for p in repo.list_pull_requests(mission_id):
-            c.add("pr", _pr_item(p))
 
     def llm(**flt):
         if not now_llm:
@@ -132,29 +121,10 @@ def related(repo, kind, entity_id, *, now_llm=True):
                 "problems": sum(p.get("count", 0) for p in problems)}
 
     extra = {}
-    if kind == "mission":
-        m = repo.get_mission(entity_id)
-        if m is None:
-            return None
-        key = m.get("mission_key") or m["mission_id"]
-        mine = [s for s in sessions if s.get("mission_key") == key or s["session_id"] in (m.get("sessions") or [])]
-        for s in mine:
-            c.add("agents", _session_item(s))
-            if s.get("host_id"):
-                c.add("host", _item(s["host_id"], s["host_id"]))
-        for row in pipelines():
-            if any(_repo_match(s, row) for s in mine):
-                c.add("ci", _ci_item(row))
-        mission_extras(key)
-        extra["llm"] = llm(mission=key)
-    elif kind == "session":
+    if kind == "session":
         s = by_session.get(entity_id)
         if s is None:
             return None
-        mkey = s.get("mission_key")
-        if mkey and mkey in by_mission:
-            c.add("mission", _mission_item(by_mission[mkey]))
-            mission_extras(mkey)
         if s.get("host_id"):
             c.add("host", _item(s["host_id"], s["host_id"]))
         for other in sessions:
@@ -206,14 +176,13 @@ def related(repo, kind, entity_id, *, now_llm=True):
         for s in sessions:
             if _repo_match(s, row):
                 c.add("agents", _session_item(s))
-                mkey = s.get("mission_key")
-                if mkey in by_mission:
-                    c.add("mission", _mission_item(by_mission[mkey]))
-                    mission_extras(mkey)
+                for review in repo.list_reviews():
+                    if review.get("session_id")==s["session_id"]:
+                        c.add("review", _review_item(review))
                 if s.get("host_id") and row.get("host_id") == s["host_id"]:
                     c.add("host", _item(s["host_id"], s["host_id"]))
         for p in repo.list_pull_requests():
-            if p.get("repository") == row.get("repository") and p.get("branch") and p.get("branch") == row.get("branch"):
+            if _review_match(row,p):
                 c.add("pr", _pr_item(p))
     elif kind == "review":
         r = repo.get_review(entity_id)
@@ -221,31 +190,25 @@ def related(repo, kind, entity_id, *, now_llm=True):
             return None
         if r.get("session_id") in by_session:
             c.add("agents", _session_item(by_session[r["session_id"]]))
-        mission = repo.get_mission(r["mission_id"]) if r.get("mission_id") else None
-        if mission is not None:
-            c.add("mission", _mission_item(mission))
-            for p in repo.list_pull_requests(r["mission_id"]):
-                c.add("pr", _pr_item(p))
-            for s in sessions:
-                if s.get("mission_key") == (mission.get("mission_key") or mission["mission_id"]):
-                    for row in pipelines():
-                        if _repo_match(s, row):
-                            c.add("ci", _ci_item(row))
+        for pr in repo.list_pull_requests():
+            if _review_match(r,pr):
+                c.add("pr",_pr_item(pr))
+        if r.get("session_id") in by_session:
+            for row in pipelines():
+                if _repo_match(by_session[r["session_id"]],row):
+                    c.add("ci",_ci_item(row))
     elif kind == "pr":
         p = repo.get_pull_request(entity_id)
         if p is None:
             return None
-        mission = repo.get_mission(p["mission_id"]) if p.get("mission_id") else None
-        if mission is not None:
-            c.add("mission", _mission_item(mission))
-            for r in repo.list_reviews(p["mission_id"]):
-                c.add("review", _review_item(r))
-            for s in sessions:
-                if s.get("mission_key") == (mission.get("mission_key") or mission["mission_id"]):
-                    c.add("agents", _session_item(s))
+        for review in repo.list_reviews():
+            if _review_match(review,p):
+                c.add("review",_review_item(review))
+                if review.get("session_id") in by_session:
+                    c.add("agents",_session_item(by_session[review["session_id"]]))
         for row in pipelines():
-            if row.get("repository") == p.get("repository") and row.get("branch") and row.get("branch") == p.get("branch"):
-                c.add("ci", _ci_item(row))
+            if _review_match(row,p):
+                c.add("ci",_ci_item(row))
     else:  # project: the repository id
         mine = [s for s in sessions if s.get("repository_id") == entity_id]
         rows = [r for r in pipelines() if entity_id in (str(r.get("provider_repo_id")), r.get("repository"))]
@@ -254,15 +217,13 @@ def related(repo, kind, entity_id, *, now_llm=True):
             return None
         for s in mine:
             c.add("agents", _session_item(s))
-            mkey = s.get("mission_key")
-            if mkey in by_mission:
-                c.add("mission", _mission_item(by_mission[mkey]))
         for row in rows:
             c.add("ci", _ci_item(row))
         for p in prs:
             c.add("pr", _pr_item(p))
-            for r in repo.list_reviews(p.get("mission_id")) if p.get("mission_id") else []:
-                c.add("review", _review_item(r))
+        for review in repo.list_reviews():
+            if review_refs.same_repository(review.get("repository"),entity_id):
+                c.add("review",_review_item(review))
 
     out = {"kind": kind, "id": entity_id, "relations": c.out(), "more": c.more, "partial": sorted(set(partial))}
     if extra.get("llm") is not None:
