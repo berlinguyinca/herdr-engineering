@@ -73,6 +73,24 @@ Rollback the UI increment by reverting its commit. Policy changes are durable;
 restore an earlier mode through the API/UI with the current expected revision
 rather than deleting receipts. Reverting UI code does not revert saved policy.
 
+## Verify a placement preview
+
+On Scheduling, check the admission status and enter a request ID, family,
+CPU count and memory. Select **Preview automatic placement**. A proposed
+host is a simulation. If no host qualifies, read the rejection codes before
+changing the request. Editing an input clears the result. Neither outcome
+submits a request or starts a process. Confirm that preview IDs do not
+appear in the queue or history.
+
+The admission flag gates HTTP reservations and their execution claims.
+The placement preview remains available when admission is disabled.
+The adapter registry has a reservation step, but the production server
+does not construct that registry for every launch. Collaboration spawns
+use their own slots and throttles. A task claim, an assistant runtime
+claim, or a host heartbeat does not prove a scheduler reservation.
+Keep automatic native placement deferred until the operator accepts
+the launch and recovery coverage tracked in [#290](https://github.com/berlinguyinca/herdr-engineering/issues/290).
+
 ## Slurm reservations
 
 Open **Scheduling → Slurm reservations** after migration 0074. This ledger
