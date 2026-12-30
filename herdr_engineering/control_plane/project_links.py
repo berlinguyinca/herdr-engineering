@@ -167,7 +167,7 @@ def _identities(record, *, inventory=None):
             # Inventory repository is the relative forge path, including
             # subgroups. Only a transport URL or explicit repo ID sets origin.
             if ("://" not in value and "@" not in value
-                    and (not _qualified(value,host) or anchor == host+"/"+value)):
+                    and (not _qualified(value,host) or anchor == canonical_repository("https://" + host + "/" + value.strip()))):
                 value = "https://" + host + "/" + value
         # A previously normalized ID already includes the forge origin.
         # Other fields may legitimately be relative paths starting with the host label.

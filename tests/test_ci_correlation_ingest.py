@@ -314,3 +314,12 @@ def test_protocol_relative_foreign_forge_cannot_be_treated_as_a_namespace():
             "forge_url":"//other.example/org/app", "clone_url":"https://git/other.example/org/app.git",
             "commit_sha":SHA}))
     assert repo.get_session("s") is None
+
+
+def test_clone_namespace_trailing_slash_does_not_change_correlation():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="git/git/sub/app", commit_sha=SHA)
+    view = ci_view()
+    view["repos"][0] = {"id":1,"repository":"git/sub/app/", "clone_url":"https://git/git/sub/app.git"}
+    view["pipelines"]["1"][0]["repository"] = "git/sub/app/"
+    assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
