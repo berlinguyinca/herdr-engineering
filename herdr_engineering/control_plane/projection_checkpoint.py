@@ -34,6 +34,7 @@ from .stream_policy import CORE_TYPES
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 # v6 retires the transient Pi snapshot cache. Raw private history stays private.
 PROJECTION_SCHEMA_VERSION = 6
+# NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.
 # NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
