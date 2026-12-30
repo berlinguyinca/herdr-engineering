@@ -9,7 +9,7 @@ Turn parallel Pi Engineering candidates into an understandable comparison worksp
 A candidate is a projection over existing ownership identifiers, not a new executor:
 
 ```text
-mission/issue
+issue
   -> worker/session
   -> machine
   -> repository/worktree/revision
@@ -23,7 +23,7 @@ mission/issue
 
 ## UX
 
-For one mission/issue, show candidate cards/table with:
+For one issue, show candidate cards/table with:
 
 - current status/attention;
 - machine/session/worktree/branch;
@@ -42,4 +42,4 @@ Candidate cleanup must coordinate with the owner: close dev leases, materialize 
 
 ## Exit gate
 
-A test mission with at least six concurrent isolated worktrees across multiple hosts can be grouped correctly, each preview/evidence set remains distinct, comparisons remain usable on desktop and reduced mobile view, and cleanup cannot remove another candidate's resources.
+A test issue with at least six concurrent isolated worktrees across multiple hosts can be grouped correctly, each preview/evidence set remains distinct, comparisons remain usable on desktop and reduced mobile view, and cleanup cannot remove another candidate's resources.

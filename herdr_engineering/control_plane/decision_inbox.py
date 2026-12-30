@@ -374,6 +374,14 @@ class DecisionInbox:
 
     # -- batching -------------------------------------------------------------
 
+    def restore_pending(self, decision_id: str, draft: DecisionDraft, *, at: dt.datetime) -> None:
+        """Revalidate a stored snapshot, retaining its database identity."""
+        with self._lock:
+            if self._items or not re.fullmatch("dci-[0-9a-f]{32}", decision_id):
+                raise InboxError("restore needs an empty inbox and valid identity")
+            item = self.submit(draft, at=at)
+            self._items = {decision_id: replace(item, decision_id=decision_id)}
+
     def pending_items(self) -> tuple[InboxItem, ...]:
         with self._lock:
             return tuple(v for i, v in self._items.items() if i not in self._resolutions)
@@ -503,6 +511,8 @@ class DecisionInbox:
 
 
 def _coerce_kind(value: object) -> ItemKind:
+    if value == "chat_ping":
+        raise RoutineItemRejected("routine chat ping, route to audit log")
     try:
         return ItemKind(value)
     except ValueError:
