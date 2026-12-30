@@ -93,10 +93,10 @@ def test_upload_catalog_acl_and_bytes_survive_http_server_restart():
                 if not restart:
                     # Runtime entities may exist only in the event projection;
                     # production does not require pre-seeded SQL session rows.
-                    mission = server.repo.create_mission('Artifact source')
-                    session = server.repo.create_session(mission_id=mission)
+                    session = "observed-session"
+                    server.repo.upsert_session(session,status="active")
                     status, content = call(server, 'POST',
-                        f'/api/v1/artifacts?filename=durable.txt&session_id={session}&mission_id={mission}',
+                        f'/api/v1/artifacts?filename=durable.txt&session_id={session}',
                         raw=b'durable bytes')
                     assert status == 200, content
                     artifact_id = json.loads(content)['artifact_id']

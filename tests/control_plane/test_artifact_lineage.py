@@ -10,7 +10,7 @@ from tests.control_plane.test_graph import OPERATOR, OTHER, WRITER, Feed, _AnyKe
 DIGEST = "a" * 64
 VERSION = {
     "version_id": "ver_1", "artifact_id": "art_1", "version_number": 3, "parent_version_id": "ver_0",
-    "created_by": "key:writer", "agent_id": "a1", "host_id": "h1", "session_id": "s1", "mission_id": "m1",
+    "created_by": "key:writer", "agent_id": "a1", "host_id": "h1", "session_id": "s1",
     "job_id": "j1",
     "output_manifest": [{"storage_key": f"sha256/aa/aa/{DIGEST}", "sha256": DIGEST, "size_bytes": 12,
                          "name": "plot.png"}],
@@ -31,7 +31,7 @@ def test_commit_creates_private_artifact_node_with_immutable_facts():
     attrs = node["attrs"]
     assert attrs["version_id"] == "ver_1" and attrs["version_number"] == 3
     assert attrs["content_digests"] == [DIGEST]
-    assert (attrs["mission_id"], attrs["session_id"], attrs["agent_id"], attrs["job_id"]) == ("m1", "s1", "a1", "j1")
+    assert (attrs["session_id"], attrs["agent_id"], attrs["job_id"]) == ("s1", "a1", "j1")
 
 
 def test_no_blob_location_or_file_name_enters_the_graph():
@@ -80,7 +80,7 @@ def test_new_version_updates_the_same_node_without_losing_history():
 
 def test_merge_version_emits_a_supersession_edge_per_parent():
     repo, svc = _world()
-    plain = {k: v for k, v in VERSION.items() if k not in ("session_id", "agent_id", "mission_id")}
+    plain = {k: v for k, v in VERSION.items() if k not in ("session_id", "agent_id")}
     emit_version_lineage(svc, {**plain, "version_id": "ver_a", "version_number": 1, "parent_version_id": None}, WRITER)
     emit_version_lineage(svc, {**plain, "version_id": "ver_b", "version_number": 2, "parent_version_id": "ver_a",
                                "parent_version_ids": ["ver_a"]}, WRITER)

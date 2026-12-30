@@ -103,7 +103,7 @@ class ArtifactRenderRunner:
                             "storage_key": output_key, "sha256": output_sha,
                             "size_bytes": len(data)})
         outputs.extend(assets)
-        context = {field: job[field] for field in ("agent_id", "session_id", "mission_id")
+        context = {field: job[field] for field in ("agent_id", "session_id")
                    if job.get(field) is not None}
         if job.get("job_id"):
             context["idempotency_key"] = "artifact-job:" + job["job_id"]

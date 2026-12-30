@@ -34,8 +34,8 @@ class Connection:
             self.versions[args[0]] = {"version_id": args[0], "artifact_id": args[1],
                 "version_number": args[2], "source_manifest_blob": args[5],
                 "output_manifest": json.loads(args[6]), "provenance": json.loads(args[7]),
-                "report_descriptor": json.loads(args[14]) if args[14] else None,
-                "validation": json.loads(args[15])}
+                "report_descriptor": json.loads(args[13]) if args[13] else None,
+                "validation": json.loads(args[14])}
         elif "UPDATE artifacts SET current_version_id" in sql:
             self.artifacts[args[1]]["current_version_id"] = args[0]
         elif "INSERT INTO artifact_idempotency" in sql:

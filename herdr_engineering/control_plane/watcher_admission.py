@@ -15,6 +15,9 @@ from uuid import UUID, uuid4
 import asyncpg
 
 from . import policy_classes as pc
+from .class_lifecycle import load_class
+from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
+from .decision_routes import DecisionService, _snapshot
 from .redact import redact_text
 
 
@@ -78,6 +81,7 @@ class Envelope:
 class Admission:
     reason: str
     attempt_id: UUID | None = None
+    escalated: bool = False
 
     @property
     def admitted(self) -> bool:
@@ -91,8 +95,25 @@ class WatcherGate:
     The caller must recheck current() before side effects and during execution.
     """
 
-    def __init__(self, conn: asyncpg.Connection):
+    def __init__(self, conn: asyncpg.Connection, *, notify=None):
         self.conn = conn
+        self.notify = notify
+
+    def _changed(self):
+        if self.notify is not None:
+            try:
+                self.notify(
+                    {
+                        "entity_type": "watcher_status",
+                        "entity_id": "targets",
+                        "event_type": "WatcherStatusChanged",
+                        "sequence": 0,
+                        "payload": {},
+                    }
+                )
+            except Exception:
+                # The transaction already committed. A missing hint requires a snapshot.
+                pass
 
     async def state(self, *, lock=False):
         query = "SELECT stopped,generation FROM watcher_control WHERE singleton"
@@ -132,18 +153,27 @@ class WatcherGate:
         """Check the latest trusted envelope, including changes to cap, spend and authorization."""
         if self.conn.is_in_transaction() or not isinstance(rule, Envelope):
             return False
-        at = await self.conn.fetchval(
-            """SELECT clock_timestamp() FROM watcher_attempt a JOIN watcher_control c
-            ON c.singleton AND a.generation=c.generation WHERE NOT c.stopped AND a.attempt_id=$1
-            AND a.envelope_digest=$2 AND a.finished_at IS NULL
-            AND NOT EXISTS(SELECT FROM watcher_escalation e WHERE e.target=a.target AND e.resolved_at IS NULL)
-            AND clock_timestamp() >= a.admitted_at AND clock_timestamp()<a.expires_at""",
-            attempt_id,
-            rule.fingerprint(),
-        )
-        return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
+        async with self.conn.transaction(isolation="read_committed"):
+            if await load_class(self.conn, rule.policy.name) != rule.policy:
+                return False
+            at = await self.conn.fetchval(
+                """SELECT clock_timestamp() FROM watcher_attempt a JOIN watcher_control c
+                ON c.singleton AND a.generation=c.generation WHERE NOT c.stopped AND a.attempt_id=$1
+                AND a.envelope_digest=$2 AND a.finished_at IS NULL
+                AND NOT EXISTS(SELECT FROM watcher_escalation e WHERE e.target=a.target AND e.resolved_at IS NULL)
+                AND clock_timestamp() >= a.admitted_at AND clock_timestamp()<a.expires_at""",
+                attempt_id,
+                rule.fingerprint(),
+            )
+            return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
     async def reserve(self, rule: Envelope, operation_id: str) -> Admission:
+        result = await self._reserve(rule, operation_id)
+        if result.admitted or result.escalated:
+            self._changed()
+        return result
+
+    async def _reserve(self, rule: Envelope, operation_id: str) -> Admission:
         identifier(operation_id)
         if not isinstance(rule, Envelope):
             return Admission("no_envelope")
@@ -164,8 +194,10 @@ class WatcherGate:
             )
             if pending:
                 return Admission(pending)
+            policy = await load_class(self.conn, rule.policy.name)
+            if policy != rule.policy:
+                return Admission("outside_policy")
             now = await self.conn.fetchval("SELECT clock_timestamp()")
-            policy = rule.policy
             request = rule.request(now.timestamp())
             since = max(policy.created_at, policy.window.started_at or 0)
             boundary = policy.retained_boundary
@@ -200,7 +232,7 @@ class WatcherGate:
             )
             if max(counts.values()) >= rule.limit:
                 await self._escalate(rule.target, rule.agent, rule.project, "cap_exhausted", None)
-                return Admission("cap_exhausted")
+                return Admission("cap_exhausted", escalated=True)
             attempt = uuid4()
             expires = min(
                 now + timedelta(seconds=rule.window_seconds),
@@ -208,8 +240,8 @@ class WatcherGate:
             )
             await self.conn.execute(
                 """INSERT INTO watcher_attempt(attempt_id,operation_id,generation,target,agent,
-                project,action,policy_name,currency,cost,admitted_at,expires_at,audit,envelope_digest)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
+                project,action,policy_name,currency,cost,admitted_at,expires_at,audit,envelope_digest,attempt_limit,window_seconds)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)""",
                 attempt,
                 operation_id,
                 state["generation"],
@@ -224,13 +256,15 @@ class WatcherGate:
                 expires,
                 json.dumps(pc.audit_record(decision, request)),
                 rule.fingerprint(),
+                rule.limit,
+                rule.window_seconds,
             )
             return Admission("admitted", attempt)
 
     async def _escalate(self, target, agent, project, reason, failure):
-        await self.conn.execute(
+        escalation = await self.conn.fetchval(
             """INSERT INTO watcher_escalation(escalation_id,target,agent,project,reason,failure_code)
-            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING""",
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING escalation_id""",
             uuid4(),
             target,
             agent,
@@ -238,6 +272,28 @@ class WatcherGate:
             reason,
             failure,
         )
+
+        if escalation:
+            draft = DecisionDraft(
+                ItemKind.ESCALATION,
+                "Review paused remediation for " + target,
+                "The watcher will stay paused pending investigation.",
+                project,
+                "remediation",
+                context={
+                    "escalation": str(escalation),
+                    "reason": reason,
+                    "agent": agent,
+                    "target": target,
+                },
+                escalation_reason=EscalationReason.SELF_HEALING_CAP_EXHAUSTED,
+            )
+            item = DecisionInbox().submit(
+                draft, at=await self.conn.fetchval("SELECT clock_timestamp()")
+            )
+            await DecisionService._insert(
+                self.conn, "watcher:" + str(escalation), _snapshot(draft), item
+            )
 
     async def finish(self, attempt_id: UUID, *, failure_code: str | None = None):
         if failure_code is not None:
@@ -270,6 +326,8 @@ class WatcherGate:
                         failure_code,
                     )
 
+        self._changed()
+
 
 def can_view(handler, server):
     return (
@@ -281,9 +339,10 @@ def can_view(handler, server):
 
 def route_stop(handler, server, parts):
     """The switch controls only admission consumers. It never sends shell or scheduler commands."""
-    if parts != ["stop"] or "?" in handler.path:
+    report = handler.command == "GET" and parts in (["weekly"], ["status"])
+    if (not report and parts != ["stop"]) or "?" in handler.path:
         return handler._deny(404, "not found")
-    if not can_view(handler, server):
+    if not can_view(handler, server) or (report and handler._role() != "operator"):
         return handler._deny(403, "authenticated viewer required")
     source = server.repo._durable_history
     from .bridge import PostgresSource
@@ -310,30 +369,20 @@ def route_stop(handler, server, parts):
                 return handler._json({"error": "invalid generation"}, 400)
 
     async def operate(conn):
+        if report:
+            from .watcher_reports import watcher_digest, watcher_status
+
+            return await (watcher_digest(conn) if parts == ["weekly"] else watcher_status(conn))
         gate = WatcherGate(conn)
         if requested is None:
             return await gate.state()
         return await gate.set_stop(requested, actor=actor, expected_generation=generation)
 
-    async def pooled():
-        pool = await source._get_pool()
-        async with pool.acquire(timeout=5) as conn:
-            return await operate(conn)
-
-    async def fallback():
-        if source._conn is None or source._conn.is_closed():
-            if not source._dsn:
-                raise RuntimeError("watcher storage unavailable")
-            source._conn = await asyncpg.connect(source._dsn, timeout=5)
-        return await operate(source._conn)
-
     try:
-        if isinstance(source, PostgresSource):
-            with source._query_lock:
-                result = source._run(fallback())
-        else:
-            result = source.run(pooled())
+        result = _query(source, operate)
     except ValueError:
+        if report:
+            return handler._json({"error": "watcher report unavailable"}, 503)
         return handler._json({"error": "refresh watcher control state"}, 409)
     except Exception:
         return handler._json({"error": "watcher storage unavailable"}, 503)
@@ -354,3 +403,38 @@ def route_stop(handler, server, parts):
             "release_configured": bool(server.watcher_stop_owner),
         }
     )
+
+
+def _query(source, operate):
+    from .bridge import PostgresSource
+
+    async def pooled():
+        pool = await source._get_pool()
+        async with pool.acquire(timeout=5) as conn:
+            return await operate(conn)
+
+    async def fallback():
+        if source._conn is None or source._conn.is_closed():
+            if not source._dsn:
+                raise RuntimeError("watcher storage unavailable")
+            source._conn = await asyncpg.connect(source._dsn, timeout=5)
+        return await operate(source._conn)
+
+    if isinstance(source, PostgresSource):
+        with source._query_lock:
+            return source._run(fallback())
+    return source.run(pooled())
+
+
+def board_health(server, *, operator):
+    async def read(conn):
+        if operator:
+            from .watcher_reports import watcher_status
+
+            return await watcher_status(conn)
+        return await WatcherGate(conn).state()
+
+    try:
+        return {"available": True, **_query(server.repo._durable_history, read)}
+    except Exception:
+        return {"available": False, "stopped": None}
