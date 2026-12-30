@@ -19,7 +19,7 @@ The graph is a projection over stored `lineage` envelope rows. On start the repo
 `repo.py`); duplicated or out-of-order rows give the same graph. Two things are NOT in the stored rows and are re-created by
 the server on every start:
 * the artifact ACL read gate (`ControlPlaneServer.__init__` installs it when an ACL is configured);
-* room/mission membership (read from the collaboration service at request time).
+* room membership and any narrower historical access restrictions (read from the collaboration service at request time).
 After a restart check, with a key that holds an ACL grant:
 `GET /api/v1/graph/nodes/artifact:<id>` answers 200, and with a key that holds none answers 404.
 If the ACL is not configured (`artifact_acl=None`) artifact nodes are emitted `private` (committer only) and no gate is installed.
@@ -43,7 +43,7 @@ tests. Until those land an interrupted handoff needs a human decision.
   `org` (fleet keys only; never a signed-in person) and the ACL gate does the narrowing. Nodes committed before this change are
   `private` (committer only); `POST /api/v1/artifacts/<id>/lineage/backfill` (admin) re-emits their stored versions under the
   gated scope, see "Backfill" below. Without it, committing a new version also exposes the artifact.
-* A signed-in person sees an artifact node only when the ACL names exactly `user:<id>` AND the node carries a room/mission label
+* A signed-in person sees an artifact node only when the ACL names exactly `user:<id>` AND the node carries a contextual label
   that person's membership covers. The commit route does not know the room, so it never emits such a label; callers that do
   (`artifact_scope.visibility_fields(gated=True, room_id=..)`) get both checks. No such caller exists yet.
 * Writing artifact nodes needs an ACL `edit` grant (admission gate); a read-only grantee or stranger gets 403 `lineage_forbidden`.
@@ -249,8 +249,8 @@ control_plane:
       enabled: true
       evidence_writers: ["key:<12 hex>"]   # graph principals whose merged/failed states count; empty = metrics say "unknown"
       min_group_size: 5                    # figures over fewer items are suppressed
-  lineage_key_scopes:       # which rooms/missions a key may address (see lineage-events.md)
-    "<ingest key>": {rooms: ["<room id>"], missions: ["<mission id>"]}
+  lineage_key_scopes:       # which rooms a key may address (see lineage-events.md)
+    "<ingest key>": {rooms: ["<room id>"]}
 ```
 Assistant tool grants are created per assistant (Settings -> Permissions, or the assistant grants route); `read_lineage` is
 not sensitive but still needs a grant; there are none by default.
@@ -288,7 +288,7 @@ personal_assistant:
   (`assistant.delegation.dispatching/dispatched/dispatch_failed/synced`), and linked in lineage
   (`decision:assistant.dispatch.<delegation_id>` under the asking thread, referencing `decision:assistant.exec.<proposal_id>`).
   A proposal still `executing` or a queue outage leaves it `queued` (sweep retries with back-off, one audit entry per outage); a cancel is serialised with the hand-off and also cancels the queued handoff; a handoff that vanishes marks the delegation `failed`; an unsupported `target_system` is a terminal `failed`.
-* Honest limit: the handoff IS the request. Nothing in the control plane creates a branch, starts a mission or writes code.
+* Honest limit: the handoff IS the request. A handoff alone creates no branch and writes no code.
   A Pi-side executor must poll `GET /api/v1/handoffs?state=queued`, pick rows whose `provenance.source` is
   `personal-assistant` and whose `target.harness` is its own, then `POST .../handoffs/<id>/claim` -> `accept` -> `start` ->
   `complete` (or `reject`/`cancel`). `goal` is the task text (untrusted; treat as data), `provenance` carries `tenant_id`,
