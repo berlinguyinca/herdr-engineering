@@ -44,3 +44,38 @@ def test_fallback_feed_keeps_finishes_and_excludes_orphans(database):  # noqa: F
     assert [r["payload"]["status"] for r in repo.recent_events(2)] == ["running", "completed"]
     body = weekly_events(repo, since="2025-01-01T00:00:00Z", until="2025-01-06T00:00:00Z")
     assert [(e["entity_id"], e["kind"]) for e in body["events"]] == [("valid", "finished")]
+
+
+def assert_normalized_only(repo):
+    from herdr_engineering.control_plane.ingest import IngestService
+
+    repo._now = lambda: 1735689600
+    IngestService(repo).ingest(
+        {
+            "schema_version": 2,
+            "event_id": "raw-session",
+            "source": "pi",
+            "source_sequence": 0,
+            "entity_type": "session",
+            "entity_id": "s",
+            "event_type": "session.started",
+            "occurred_at": "2024-12-30T00:00:00Z",
+            "payload": {"host_id": "host", "agent_role": "pi"},
+        },
+        {"id": "key:w", "kind": "agent", "authenticated_by": "api_key"},
+    )
+    rows = repo.stream("session", "s")
+    assert any(e["event_id"] == "raw-session" for e in rows)
+    body = weekly_events(repo, since="2024-12-29T00:00:00Z", until="2025-01-06T00:00:00Z")
+    assert body["coverage"]["horizon"] == "2025-01-01T00:00:00Z"
+    assert [e["kind"] for e in body["events"]] == ["started"]
+
+
+def test_in_memory_envelopes_are_not_lifecycle_evidence():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    assert_normalized_only(ControlPlaneRepo())
+
+
+def test_durable_envelopes_are_not_lifecycle_evidence(planning):  # noqa: F811
+    assert_normalized_only(planning[-1])

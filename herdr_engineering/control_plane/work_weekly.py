@@ -115,23 +115,43 @@ def _component(value: str) -> str:
 
 async def read_session_history(conn, table: str):
     """Read only lifecycle fields, retaining at most one row per kind plus the first stamp and host."""
-    query = f"""SELECT entity_id, event_type, event_id, source_timestamp,
-                       payload->>'host_id' AS host, payload->>'status' AS status, actor->>'id' AS principal
-                FROM {table} WHERE entity_type='session' AND entity_id <> ''
-                ORDER BY entity_id, sequence, ingest_timestamp, event_id, actor->>'id' """
+    # Keep the earliest report in each lifecycle category, plus the first
+    # host observed in stream order. A started report can also be terminal.
+    query = f"""
+        WITH reports AS (
+          SELECT entity_id,event_type,event_id,source_timestamp,sequence,ingest_timestamp,
+                 payload->>'host_id' AS host,
+                 replace(lower(regexp_replace(payload->>'status','^\\s+|\\s+$','','g')), '-', '_') AS status,
+                 actor->>'id' AS principal
+          FROM {table}
+          WHERE entity_type='session' AND entity_id <> '' AND source_sequence IS NULL
+        )
+        SELECT DISTINCT ON (entity_id, bucket) entity_id,event_type,event_id,source_timestamp,
+               host,status,principal,sequence,ingest_timestamp,bucket
+        FROM reports CROSS JOIN LATERAL unnest(ARRAY[
+          'horizon', CASE WHEN host <> '' THEN 'host' END,
+          CASE WHEN event_type='SessionStarted' THEN 'started' END,
+          CASE WHEN event_type='SessionFailed' THEN 'failed'
+               WHEN event_type='SessionTerminated' THEN
+                 CASE WHEN status=ANY($1::text[]) THEN 'failed' ELSE 'finished' END
+               WHEN event_type IN ('SessionStarted','SessionUpdated') THEN
+                 CASE WHEN status=ANY($1::text[]) THEN 'failed'
+                      WHEN status=ANY($2::text[]) THEN 'finished'
+                      WHEN status LIKE '%quota%' THEN 'paused_quota' END END
+        ]) AS categories(bucket)
+        WHERE bucket IS NOT NULL
+        ORDER BY entity_id, bucket, CASE WHEN bucket <> 'host' THEN source_timestamp END,
+                 sequence, ingest_timestamp,event_id,principal"""
     selected = {}
     async with conn.transaction(readonly=True):
-        async for row in conn.cursor(query, prefetch=500):
+        async for row in conn.cursor(query, list(SESSION_FAILED), list(SESSION_FINISHED), prefetch=500):
             slots = selected.setdefault(("session", row["entity_id"]), {})
             event = {"event_type": row["event_type"], "event_id": row["event_id"],
                      "source_timestamp": row["source_timestamp"], "actor": {"id": row["principal"]},
                      "payload": {"status": row["status"], "host_id": row["host"]}}
-            if row["host"]:
-                slots.setdefault("host", event)
-            for key in ["horizon", *(kind for kind, _ in _session_candidates([event]))]:
-                if key not in slots or row["source_timestamp"] < slots[key]["source_timestamp"]:
-                    slots[key] = event
-    return [(key, list(slots.values())) for key, slots in selected.items()]
+            slots[row["bucket"]] = event
+    return [(key, ([slots.pop("host")] if "host" in slots else []) + list(slots.values()))
+            for key, slots in selected.items()]
 
 
 def _canonical(repo) -> tuple[list[dict], datetime | None]:
@@ -140,7 +160,8 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
     horizon: datetime | None = None
     with repo._event_lock:
         history = getattr(repo._durable_history, "weekly_session_history", None)
-        streams = [] if history else [(k, list(v)) for k, v in repo._events.items() if k[0] == "session" and v]
+        streams = [] if history else [(k, [e for e in v if e.get("source_sequence") is None])
+                                   for k, v in repo._events.items() if k[0] == "session" and k[1] and v]
         sessions = {sid: {"host_id": rec.get("host_id")} for sid, rec in repo._sessions.items()}
     if history:
         streams = history()
