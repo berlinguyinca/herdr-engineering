@@ -156,7 +156,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
         row = copy.deepcopy(original)
         candidates = by_run.get((row.get('repository'), row.get('run_number')), [])
         if len(candidates) == 1:
-            row["revision"] = _commit(candidates[0])
+            row["revision"] = None if candidates[0].get("commit_identity_conflict") else _commit(candidates[0])
             for field in identity_fields:
                 if field == "revision":
                     continue
@@ -207,7 +207,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
                 result[key] = None
         if conflict:
             result["repository_identity_conflict"] = True
-        revisions = {_commit(row) for row in rows}
+        revisions = {None if row.get("commit_identity_conflict") else _commit(row) for row in rows}
         result["revision"] = next(iter(revisions)) if len(revisions) == 1 and not conflict else None
         if result["revision"] is None:
             result["related_sessions"] = []

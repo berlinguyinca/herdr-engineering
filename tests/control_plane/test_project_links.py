@@ -279,3 +279,18 @@ def test_gitlab_run_links_require_the_same_nested_repository_and_commit():
         row={"provider_repo_id":9,"forge_url":f"https://{identity}/-/{path}","revision":SHA}
         view={"repos":[{"id":9,"repository_id":identity}],"pipelines":{"9":[row]}}
         assert bool(annotate_ci(view,repo)["pipelines"]["9"][0]["related_sessions"])==valid
+
+
+def test_single_label_forge_and_missing_commit_handling():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s",repository_id="github.com/org/frontend",commit_sha=SHA)
+    view=snapshot()
+    row=view["pipelines"]["org/frontend"][0]
+    row["forge_url"]=f"https://git/org/frontend/-/commit/{SHA}"
+    assert annotate_ci(view,repo)["pipelines"]["org/frontend"][0]["related_sessions"]==[]
+    row["forge_url"]=f"https://github.com/org/frontend/commit/{SHA}"
+    row.pop("revision")
+    result=annotate_ci(view,repo,repository_languages={"github.com/org/frontend":"Rust"})
+    run=result["pipelines"]["org/frontend"][0]
+    assert run["language"]=="Rust" and run["related_sessions"]==[]

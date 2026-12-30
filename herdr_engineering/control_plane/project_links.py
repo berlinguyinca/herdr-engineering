@@ -218,9 +218,13 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 forge_identity or "") or re.fullmatch(
                 r"([^/]+/[^/]+/.+)/-/(?:merge_requests/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "")
-            row_identities = _identities({**row, "forge_url": context.group(1)} if context else row)
+            row_identities = _identities({**row, "forge_url": None} if context else row)
+            if context:
+                row_identities.add(context.group(1))
             mismatched_commit = context and context.group(2) and context.group(2).lower() != _commit(row)
-            if mismatched_commit or (identity and row_identities and row_identities != {identity}):
+            if mismatched_commit:
+                row["commit_identity_conflict"] = True
+            if identity and row_identities and row_identities != {identity}:
                 row["repository_identity_conflict"] = True
             matched_record = record if not row.get("repository_identity_conflict") and (
                 not row_identities or row_identities == {identity}) else {}
@@ -238,7 +242,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
             for field in tuple(row):
                 if field.startswith("related_"):
                     del row[field]
-            row["related_sessions"] = list(related.get(key, {}).values()) if matched_record else []
+            row["related_sessions"] = list(related.get(key, {}).values()) if matched_record and not row.get("commit_identity_conflict") else []
     result["projects"] = [{"project_id": project, "repositories": sorted(identities)}
                           for project, identities in sorted(projects.items())]
     return result
