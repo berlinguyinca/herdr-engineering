@@ -183,7 +183,7 @@ export function renderAnalytics(m) {
       ${deliveryRows(d.delivery)}
       <tr><th scope="row">Task states</th><td>${mix || 'Hidden: too few items'}</td></tr>
     </tbody></table>
-    ${d.milestones_small_groups_hidden ? '<p class="cx-msg">Some small missions are not listed.</p>' : ''}
+    ${d.milestones_small_groups_hidden ? '<p class="cx-msg">Some small groups are hidden.</p>' : ''}
     ${d.truncated || d.timeline_truncated ? '<p class="cx-msg" role="status">The room view was cut by a read budget; figures cover part of the history.</p>' : ''}
   </section>`;
 }
