@@ -128,17 +128,32 @@ class Router:
         }
         if not await self.send(key, source_event, sent_ms):
             return False
-        registry.create(body, actor)
+        row, duplicate = registry.create(body, actor)
+        if duplicate:
+            return False
+        async with self._write():
+            await self._current(key)
+            await self.conn.execute(
+                "UPDATE console_router_attempt SET registry_fingerprint=$5" + WHERE,
+                *key.key,
+                row["fingerprint"],
+            )
         return True
 
     async def sync_muse(self, key, registry, *, allowed, principals=None):
         """Read an authoritative local registry, never a caller-supplied history."""
         stamp = int((await self.conn.fetchval("SELECT clock_timestamp()")).timestamp() * 1000)
         row = registry.get(self.handoff_id(key)) if allowed is True else None
+        binding = await self.conn.fetchrow(
+            "SELECT source_event,registry_fingerprint FROM console_router_attempt" + WHERE, *key.key
+        )
         if principals is None:
             principals = {key.sender: key.sender, key.recipient: key.recipient}
         if (
             not row
+            or not binding
+            or not binding["registry_fingerprint"]
+            or row.get("fingerprint") != binding["registry_fingerprint"]
             or row["source"].get("agent_id") != key.sender
             or row["target"].get("agent_id") != key.recipient
             or not principals.get(key.sender)
@@ -173,8 +188,11 @@ class Router:
             occurred = datetime.fromisoformat(durable["source_timestamp"])
             if occurred.utcoffset() is None:
                 raise ValueError("expected UTC timestamp")
+            ref = f"registry-{seq}"
+            if ref == binding["source_event"]:
+                ref += "-receipt"
             await self.record(
-                key, f"registry-{seq}", state, int(occurred.timestamp() * 1000), actor=key.recipient
+                key, ref, state, int(occurred.timestamp() * 1000), actor=key.recipient
             )
         return await self.refresh(key, allowed=True, as_of_ms=stamp)
 

@@ -137,18 +137,17 @@ def test_muse_registry_evidence_requires_an_exact_worker_and_attempt(decisions):
     sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
     actor = {**sender, "id": "worker"}
     registry = server.handoffs
-    assert run(router.send(key, "send", int(time.time() * 1000) - 5000))
     name = router.handoff_id(key)
-    registry.create(
-        {
-            "handoff_id": name,
-            "source_harness": "pi",
-            "target_harness": "codex",
-            "source_agent_id": "sender",
-            "target_agent_id": "worker",
-            "goal": "private",
-        },
-        sender,
+    assert run(
+        router.dispatch_muse(
+            key,
+            "registry-2",
+            int(time.time() * 1000) - 5000,
+            registry,
+            {"source_harness": "pi", "target_harness": "codex", "goal": "private"},
+            sender,
+            {"sender": "sender", "worker": "worker"},
+        )
     )
     registry.transition(name, "claimed", actor)
     run(router.sync_muse(key, registry, allowed=True))
@@ -236,24 +235,79 @@ def test_registry_replay_uses_the_same_event_clock(decisions):  # noqa: F811
     server, _, conn, run = decisions
     router = Router(conn)
     key = attempt("muse")
-    now = int(time.time() * 1000)
-    run(router.send(key, "start", now - 120000))
     registry = HandoffRegistry(server.repo, now=lambda: "2025-01-01T00:00:00+00:00")
     name = router.handoff_id(key)
     sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
-    registry.create(
-        {
-            "handoff_id": name,
-            "source_harness": "pi",
-            "target_harness": "codex",
-            "source_agent_id": "sender",
-            "target_agent_id": "worker",
-            "goal": "test",
-        },
-        sender,
+    assert run(
+        router.dispatch_muse(
+            key,
+            "registry-2",
+            int(time.time() * 1000) - 5000,
+            registry,
+            {"source_harness": "pi", "target_harness": "codex", "goal": "test"},
+            sender,
+            {"sender": "sender", "worker": "worker"},
+        )
     )
     registry.transition(name, "claimed", {**sender, "id": "worker"})
     registry.transition(name, "accepted", {**sender, "id": "worker"})
     for view in (registry, HandoffRegistry(server.repo)):
         assert run(router.sync_muse(key, view, allowed=True))["state"] == "accepted"
     assert run(conn.fetchval("SELECT count(*) FROM console_router_receipt")) == 1
+
+
+def test_muse_never_redelivers_existing_registry_entries(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+    key = attempt("muse")
+    sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    router = Router(conn)
+    name = router.handoff_id(key)
+    body = {"source_harness": "pi", "target_harness": "codex", "goal": "work"}
+    server.handoffs.create(
+        {**body, "handoff_id": name, "source_agent_id": "sender", "target_agent_id": "worker"},
+        sender,
+    )
+    assert not run(
+        router.dispatch_muse(
+            key,
+            "start",
+            int(time.time() * 1000),
+            server.handoffs,
+            body,
+            sender,
+            {"sender": "sender", "worker": "worker"},
+        )
+    )
+    assert run(router.sync_muse(key, server.handoffs, allowed=True))["state"] == "unknown"
+
+
+def test_resolution_waiting_on_a_row_lock_rechecks_expiration(decisions):  # noqa: F811
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, call, conn, run = decisions
+    router = Router(conn)
+    key = attempt()
+    now = int(time.time() * 1000)
+    run(router.send(key, "first", now - 120000))
+    run(router.refresh(key, allowed=True, as_of_ms=now))
+    [item] = call()[1]["items"]
+    run(
+        conn.execute(
+            "UPDATE console_decision SET visible_until=clock_timestamp()+interval '500 milliseconds'"
+        )
+    )
+    with ThreadPoolExecutor(1) as pool:
+
+        async def resolve():
+            async with conn.transaction():
+                await conn.fetch("SELECT * FROM console_decision FOR UPDATE")
+                response = pool.submit(
+                    call,
+                    "/" + item["decision_id"] + "/resolve",
+                    {"via": "tap", "resolution": "approve"},
+                )
+                await asyncio.sleep(0.7)
+            return response
+
+        assert run(resolve()).result()[0] == 404

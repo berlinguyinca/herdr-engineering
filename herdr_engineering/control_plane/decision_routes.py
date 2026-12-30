@@ -267,7 +267,7 @@ class DecisionService:
 
     async def _change(self, conn, key, action, actor, choice, body):
         row = await conn.fetchrow(
-            """SELECT decision_id,snapshot,created_at,urgent FROM console_decision
+            """SELECT decision_id,snapshot,created_at,urgent,visible_until FROM console_decision
             WHERE tenant_id=$1 AND decision_id=$2 AND NOT routine AND (visible_until IS NULL OR visible_until>clock_timestamp()) FOR UPDATE""",
             TENANT,
             key,
@@ -279,6 +279,8 @@ class DecisionService:
         ):
             raise ItemAlreadyResolved(key)
         now = await conn.fetchval("SELECT clock_timestamp()")
+        if row["visible_until"] is not None and row["visible_until"] <= now:
+            raise KeyError(key)
         inbox = DecisionInbox(self.schedule)
         inbox.restore_pending(
             key, DecisionDraft(**json.loads(row["snapshot"])), at=row["created_at"]
