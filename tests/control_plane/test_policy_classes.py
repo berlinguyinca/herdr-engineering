@@ -1879,3 +1879,25 @@ def test_widen_rejects_null_fields_even_when_another_field_adds_scope(field):
             at=T0 + 1,
             reason="invalid change",
         )
+
+
+def test_empty_ledger_cannot_attest_to_uncovered_or_unanchored_history():
+    ledger = pc.SpendLedger(25, 3600, started_at=T0 + 10)
+    for since in (T0, float("nan"), True, T0 + 11):
+        with pytest.raises(pc.PolicyClassError):
+            ledger.spend("empty", since=since)
+    with pytest.raises(pc.PolicyClassError):
+        ledger.spend("empty", at=T0)
+    assert ledger.spend("empty", at=T0 + 11, since=T0 + 10) == 0
+
+
+def test_an_already_covered_literal_cannot_advance_scope_revision():
+    with pytest.raises(pc.PolicyClassError, match="add scope"):
+        pc.widen(
+            cls(),
+            "scope",
+            {"repos": ["acme/app"]},
+            actor="operator",
+            at=T0,
+            reason="already covered",
+        )

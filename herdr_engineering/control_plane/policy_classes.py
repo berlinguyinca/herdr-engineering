@@ -613,8 +613,12 @@ class SpendLedger:
         if at is None:
             at = self._latest(class_name)
         if at is None:
+            if since is not None:
+                raise PolicyClassError("spend coverage requires an end time for an empty ledger")
             return Fraction(0)
         now = _instant(at, "at")
+        if self.started_at is not None and now < self.started_at:
+            raise PolicyClassError("spend history does not cover this policy window")
         if since is not None:
             since = _instant(since, "since")
             if (
@@ -953,7 +957,8 @@ def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ..
                 raise PolicyClassError(
                     "adding the first contextual restriction would narrow the policy"
                 )
-        if len(set(existing).union(added)) > MAX_ENTRIES:
+        added = tuple(entry for entry in added if not _glob_hits(existing, entry))
+        if len(existing) + len(added) > MAX_ENTRIES:
             raise PolicyClassError(f"scope.{name} may hold at most {MAX_ENTRIES} entries")
         out[name] = added
     return out
