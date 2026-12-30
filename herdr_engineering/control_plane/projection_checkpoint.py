@@ -23,13 +23,14 @@ from .stream_policy import CORE_TYPES
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
-# NO_STATE_CHANGE: optional account exports read existing events without changing replay.
+# NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
+# NO_STATE_CHANGE: optional account exports read existing events without changing replay.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.

@@ -136,7 +136,7 @@ export function mountArchitecture(root, client, opts = {}) {
     const c = st.corr, r = st.rooms, x = st.explain;
     const explainBtn = st.caps.includes('architecture_explain_v1') ? `<p><button type="button" data-explain>Explain (AI, from derived facts only)</button></p>` : '';
     const xr = x ? (x.pending ? '<p class="arch-notice running" role="status">Asking the configured route…</p>' : x.error ? `<p class="arch-notice failed" role="alert">${esc(x.error)}</p>` : `<div class="arch-explain" data-testid="arch-explain"><p><strong>Inferred explanation</strong> · model ${esc(x.model)} · source code not sent</p><p>${esc(x.explanation)}</p><p class="arch-note">Cited edges: ${x.cited_edges.length ? x.cited_edges.map(esc).join(', ') : 'none'}${x.dropped_citations.length ? ` · ${x.dropped_citations.length} unverifiable citation(s) removed` : ''}</p></div>`) : '';
-    return `<h4>Agents that changed this</h4>${!c ? '<p class="arch-note">Loading…</p>' : c.correlations.length ? `<ul data-corr>${c.correlations.map(k => `<li>${esc(k.session_id)} · ${esc(k.flow)} · ${esc(k.change || '')}${k.parent_worker_id ? ' · parent ' + esc(k.parent_worker_id) : ''}${k.pr_ref ? ' · ' + esc(k.pr_ref) : ''}</li>`).join('')}</ul>` : `<p class="arch-note">${c.change === 'unknown' ? 'No earlier snapshot to compare with, so changes cannot be attributed.' : c.change === 'unchanged' ? 'Not changed by this commit.' : 'No agent recorded at this commit.'}</p>`}${c?.notes?.length ? c.notes.map(n => `<p class="arch-note">${esc(n)}</p>`).join('') : ''}
+    return `<h4>Agents that changed this</h4>${!c ? '<p class="arch-note">Loading…</p>' : c.correlations.length ? `<ul data-corr>${c.correlations.map(k => `<li>${esc(k.session_id)} · ${esc(k.agent_role || 'agent')} · ${esc(k.change || '')}${k.parent_worker_id ? ' · parent ' + esc(k.parent_worker_id) : ''}${k.pr_ref ? ' · ' + esc(k.pr_ref) : ''}</li>`).join('')}</ul>` : `<p class="arch-note">${c.change === 'unknown' ? 'No earlier snapshot to compare with, so changes cannot be attributed.' : c.change === 'unchanged' ? 'Not changed by this commit.' : 'No agent recorded at this commit.'}</p>`}${c?.notes?.length ? c.notes.map(n => `<p class="arch-note">${esc(n)}</p>`).join('') : ''}
       <p class="arch-note" data-rooms>${r ? `Discussed in ${r.count ?? (r.rooms || []).length} room(s).` : ''}</p>${explainBtn}${xr}`;
   }
   function detail() {
@@ -164,10 +164,9 @@ export function mountArchitecture(root, client, opts = {}) {
       <p class="arch-note">Linked by exact repository and full commit only; branch names and working directories are not evidence.</p>
       <h3>CI runs</h3>${list(o.ci, 'No CI run recorded for this commit.', r => `<li data-ci>${link(r.url, `#${r.run_number ?? '?'}`)} · ${esc(r.state || r.status || 'unknown')}${r.branch ? ' · ' + esc(r.branch) : ''}</li>`)}
       <h3>Pull requests</h3>${list(o.pull_requests, 'No pull request has this commit as its head.', p => `<li data-pr>${link(p.url, p.pr_ref)} · ${esc(p.state)}</li>`)}
-      <h3>Agents</h3>${list(o.sessions, 'No agent session recorded at this commit.', x => `<li data-session>${esc(x.session_id)} · ${esc(x.agent_role || 'agent')} · ${esc(x.flow)}${x.parent_session_id ? ' · parent ' + esc(x.parent_session_id) : ''}</li>`)}
+      <h3>Agents</h3>${list(o.sessions, 'No agent session recorded at this commit.', x => `<li data-session>${esc(x.session_id)} · ${esc(x.agent_role || 'agent')}${x.parent_session_id ? ' · parent ' + esc(x.parent_session_id) : ''}</li>`)}
       <h3>Same worktree, other commits <small>(context, not authorship)</small></h3>${list(o.worktree_sessions, 'No other agent recorded in this worktree.', x => `<li data-wt-session>${esc(x.session_id)} · ${esc(x.agent_role || 'agent')} · ${x.commit_sha ? esc(x.commit_sha.slice(0, 8)) : 'no commit recorded'}</li>`)}
-      <h3>Missions</h3>${list(o.missions, 'No mission linked.', m => `<li data-mission>${esc(m.mission_key || m.mission_id)}</li>`)}
-      <h3>Issue mentions <small>(inferred from mission text)</small></h3>${list(o.issues, 'No explicit issue reference.', i => `<li data-issue>${esc(i.issue_ref)} <small>inferred · ${esc(i.evidence)}</small></li>`)}</section>`;
+      </section>`;
   }
   function timelinePanel() {
     const t = st.timeline;
