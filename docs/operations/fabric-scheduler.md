@@ -16,7 +16,7 @@ The central fleet config's `control_plane` section accepts
 `scheduler_admission: false` (the default) and `scheduler_limits`. Limit keys
 include `reservation_ttl`, `owner_queue_limit`, `project_queue_limit`,
 `global_queue_limit`, `owner_concurrency_limit`, `project_concurrency_limit`,
-`mission_concurrency_limit`, `owner_cpu_limit`, `owner_memory_limit`,
+`session_concurrency_limit`, `owner_cpu_limit`, `owner_memory_limit`,
 `maximum_spawn_depth`, `parent_concurrency_limit`, and `parent_burst_limit`.
 These settings stay on the server. The host-visible `scheduler` section accepts
 `telemetry: false` to opt out of resource collection. Defaults and bounds are
@@ -106,3 +106,11 @@ does not certify interactive harness checkpoint/resume or enable migration.
 - `EXECUTION_UNCERTAIN`: reconcile the native session/lease before retrying; a disconnected SSH process is not proof the agent stopped.
 - `CHECKPOINT_UNSUPPORTED` or `CHECKPOINT_REQUIRED`: leave the agent pinned/draining; do not kill-and-restart and call it migration.
 
+
+
+Session quotas apply across owners and follow child reservations along with
+the project. Set `scheduler_limits.session_concurrency_limit` before starting
+the service if the default of 20 is unsuitable. Older unscoped snapshots
+remain retryable. Reconcile reservations carrying unsupported constraints
+before retrying or launching them. A historical grouping does not identify
+a current session.

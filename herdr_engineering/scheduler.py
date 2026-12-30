@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -26,8 +26,14 @@ class PlacementRequest:
     required_tags: frozenset[str] = frozenset()
     priority: str = "normal"
     idempotency_key: str | None = None
-    mission_id: str | None = None
+    session_id: str | None = None
     spawn_depth: int = 0
+
+    def __post_init__(self):
+        sid = self.session_id
+        if sid is not None and (not isinstance(sid, str) or not sid or not sid.isprintable()
+                                or sid != sid.strip() or len(sid) > 256):
+            raise ValueError("invalid session_id")
 
     @property
     def cpu(self) -> float:
@@ -40,6 +46,23 @@ class PlacementRequest:
     @property
     def disk(self) -> float:
         return max(0.0, float(self.resource_profile.get("disk_gib", 0)))
+
+
+REQUEST_FIELDS = frozenset(field.name for field in fields(PlacementRequest))
+
+
+def current_snapshot(snapshot):
+    """Carry forward unscoped history. Never reinterpret a retired constraint as a session."""
+    if not isinstance(snapshot, dict) or not snapshot:
+        return None
+    if any(snapshot[key] is not None for key in snapshot.keys() - REQUEST_FIELDS):
+        return None
+    current = {key: value for key, value in snapshot.items() if key in REQUEST_FIELDS}
+    try:
+        PlacementRequest(**current)
+    except (TypeError, ValueError):
+        return None
+    return {"session_id": None, **current}
 
 
 @dataclass
@@ -120,7 +143,7 @@ class Reservation:
 class Scheduler:
     def __init__(self, hosts: Callable[[], Iterable[tuple[HostSnapshot, HostCapacity]]], *, reservation_ttl=90.0,
                  owner_concurrency_limit=20, project_concurrency_limit=50,
-                 mission_concurrency_limit=20, owner_cpu_limit=32, owner_memory_limit=64,
+                 session_concurrency_limit=20, owner_cpu_limit=32, owner_memory_limit=64,
                  maximum_spawn_depth=3, parent_concurrency_limit=8, parent_burst_limit=20):
         self._hosts = hosts
         self._ttl = max(1.0, float(reservation_ttl))
@@ -130,7 +153,7 @@ class Scheduler:
         self._rotation = 0
         self.owner_concurrency_limit = max(1, int(owner_concurrency_limit))
         self.project_concurrency_limit = max(1, int(project_concurrency_limit))
-        self.mission_concurrency_limit = max(1, int(mission_concurrency_limit))
+        self.session_concurrency_limit = max(1, int(session_concurrency_limit))
         self.owner_cpu_limit = max(0, float(owner_cpu_limit))
         self.owner_memory_limit = max(0, float(owner_memory_limit))
         self.maximum_spawn_depth = max(0, int(maximum_spawn_depth))
@@ -157,11 +180,11 @@ class Scheduler:
                 inherited = context
             parent = context.get("parent_agent_id")
             depth += 1
-        for field in ("mission_id", "project_id"):
+        for field in ("session_id", "project_id"):
             if inherited.get(field) is not None and getattr(request, field) not in (None, inherited[field]):
                 raise PermissionError(f"child cannot change inherited {field}")
         return replace(request, spawn_depth=depth,
-                       mission_id=inherited.get("mission_id") or request.mission_id,
+                       session_id=inherited.get("session_id") or request.session_id,
                        project_id=inherited.get("project_id") or request.project_id)
 
     def _snapshot(self):
@@ -221,9 +244,9 @@ class Scheduler:
         project_full = request.project_id is not None and sum(
             (reservation.request_snapshot or {}).get("project_id") == request.project_id
             for reservation in active) >= self.project_concurrency_limit
-        mission_full = request.mission_id is not None and sum(
-            (reservation.request_snapshot or {}).get("mission_id") == request.mission_id
-            for reservation in active) >= self.mission_concurrency_limit
+        session_full = request.session_id is not None and sum(
+            (reservation.request_snapshot or {}).get("session_id") == request.session_id
+            for reservation in active) >= self.session_concurrency_limit
         owned = [reservation for reservation in active
                  if (reservation.request_snapshot or {}).get("owner_id") == request.owner_id]
         owner_resources_full = (sum(reservation.requested_cpu for reservation in owned) + request.cpu > self.owner_cpu_limit
@@ -254,8 +277,8 @@ class Scheduler:
                 reasons.append("USER_RESOURCE_QUOTA")
             if project_full:
                 reasons.append("PROJECT_QUOTA")
-            if mission_full:
-                reasons.append("MISSION_QUOTA")
+            if session_full:
+                reasons.append("SESSION_QUOTA")
             if request.spawn_depth > self.maximum_spawn_depth:
                 reasons.append("SPAWN_DEPTH_LIMIT")
             if parent_full:
@@ -419,7 +442,7 @@ class Scheduler:
                         expires_at=datetime.fromisoformat(row["expires_at"]), state=str(row.get("state", "queued")),
                         lease_id=row.get("lease_id"),
                         lease_token=row.get("lease_token"),
-                        request_snapshot=row.get("request_snapshot"),
+                        request_snapshot=current_snapshot(row.get("request_snapshot")),
                         queued_at=row.get("queued_at"),
                         decision=PlacementDecision(
                             request_id=str(decision.get("request_id", row["request_id"])),

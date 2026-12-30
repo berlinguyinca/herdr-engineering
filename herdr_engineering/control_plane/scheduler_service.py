@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..host_policy import default_policy, evaluate_eligibility
-from ..scheduler import HostCapacity, PlacementRequest, Scheduler
+from ..scheduler import REQUEST_FIELDS, HostCapacity, PlacementRequest, Scheduler, current_snapshot
 
 MAX_LEASE_TTL_SECONDS = 600.0
 
@@ -28,13 +28,13 @@ class SchedulerService:
     def __init__(self, repo, *, reservation_ttl=90.0, owner_queue_limit=100,
                  project_queue_limit=100, global_queue_limit=1000,
                  owner_concurrency_limit=20, project_concurrency_limit=50,
-                 mission_concurrency_limit=20, owner_cpu_limit=32, owner_memory_limit=64,
+                 session_concurrency_limit=20, owner_cpu_limit=32, owner_memory_limit=64,
                  maximum_spawn_depth=3, parent_concurrency_limit=8, parent_burst_limit=20):
         self.repo = repo
         self._scheduler_options = {"reservation_ttl": reservation_ttl,
                                    "owner_concurrency_limit": owner_concurrency_limit,
                                    "project_concurrency_limit": project_concurrency_limit,
-                                   "mission_concurrency_limit": mission_concurrency_limit,
+                                   "session_concurrency_limit": session_concurrency_limit,
                                    "owner_cpu_limit": owner_cpu_limit, "owner_memory_limit": owner_memory_limit,
                                    "maximum_spawn_depth": maximum_spawn_depth,
                                    "parent_concurrency_limit": parent_concurrency_limit,
@@ -138,6 +138,8 @@ class SchedulerService:
 
     @staticmethod
     def request(body: dict[str, Any], principal: str) -> PlacementRequest:
+        if not isinstance(body, dict) or body.keys() - REQUEST_FIELDS:
+            raise ValueError("unsupported placement constraint")
         profile = body.get("resource_profile")
         if not isinstance(profile, dict) or not isinstance(profile.get("class"), str):
             raise ValueError("resource_profile.class is required")
@@ -177,7 +179,7 @@ class SchedulerService:
             required_tags=frozenset(body.get("required_tags") or ()),
             priority=body.get("priority", "normal"),
             idempotency_key=body.get("idempotency_key"),
-            mission_id=body.get("mission_id"), spawn_depth=body.get("spawn_depth", 0),
+            session_id=body.get("session_id"), spawn_depth=body.get("spawn_depth", 0),
         )
 
     def host_cards(self):
@@ -281,7 +283,7 @@ class SchedulerService:
             request = self.scheduler.contextualize(request)
             existing = next((row for row in rows if row.get("request_id") == body.get("request_id")), None)
             if existing is not None:
-                snapshot = existing.get("request_snapshot") or {}
+                snapshot = current_snapshot(existing.get("request_snapshot"))
                 if not snapshot:
                     raise RuntimeError("legacy reservation requires operator reconciliation")
                 if snapshot.get("owner_id") != principal:
@@ -289,7 +291,7 @@ class SchedulerService:
                 normalized = {**asdict(request), "required_tags": sorted(request.required_tags)}
                 if snapshot != normalized:
                     raise ValueError("request_id conflict: placement constraints changed")
-                return existing
+                return {**existing, "request_snapshot": snapshot}
             return self._reserve(body, principal, rows=rows, request=request)
 
     def _reserve(self, body, principal, *, rows, request=None):
@@ -345,7 +347,7 @@ class SchedulerService:
                 rank = {"owner-interactive": 0, "normal": 1, "background": 2}.get(request.get("priority"), 1)
                 return (max(0, rank - int(age // 300)), active.get(request.get("project_id"), 0),
                         row.get("queued_at") or "", row["reservation_id"])
-            queued = [row for row in rows if row.get("state") == "queued" and row.get("request_snapshot")]
+            queued = [row for row in rows if row.get("state") == "queued" and current_snapshot(row.get("request_snapshot"))]
             admitted = []
             for _ in range(max(0, min(int(limit), 100))):
                 if not queued:
@@ -367,7 +369,7 @@ class SchedulerService:
             row = next((row for row in rows if row.get("reservation_id") == reservation_id), None)
             if row is None:
                 raise KeyError(reservation_id)
-            if not row.get("request_snapshot"):
+            if not current_snapshot(row.get("request_snapshot")):
                 raise RuntimeError("legacy reservation requires operator reconciliation")
             if row.get("state") == "committed":
                 lease = next((lease for lease in self.repo.list_scheduler_leases()
@@ -432,7 +434,7 @@ class SchedulerService:
                 raise KeyError(reservation_id)
             if row.get("state") != "committed" or row.get("execution_claimed"):
                 raise RuntimeError("execution requires reconciliation before launch")
-            if not row.get("request_snapshot"):
+            if not current_snapshot(row.get("request_snapshot")):
                 raise RuntimeError("legacy reservation requires operator reconciliation")
             host = next((host for host, _ in self._hosts() if host.host_uid == row.get("host_uid")), None)
             lease = next((lease for lease in self.repo.list_scheduler_leases()

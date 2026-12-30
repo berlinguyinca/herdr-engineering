@@ -240,19 +240,19 @@ def test_operator_active_limit_survives_service_refresh_and_queue_retry():
     assert service.drain_queue() == []
 
 
-def test_mission_and_owner_resource_limits_are_shared_across_requests():
-    service = SchedulerService(setup_repo(), mission_concurrency_limit=1, owner_cpu_limit=3)
-    first = dict(body("mission-first"), mission_id="mission")
+def test_session_and_owner_resource_limits_are_shared_across_requests():
+    service = SchedulerService(setup_repo(), session_concurrency_limit=1, owner_cpu_limit=3)
+    first = dict(body("session-first"), session_id="session")
     assert service.reserve(first, "alice")["state"] == "reserved"
-    mission_blocked = service.reserve(dict(body("mission-second"), mission_id="mission"), "bob")
-    assert "MISSION_QUOTA" in mission_blocked["decision"]["explanations"]["uid-beast"]["reason_codes"]
+    session_blocked = service.reserve(dict(body("session-second"), session_id="session"), "bob")
+    assert "SESSION_QUOTA" in session_blocked["decision"]["explanations"]["uid-beast"]["reason_codes"]
     owner_blocked = service.reserve(body("owner-resource"), "alice")
     assert "USER_RESOURCE_QUOTA" in owner_blocked["decision"]["explanations"]["uid-beast"]["reason_codes"]
 
 
 def test_recursive_depth_limit_blocks_admission():
     service = SchedulerService(setup_repo(), maximum_spawn_depth=2)
-    service.reserve(dict(body("root"), mission_id="mission", project_id="project"), "alice")
+    service.reserve(dict(body("root"), session_id="session", project_id="project"), "alice")
     first = service.reserve(dict(body("child-one"), parent_agent_id="root", spawn_depth=0), "alice")
     second = service.reserve(dict(body("child-two"), parent_agent_id="child-one", spawn_depth=0), "alice")
     assert first["request_snapshot"]["spawn_depth"] == 1
@@ -260,18 +260,18 @@ def test_recursive_depth_limit_blocks_admission():
     row = service.reserve(dict(body("too-deep"), parent_agent_id="child-two", spawn_depth=0), "alice")
     assert row["state"] == "queued"
     assert row["request_snapshot"]["spawn_depth"] == 3
-    assert row["request_snapshot"]["mission_id"] == "mission"
+    assert row["request_snapshot"]["session_id"] == "session"
     assert row["request_snapshot"]["project_id"] == "project"
     assert "SPAWN_DEPTH_LIMIT" in row["decision"]["explanations"]["uid-beast"]["reason_codes"]
 
 
-def test_children_cannot_forge_parent_ownership_or_escape_inherited_mission():
+def test_children_cannot_forge_parent_ownership_or_escape_inherited_session():
     service = SchedulerService(setup_repo())
-    service.reserve(dict(body("root"), mission_id="mission"), "alice")
+    service.reserve(dict(body("root"), session_id="session"), "alice")
     with pytest.raises(PermissionError, match="parent owner"):
         service.reserve(dict(body("foreign-child"), parent_agent_id="root"), "bob")
-    with pytest.raises(PermissionError, match="inherited mission"):
-        service.reserve(dict(body("escape-child"), parent_agent_id="root", mission_id="other"), "alice")
+    with pytest.raises(PermissionError, match="inherited session"):
+        service.reserve(dict(body("escape-child"), parent_agent_id="root", session_id="other"), "alice")
     with pytest.raises(ValueError, match="parent context"):
         service.reserve(dict(body("unknown-child"), parent_agent_id="unregistered"), "alice")
 
@@ -297,3 +297,50 @@ def test_ephemeral_repository_can_preview_but_cannot_commit_execution():
     with pytest.raises(RuntimeError, match="durable scheduler persistence"):
         service.commit(row["reservation_id"])
 
+
+
+def test_older_unscoped_reservation_remains_idempotent():
+    repo = setup_repo()
+    row = SchedulerService(repo).reserve(body("retained"), "alice")
+    row["request_snapshot"].pop("session_id", None)
+    row["request_snapshot"]["retired_scope"] = None
+    repo.save_scheduler_reservation(row)
+    assert SchedulerService(repo).reserve(body("retained"), "alice")["reservation_id"] == row["reservation_id"]
+
+
+def test_unsupported_nonempty_constraint_requires_reconciliation():
+    repo = setup_repo()
+    service = SchedulerService(repo)
+    with pytest.raises(ValueError, match="unsupported"):
+        service.reserve(dict(body(), retired_scope="unresolved"), "alice")
+
+
+@pytest.mark.parametrize("identifier", ["", " ", " padded ", [], 4, "x"*257])
+def test_bad_session_id_cannot_be_used_for_reservations(identifier):
+    with pytest.raises(ValueError, match="session_id"):
+        SchedulerService(setup_repo()).reserve(dict(body(), session_id=identifier), "alice")
+
+
+def test_incompatible_snapshot_is_held_without_starving_other_queued_requests():
+    repo = setup_repo()
+    repo.upsert_host("beast","beast",None,scheduler_capacity={"total_cpu":0,"total_memory_gib":0})
+    service = SchedulerService(repo)
+    held = service.reserve(body("held"),"alice")
+    ready = service.reserve(body("ready"),"bob")
+    held["request_snapshot"]["unsupported_constraint"] = "private"
+    repo.save_scheduler_reservation(held)
+    repo.upsert_host("beast","beast",None,scheduler_capacity={"total_cpu":8,"total_memory_gib":16,"total_disk_gib":100})
+    restored = SchedulerService(repo)
+    with pytest.raises(RuntimeError):
+        restored.retry_queued(held["reservation_id"])
+    assert [item["reservation_id"] for item in restored.drain_queue()] == [ready["reservation_id"]]
+
+
+def test_malformed_retained_scope_never_becomes_a_launchable_request():
+    repo = setup_repo()
+    service = SchedulerService(repo)
+    row = service.reserve(body("old"),"alice")
+    row["request_snapshot"]["session_id"] = []
+    repo.save_scheduler_reservation(row)
+    with pytest.raises(RuntimeError, match="reconciliation"):
+        SchedulerService(repo).commit(row["reservation_id"])
