@@ -60,10 +60,10 @@ UX, permissions, or durable history. The user asked to do the work in order.
    replaced newer UI work. Early wholesale conflict resolution also deleted
    newer routes/API behavior. Reconciliation must remain additive and reviewed.
 2. Production entity tables are not a complete projection. The event log is
-   required to reconstruct missions, sessions, services, hosts, analytics, graph,
+   required to reconstruct sessions, services, hosts, analytics, graph,
    and other product state. **Do not restore upstream replay stream filters.**
    They made startup faster by discarding visible state.
-3. A read-only production replay recovered all 1,788,611 events, 70 missions,
+3. A read-only production replay recovered all 1,788,611 events, 70 historical catalog entries,
    389 sessions, 3,976 services, four hosts, and two artifacts in 212.754 seconds,
    with peak RSS 14,644.2 MiB. Cold start is still expensive. Preserve data and
    budget readiness accordingly; do not present this as a solved cold start.
@@ -92,7 +92,7 @@ Current uncommitted work includes:
   route, request ID, status, elapsed time, and cause class. A merge-introduced
   obsolete download ACL check using the wrong principal type was removed;
   the enclosing correct resource ACL guard remains.
-- New `packages/event-history.js`, integrated in mission/session detail pages:
+- New `packages/event-history.js`, integrated in session detail pages:
   independent background loading, bounded scroll region, Older/Newer/Latest,
   retry, timeout, cancellation, request identity, and slow indeterminate progress.
   History enrichment never blocks detail rendering.
@@ -112,7 +112,7 @@ Current uncommitted work includes:
   and unchanged refreshes with no DOM writes.
 
 See `git status` for the complete inventory; do not omit new untracked modules
-or tests. Generated mission screenshot was restored and is not a release change.
+or tests. Generated catalog screenshot was restored and is not a release change.
 
 ## Verification: distinguish evidence from gaps
 
@@ -125,7 +125,7 @@ Verified focused results:
 - Legacy migration receipt upgrade retained artifact data and ACLs.
 - Analytics: four focused browser tests passed; source unchanged.
 - History: three main tests passed, then reviewer reported all six after the
-  final three fixes; existing mission/session integration five passed.
+  final three fixes; existing session integration five passed.
 - UI polling/progress 44 checks, core UI 29, workbench eight, state audits three,
   four isolated room audits, and **88 unchanged visual baselines** passed.
 - Isolated CI performance budget passed: run selection p95 465.7 ms.

@@ -1,5 +1,7 @@
 # CI Heatmap and PR Tree Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-22-ci-heatmap-tree.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Implement the approved project health heatmap with five windows and an identity-safe PR/branch/run tree linked to pipeline details.
@@ -34,7 +36,7 @@ Backend: new `herdr_engineering/control_plane/ci_history.py`, new `tests/control
 
 Frontend model/render: new `packages/ci-health.js`, tests `packages/herdr-web-components/ci-health.test.js`. Exports `ciHealthModel(history,options={},now=Date.now())`, `renderCiHeatmap(model)`, `renderCiTree(model,{selectedRunKey='',expanded=new Set()}={})`, `ciHealthStyles`. Options mode=`hours|runs|7|14|30`,scope=`default|pr|all`, search, repository, branch, failuresOnly, sort, selection=`{projectKey,bucketKey}|null`. Model projects include stable key, repository metadata, filtered runs, cells with stable key, label, runs/counts/state/complete and per-project completeness; selectedRows feeds PR/branch tree. Run buttons use data-health-run with model runKey; cells data-health-project +data-health-bucket. Tree disclosure keys stable; no branch-name PR inference. Defaultbranchunknown shows explicit incomplete/unavailable scope. Exact-count accessible alternative is included. Agent reports final concrete model shape before root integration.
 
-Controller/integration: new `packages/ci-health-view.js`; modify `packages/integrations-view.js`, existing web client and static serving modules/tests. `mountCiHealth(host,client,{onSelectRun,onSelectStep,onLayout,repository,mission,session})` handles polling/preferences and returns `{dispose,selectedRun(record)}`. It loads history only while visible, preserves model/selection through refresh and invokes parent run inspector. Parent opens history-only records directly and reuses current provider detail endpoints; tree expansion can load only selected run workflow/steps through inspector. Existing run tabs/reports remain functional.
+Controller/integration: new `packages/ci-health-view.js`; modify `packages/integrations-view.js`, existing web client and static serving modules/tests. `mountCiHealth(host,client,{onSelectRun,onSelectStep,onLayout,repository,session})` handles polling/preferences and returns `{dispose,selectedRun(record)}`. It loads history only while visible, preserves model/selection through refresh and invokes parent run inspector. Parent opens history-only records directly and reuses current provider detail endpoints; tree expansion can load only selected run workflow/steps through inspector. Existing run tabs/reports remain functional.
 
 ## Task1 — Bounded history and coverage
 

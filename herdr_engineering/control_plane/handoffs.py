@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 _HARNESS = {"pi", "claude", "codex", "opencode"}
 _TRANSITIONS = {
@@ -81,12 +81,16 @@ def _when(text):
         value = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _is_vision(row):
     """A Pi vision-delegation row (out or back): it carries the vision summary."""
     return isinstance(row.get("vision"), dict)
+
+
+def handoff_fingerprint(body):
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 class HandoffRegistry:
@@ -130,7 +134,7 @@ class HandoffRegistry:
             hid = str(body.get("handoff_id") or "")
             if not _ID.fullmatch(hid):
                 raise ValueError("handoff_id is required and must be safe")
-            fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            fingerprint = handoff_fingerprint(body)
             if hid in self._rows:
                 if self._rows[hid].get("fingerprint") == fingerprint:
                     return copy.deepcopy(self._rows[hid]), True
@@ -301,7 +305,7 @@ class HandoffRegistry:
         """Counts by workspace and the few handoffs that need a human; no rows beyond OVERVIEW_ATTENTION."""
         with self.repo._event_lock:
             rows = self._with(extra)
-            now = _when(self.now()) or datetime.now(timezone.utc)
+            now = _when(self.now()) or datetime.now(UTC)
             groups, attention, states = {}, [], {}
             for row in rows.values():
                 ws = self._workspace(row)
@@ -329,7 +333,7 @@ class HandoffRegistry:
         limit = max(1, min(int(limit), PAGE_MAX))
         with self.repo._event_lock:
             rows = self._with(extra)
-            now = _when(self.now()) or datetime.now(timezone.utc)
+            now = _when(self.now()) or datetime.now(UTC)
             after = None
             if cursor:
                 stamp, _, hid = str(cursor).partition("|")
@@ -369,8 +373,9 @@ class HandoffRegistry:
             row = rows.get(handoff_id)
             if row is None:
                 raise KeyError(handoff_id)
-            now = _when(self.now()) or datetime.now(timezone.utc)
-            key = lambda r: (r.get("created_at") or "", r["handoff_id"])
+            now = _when(self.now()) or datetime.now(UTC)
+            def key(r):
+                return (r.get("created_at") or "", r["handoff_id"])
             if _is_vision(row):
                 rid = row["vision"].get("request_id")
                 pair = [row]

@@ -24,7 +24,7 @@ from typing import Any
 from .federation import apply_clamp, clamp_required
 
 SCHEMA_VERSION = 2
-VISIBILITY_SCOPES = ("private", "mission", "room", "org")
+VISIBILITY_SCOPES = ("private", "room", "org")
 DEFAULT_FRESHNESS_SECONDS = 300
 MAX_EVIDENCE_REFS = 64
 _ID_FIELDS = ("mission_id", "org_id", "project_id", "room_id", "workspace_id",
@@ -209,7 +209,8 @@ def normalize_envelope(body: dict, principal: dict | None, received_at: str, *, 
         raise ValueError("source_sequence must be an integer between 0 and 2^63-1")
 
     requested = body.get("visibility_scope")
-    scope = requested if isinstance(requested, str) and requested in VISIBILITY_SCOPES else "private"
+    from .graph import SCOPE_RANK
+    scope = requested if isinstance(requested, str) and requested in SCOPE_RANK else "private"
 
     env: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -236,7 +237,13 @@ def normalize_envelope(body: dict, principal: dict | None, received_at: str, *, 
             raise ValueError("agent_id, task_id and room_id of an agent operations event must match "
                              "[A-Za-z0-9._:@-]{1,160}")
         env["agent_ops"] = ops
+    # Receipts identify the original submission even if the effective
+    # visibility policy has narrowed since the first delivery.
     env["content_hash"] = _content_hash(body, env)
+    if ops is not None and env["visibility_scope"] not in VISIBILITY_SCOPES:
+        from .agent_ops import EVENT_TYPES
+        if body.get("event_type") in EVENT_TYPES:
+            env["visibility_scope"] = "private"
     return env
 
 

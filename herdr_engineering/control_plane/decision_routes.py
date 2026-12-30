@@ -31,7 +31,7 @@ from .projection_history import DurableHistoryUnavailable
 from .redact import redact_payload, redact_text
 
 PENDING = """ FROM console_decision d
-    WHERE tenant_id=$1 AND NOT routine AND NOT EXISTS
+    WHERE tenant_id=$1 AND NOT routine AND (visible_until IS NULL OR visible_until>clock_timestamp()) AND NOT EXISTS
     (SELECT FROM console_resolution r WHERE r.tenant_id=d.tenant_id AND r.decision_id=d.decision_id)"""
 
 
@@ -204,6 +204,9 @@ class DecisionService:
         return row["decision_id"], False
 
     async def _read(self, conn, mode):
+        if mode == "dispatches":
+            from .router_evidence import snapshot
+            return await snapshot(conn)
         if mode == "count":
             return {"count": await conn.fetchval("SELECT count(*)" + PENDING, TENANT)}
         now = await conn.fetchval("SELECT clock_timestamp()")
@@ -264,8 +267,8 @@ class DecisionService:
 
     async def _change(self, conn, key, action, actor, choice, body):
         row = await conn.fetchrow(
-            """SELECT decision_id,snapshot,created_at,urgent FROM console_decision
-            WHERE tenant_id=$1 AND decision_id=$2 AND NOT routine FOR UPDATE""",
+            """SELECT decision_id,snapshot,created_at,urgent,visible_until FROM console_decision
+            WHERE tenant_id=$1 AND decision_id=$2 AND NOT routine AND (visible_until IS NULL OR visible_until>clock_timestamp()) FOR UPDATE""",
             TENANT,
             key,
         )
@@ -276,6 +279,8 @@ class DecisionService:
         ):
             raise ItemAlreadyResolved(key)
         now = await conn.fetchval("SELECT clock_timestamp()")
+        if row["visible_until"] is not None and row["visible_until"] <= now:
+            raise KeyError(key)
         inbox = DecisionInbox(self.schedule)
         inbox.restore_pending(
             key, DecisionDraft(**json.loads(row["snapshot"])), at=row["created_at"]
@@ -362,7 +367,7 @@ def route(handler, server, parts):
         return handler._deny(400, "unsupported filter")
     try:
         if handler.command == "GET" and (
-            not parts or len(parts) == 1 and parts[0] in ("count", "voice", "digest")
+            not parts or len(parts) == 1 and parts[0] in ("count", "voice", "digest", "dispatches")
         ):
             return handler._json(server.decisions.read(parts[0] if parts else "list"))
         if (

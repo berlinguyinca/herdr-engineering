@@ -1,5 +1,4 @@
-### Change: fleet rollout and session recovery no longer require Pi missions
+### Changed: Fleet rollout and recovery support session-only Pi runtimes
 
-- Why: Pi Engineering removed missions (berlinguyinca/pi-engineering#749). Its sessions still had to advertise `mission.resumeAfterMaintenance` and send an empty mission list, because the rollout otherwise reported `bootstrap_required`.
-- A session that sends neither is now upgraded and recovered as a session without missions.
-- A session on an older runtime that still reports a mission is handled as before, and still needs the resume capability.
+- After berlinguyinca/pi-engineering#749, the rollout still required a legacy resume capability and an empty inventory. That requirement incorrectly reported `bootstrap_required` for newer runtimes.
+- The rollout began accepting session-only runtimes without those fields. Older runtimes reporting owned work still needed the matching resume capability at that time.

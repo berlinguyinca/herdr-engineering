@@ -1,5 +1,7 @@
 # Attention inbox design
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-24-attention-inbox-design.md).
+
 Status: draft for operator review, 2026-10-24. Statements marked **(guess)** were not verified in code or live data.
 
 ## Goal
@@ -17,7 +19,7 @@ Spec `0160-attention-notifications-review.md` is the product intent (coalesced i
 
 | Piece | Where | What it gives | Limits |
 | --- | --- | --- | --- |
-| Overview attention panel | `packages/overview-view.js` `overviewAttention` | Items projected in the browser from the polled cards: missions needing attention or failed, failed agents, failed CI, changes-requested reviews, unavailable services, stale hosts, control-plane health, fleet version drift. Sorted by severity, actionability, age. Reports which sources were not loaded (`complete`, `unavailable`). | Computed per browser tab. Snooze is mission-only and lives in `localStorage`, so it does not follow the operator to another machine. No acknowledge, no history, no notification. |
+| Overview attention panel | `packages/overview-view.js` `overviewAttention` | Items projected in the browser from the polled cards: failed agents, failed CI, changes-requested reviews, unavailable services, stale hosts, control-plane health, fleet version drift. Sorted by severity, actionability, age. Reports which sources were not loaded (`complete`, `unavailable`). | Computed per browser tab. The old snooze setting lives in `localStorage`, so it does not follow the operator to another machine. No acknowledge, no history, no notification. |
 | `AttentionCenter` | `herdr_engineering/attention.py` (spec 0160) | Items with lifecycle `open/acknowledged/resolved/superseded`, dedupe window, quiet hours, severity thresholds, a notifier hook. | In memory only, used by the CLI and the legacy `web.py` page. Not wired into the control plane; nothing raises items into it. |
 | Collaboration inbox | `herdr_engineering/control_plane/collab_attention.py` (T15) | Room-scoped items **derived at read time** (review blocked, stale head, CI failed, steering/proposal/consult requests). Only the reader's ack and snooze are stored, as events keyed by `(key, fingerprint)`, bounded per reader and room. Config `control_plane.collab.insights`. | Per room, per reader, for the public site. It is the right model, but it is not the operator's fleet view. |
 | Owner-screen actions | `#/ci` Fix with Pi and Send to Pi, session summary fix buttons, session workspace | Idempotent, audited handoffs to an agent. | Reachable only after you have found the run or agent. |
@@ -25,7 +27,7 @@ Spec `0160-attention-notifications-review.md` is the product intent (coalesced i
 ## Gaps
 
 1. No fleet-wide, server-side inbox. Two tabs (or two machines) can disagree about what is open.
-2. No acknowledge and no cross-machine snooze for anything except missions, and that one is per browser.
+2. The old panel had no shared acknowledgement or cross-machine snooze.
 3. No signal for "agent blocked or awaiting input" (spec 0160's first bullet). herdr's `agent_status` idle is unreliable (memory `herdr-agent-status-idle-is-unreliable`), so it must not be the source.
 4. New problem sources have no home: LLM problems (`/api/v1/llm/errors`), AI-summary blockers, the CI-fix flow's outcome.
 5. No notification, even while the tab is open.
@@ -65,7 +67,6 @@ Existing projections move server-side unchanged in meaning; the new rows are mar
 
 | Kind | Trigger | Severity | Evidence link | Owner action |
 | --- | --- | --- | --- | --- |
-| `mission_attention`, `mission_failed` | mission health needs attention / failed | warning / critical | `#/missions/<id>` | open mission |
 | `agent_failed` | session outcome failed | critical | `#/herd/session/<id>` | open agent |
 | `agent_blocked` **new** | the session's latest AI summary has non-empty `blockers` and the agent is active | warning | `#/herd/session/<id>` | summary fix buttons (already exist) |
 | `ci_failed` | failed run, coalesced per repository and branch | critical | `#/ci?tab=failed&...` | Fix with Pi / Send to Pi |
@@ -192,13 +193,12 @@ All six decisions above were built at their stated defaults: the Overview reads 
 
 ### Slice 1 notes (derivation, state and API, as built)
 
-- `control_plane/attention_inbox.py` holds the derivation, the config validator and `AttentionInbox`. The browser's `statusOutcome` and `missionHealth` are ported to Python (`status_outcome`, `mission_health`) so server and browser classify alike.
+- `control_plane/attention_inbox.py` holds the derivation, the config validator and `AttentionInbox`. The browser's `statusOutcome` is ported to Python (`status_outcome`) so server and browser classify alike.
 - Stored state is one private `attention`/`operator` event stream (`attention_ack`, `attention_snooze`, `attention_clear`), recorded with `feed=False, publish=False`, so it replays through `export_state`/`import_state` and the durable sink but never reaches `/activity` or the SSE feed. Each event carries the actor the control plane records (`operator:<key digest>`).
 - A write is stored only when `(key, fingerprint)` matches a currently derived item; otherwise the answer is `{stored: false, reason}`. A repeated identical ack is not stored again. Writes are capped at 30 a minute (429). Snooze seconds outside `snooze.min_seconds..max_seconds` are a 400, not clamped.
 - Fingerprints are a hash of the kind plus the condition (`failed`, `stalled`, `down` vs `stale` ...), not of timestamps, so a new failing run on the same branch does not reopen a snooze but a different kind of problem on the same key does.
 - **Deviation: CI.** A failed run is coalesced per repository and branch as the count of consecutive failures from the newest run backwards; a newer green run clears the item (the browser projection kept every failed run). Runs still running are skipped over.
-- **Deviation: failed windows.** Failed missions and agents older than `thresholds.failed_window_hours` (new key, default 168) are not items, so old failures do not live in the inbox for ever. The browser projection had no such bound.
-- **Deviation: missions.** `mission_attention` needs a live report (freshness `live`) and a current lifecycle, exactly as the catalog groups them; a stale or disconnected report is never an incident.
+- **Deviation: failed windows.** Failed agents older than `thresholds.failed_window_hours` (new key, default 168) are not items, so old failures do not live in the inbox for ever. The browser projection had no such bound.
 - A source that raises, or CI that is stale, `partial`, `unavailable`, `auth_error` or still syncing with no data, becomes a `source_unavailable` item and `partial: true`. `not_configured` CI is not an outage. Items of an unavailable source are never moved to Resolved.
 - `ControlPlaneServer(attention=...)` takes the validated config; `cli.py` validates `control_plane.attention` and exits on a bad key. `enabled: false` answers 404 on all four routes. The POST routes pass the same-origin and JSON guard used for reviews and CI.
 - Not built in this slice: the page, nav badge and Overview switch (slice 2), notifications (slice 3), `agent_blocked` and `llm_problems` (slice 4).
@@ -209,7 +209,7 @@ All six decisions above were built at their stated defaults: the Overview reads 
 - States are explicit: loading, a hard error (`herdr-error`, retry automatic), a stale list with an error banner, partial (names the unavailable sources and never claims "no items"), empty (only when every source was read), and "turned off" when the route answers 404.
 - Item ages show `first_seen` (how long the condition has been continuously open), not the source timestamp, because several sources (control plane, fleet drift) have none.
 - The nav badge (`herdr-app-shell.setBadge`) is fed by a separate 15 s poll on every page, shows the open count, and turns critical-toned when any open item is critical. An unreachable inbox leaves the badge as it was.
-- The Overview "Attention" panel reads the same endpoint (`serverAttention`). Before the first answer it shows "Loading attention…"; if the endpoint fails it falls back to the browser projection with a visible "computed in this browser and may differ" warning; if the route is 404 (feature disabled) the projection stays with no warning. The Overview's per-browser mission snooze (the missions card) is unchanged.
+- The Overview "Attention" panel reads the same endpoint (`serverAttention`). Before the first answer it shows "Loading attention…"; if the endpoint fails it falls back to the browser projection with a visible "computed in this browser and may differ" warning; if the route is 404 (feature disabled) the projection stays with no warning.
 - Test fixture: `tests/playwright/server.py` gains `ATTENTION_SEED=1` (one failed agent) and `CI_OFFLINE=1` (the fixture host may hold a real Woodpecker token; a hermetic page must not list real runs).
 - Three existing Overview Playwright tests (`ui.test.mjs`) drive the browser projection with mocked sources; they now answer `/api/v1/attention` with 404 (the "turned off" path, which keeps the projection) and start the fixture with `CI_OFFLINE=1`, because this host's real Woodpecker token otherwise floods the list with real runs.
 
@@ -230,7 +230,7 @@ All six decisions above were built at their stated defaults: the Overview reads 
 - **`llm_problems`** folds `repo.llm_errors(thresholds.llm_window)` (proxy records only; a transcript has no status) per error class across models and raises one warning item per class whose count reaches `thresholds.llm_error_count`. The key is `llm:<class>` and the fingerprint is the class alone, so an acknowledge holds while the count grows and the count shows in the item. It links to `#/llm?window=<window>` (the LLM page has no error-class filter). Source `llm`.
 - Both sources are listed in `source_unavailable` handling like every other source: if the summaries or the LLM stats cannot be read the inbox says so and does not resolve their items.
 - **Not built:** the CI-fix outcome source named in the build plan. The CI fix agent is being built in a parallel stream (its request and state machine landed on main in #227); an inbox item for its outcome is one more derivation function to add once that state is readable from the repo, and is left to that stream.
-- Closing summary of deviations from the design: CI coalescing counts consecutive failures per repository and branch and clears on a newer green run; failed missions and agents older than `failed_window_hours` (default 168) are not items; `mission_attention` requires a live report; the baseline rule and the "held, not dropped" quiet-hours rule for notifications; `blocked_window_hours` as a new threshold.
+- Closing summary of deviations from the design: CI coalescing counts consecutive failures per repository and branch and clears on a newer green run; failed agents older than `failed_window_hours` (default 168) are not items; the baseline rule and the "held, not dropped" quiet-hours rule for notifications; `blocked_window_hours` as a new threshold.
 
 ### Built notes: CI fix outcome source
 
