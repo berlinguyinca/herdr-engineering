@@ -143,10 +143,16 @@ class Router:
     async def sync_muse(self, key, registry, *, allowed, principals=None):
         """Read an authoritative local registry, never a caller-supplied history."""
         stamp = int((await self.conn.fetchval("SELECT clock_timestamp()")).timestamp() * 1000)
-        row = registry.get(self.handoff_id(key)) if allowed is True else None
         binding = await self.conn.fetchrow(
             "SELECT source_event,registry_fingerprint FROM console_router_attempt" + WHERE, *key.key
         )
+        with registry.repo._event_lock:
+            row = registry.get(self.handoff_id(key)) if allowed is True else None
+            events = [
+                e
+                for e in registry.repo._events.get(("handoff", self.handoff_id(key)), ())
+                if e.get("event_type") == "HandoffStateChanged"
+            ]
         if principals is None:
             principals = {key.sender: key.sender, key.recipient: key.recipient}
         if (
@@ -164,12 +170,6 @@ class Router:
             return await self.refresh(key, allowed=False, as_of_ms=stamp)
         # The registry uses a separate display clock while live. Replay uses
         # the durable source timestamp, so use the journal on both paths.
-        with registry.repo._event_lock:
-            events = [
-                e
-                for e in registry.repo._events.get(("handoff", self.handoff_id(key)), ())
-                if e.get("event_type") == "HandoffStateChanged"
-            ]
         if len(events) != len(row["history"]) - 1:
             return await self.refresh(key, allowed=False, as_of_ms=stamp)
         for seq, event in enumerate(row["history"]):
@@ -240,7 +240,11 @@ class Router:
                     and json.loads(head["binding"]) == asdict(key)
                 ):
                     return False
-                if (
+                if key.attempt == head["attempt"]:
+                    await self.conn.execute(
+                        "UPDATE console_router_attempt SET conflicted=true" + WHERE, *key.key
+                    )
+                elif (
                     key.attempt != head["attempt"] + 1
                     or sent_ms < head["sent_ms"]
                     or source_event == head["source_event"]
@@ -249,15 +253,17 @@ class Router:
                 await self._visibility(head["decision_id"], None)
             elif key.attempt != 1:
                 raise ValueError("missing first attempt")
-            await self.conn.execute(
-                """INSERT INTO console_router_attempt
-                (tenant,path,dispatch,attempt,binding,source_event,sent_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
-                *key.key,
-                json.dumps(asdict(key)),
-                source_event,
-                sent_ms,
-            )
-            return True
+            if not head or key.attempt != head["attempt"]:
+                await self.conn.execute(
+                    """INSERT INTO console_router_attempt
+                    (tenant,path,dispatch,attempt,binding,source_event,sent_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
+                    *key.key,
+                    json.dumps(asdict(key)),
+                    source_event,
+                    sent_ms,
+                )
+                return True
+        raise ValueError("conflicting dispatch replay")
 
     async def record(
         self, key: Attempt, source_event: str, raw_state: str, occurred_ms: int, *, actor: str
@@ -345,7 +351,7 @@ class Router:
                 raise ValueError("outdated source snapshot")
             fresh = allowed is True and as_of_ms >= row["sent_ms"] and as_of_ms + TTL_MS > now_ms
             until = now + timedelta(milliseconds=as_of_ms + TTL_MS - now_ms) if fresh else None
-            state = await self._state(key) if fresh else "unknown"
+            state = await self._state(key) if fresh and not row["conflicted"] else "unknown"
             due = row["sent_ms"] + 1000 * key.threshold_seconds
             decision = row["decision_id"]
             pending = state == "sent" and as_of_ms >= due
@@ -386,7 +392,11 @@ class Router:
                 "SELECT clock_timestamp()"
             ):
                 return {"state": "unknown"}
-            return {**asdict(key), "sent_ms": row["sent_ms"], "state": await self._state(key)}
+            return {
+                **asdict(key),
+                "sent_ms": row["sent_ms"],
+                "state": "unknown" if row["conflicted"] else await self._state(key),
+            }
 
 
 async def snapshot(conn):
@@ -399,7 +409,7 @@ async def snapshot(conn):
         SELECT FROM console_router_attempt b WHERE b.tenant=a.tenant AND b.path=a.path
           AND b.dispatch=a.dispatch AND b.attempt>a.attempt)
       ORDER BY a.sent_ms DESC,a.path,a.dispatch LIMIT 101)
-      SELECT a.binding,a.sent_ms,a.visible_until,events.states FROM bounded a
+      SELECT a.binding,a.sent_ms,a.visible_until,a.conflicted,events.states FROM bounded a
       LEFT JOIN LATERAL (
         SELECT json_object_agg(state,ts) states FROM (
           SELECT CASE WHEN conflicted THEN 'unknown' ELSE state END AS state,max(occurred_ms) ts FROM console_router_receipt r
@@ -416,7 +426,9 @@ async def snapshot(conn):
                 **json.loads(row["binding"]),
                 "sent_ms": row["sent_ms"],
                 "expires_at": row["visible_until"].isoformat(),
-                "state": Router._fold(json.loads(row["states"] or "{}")),
+                "state": "unknown"
+                if row["conflicted"]
+                else Router._fold(json.loads(row["states"] or "{}")),
             }
             for row in rows[:100]
         ],

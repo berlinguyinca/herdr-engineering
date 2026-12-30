@@ -311,3 +311,22 @@ def test_resolution_waiting_on_a_row_lock_rechecks_expiration(decisions):  # noq
             return response
 
         assert run(resolve()).result()[0] == 404
+
+
+def test_conflicting_dispatch_quarantines_and_withdraws_the_original(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    key = attempt()
+    router = Router(conn)
+    now = int(time.time() * 1000)
+    run(router.send(key, "original", now - 120_000))
+    run(router.refresh(key, allowed=True, as_of_ms=now))
+    assert call("/count")[1]["count"] == 1
+    with pytest.raises(ValueError):
+        run(router.send(key, "original", now - 100_000))
+    assert call("/count")[1]["count"] == 0
+    assert run(router.read(key, allowed=True))["state"] == "unknown"
+    assert call("/dispatches")[1]["items"][0]["state"] == "unknown"
+    assert (
+        run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))["state"]
+        == "unknown"
+    )
