@@ -320,3 +320,13 @@ def test_self_hosted_commit_layout_preserves_same_repository():
     view["pipelines"]["org/frontend"][0]["forge_url"]=f"https://forge.example/org/frontend/commit/{SHA}"
     row=annotate_ci(view,records([{"session_id":"s","repository_id":"forge.example/org/frontend","commit_sha":SHA}]))["pipelines"]["org/frontend"][0]
     assert row["related_sessions"]==[{"session_id":"s"}]
+
+
+def test_relative_names_are_checked_on_nonstandard_ports():
+    view=snapshot()
+    view["repos"][0].update(forge_url="https://forge.example:8443/org/frontend",clone_url=None)
+    sessions=records([{"session_id":"s","repository_id":"https://forge.example:8443/org/frontend","commit_sha":SHA}])
+    row=view["pipelines"]["org/frontend"][0]
+    assert annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]
+    row["repository"]="other/frontend"
+    assert not annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]

@@ -55,7 +55,7 @@ def canonical_repository(value, *, forge_host=None):
         first = value.split("/", 1)[0]
         if "." in first and "/" in value:
             value = "https://" + value
-        elif isinstance(forge_host, str) and re.fullmatch(r"[A-Za-z0-9.-]+", forge_host):
+        elif isinstance(forge_host, str) and re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", forge_host):
             value = f"https://{forge_host}/{value}"
         else:
             return None
