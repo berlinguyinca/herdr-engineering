@@ -193,7 +193,7 @@ node --test packages/*.test.js                                                  
    delegation share one workspace card (H10). That assumption was only exercised with synthetic known sessions
    (`tests/control_plane/test_handoff_lineage.py::test_both_rows_of_a_delegation_share_the_text_sessions_workspace`), not with a
    live control plane whose session records come from real Pi sessions.
-2. **The browser page**: open Handoffs, expand the workspace (`Unassigned` when no mission/repository is known), and check the round
+2. **The browser page**: open Handoffs, expand the workspace (`Unassigned` when no workspace or repository is known), and check the round
    trip rows, outcomes, durations, the stats line and the cause filter; take a screenshot.
 3. **The Pi side from a real delegation**: confirm a real `VisionDelegator` run emits the same envelope shape as
    `tests/control_plane/fixtures/vision_lineage_envelopes.json` (same ids, causes, kinds and states).

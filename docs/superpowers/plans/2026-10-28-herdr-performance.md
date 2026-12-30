@@ -1,5 +1,7 @@
 # HerdR Performance Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-28-herdr-performance.md).
+
 > **For agentic workers:** Use bounded native subagents for disjoint implementation slices; the leader integrates and verifies each slice.
 
 **Goal:** Serialize production releases, accelerate complete-state restart, and page/filter service catalogs without losing history or UX.
@@ -58,7 +60,7 @@
 
 ## Task 2: Explicit projection state and durable replay frontier
 
-**Files:** new `control_plane/projection_checkpoint.py`, domain checkpoint codecs in `envelope.py`, `inspector.py`, `host_metrics_store.py`, `mission_activity.py`; `repo.py`, `bridge.py`, `events.py`; an additive SQL migration; dedicated checkpoint/history tests.
+**Files:** new `control_plane/projection_checkpoint.py`, domain checkpoint codecs in `envelope.py`, `inspector.py`, `host_metrics_store.py`; `repo.py`, `bridge.py`, `events.py`; an additive SQL migration; dedicated checkpoint/history tests.
 
 **Interfaces:** versioned `export_checkpoint()`/`restore_checkpoint()` methods contain JSON-only state. A checkpoint source captures a fenced repeatable-read snapshot, loads a validated checkpoint, reads changes after its frontier, reconstructs dirty streams, and atomically publishes verified state. Raw-history provider implements `stream`, `stream_page`, `entity_ids`, and bounded recent reads with privacy preserved at callers.
 

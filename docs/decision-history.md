@@ -7,7 +7,7 @@ This file explains how the current master bundle was assembled and which later d
 Key decisions carried forward:
 
 - staged integration, not a rewrite;
-- Pi Engineering owns missions/DAG/policy/review/repair;
+- Pi Engineering owns workflow execution, policy, review and repair.
 - Herdr owns persistent runtime/session/process concerns;
 - all Herdr access from Pi Engineering goes through an abstraction boundary;
 - worktrees must be isolated;
