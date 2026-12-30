@@ -190,8 +190,9 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
 
 
 def _key(item: dict) -> tuple[int, str, str]:
-    # A fixed-size tie breaker keeps cursors bounded even for long escaped IDs.
-    return item["_us"], hashlib.sha256(item["work_id"].encode()).hexdigest(), item["kind"]
+    # The stored session ID is stable when a host is first reported or renamed.
+    # The display work_id includes the latest host and must not order cursors.
+    return item["_us"], hashlib.sha256(item["entity_id"].encode()).hexdigest(), item["kind"]
 
 
 def _cursor(item: dict) -> str:
