@@ -896,6 +896,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     const sendBtn = container.querySelector('[data-send]');
     const input = container.querySelector('[data-msg]');
     if (!sendBtn) return;
+    const currentChat = () => !disposed && state.selectedId === a.assistant_id && container.contains(sendBtn);
     // a thread belongs to one assistant; reset the selected thread when the
     // active assistant changes so we never load a foreign assistant's thread
     if (currentThreadAssistantId !== a.assistant_id) { currentThread = null; currentThreadAssistantId = a.assistant_id; }
@@ -926,18 +927,11 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         if (live && state.selectedId === a.assistant_id) live.textContent = `Could not start a conversation: ${error.message}`;
         return;
       }
-      // Only take the selection, and only redraw, when this assistant is still the one on screen.
-      // Selecting a thread created under a previous assistant leaves it selected under the new one and the
-      // message load requests it: measured, assistant 2 fetched
-      // /api/v1/assistants/asst_2/threads/thr_asst_1_... . render() rebuilds the whole view, and for an
-      // assistant the create does not concern that discards unsaved Configure edits and an unfocused
-      // draft; restoreFocus only keeps a focused message box. bindChat resets the selection itself when
-      // the assistant changes, so there is nothing to undo here.
-      if (state.selectedId !== a.assistant_id) return;
+      // Creating a thread does not change the assistant list. Redraw immediately
+      // so another assistant cannot be selected during a redundant list read.
+      if (disposed || state.selectedId !== a.assistant_id || currentThread === created.thread_id) return;
       currentThread = created.thread_id;
-      // render() redraws and draw() rebinds this button on the fresh DOM, so rebinding here is not
-      // needed; doing both would attach a second handler to the button that is still on screen.
-      await render();
+      draw();
     });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendBtn.click(); } });
     sendBtn.addEventListener('click', async () => {
@@ -955,7 +949,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       const { threads = [] } = await client.listAssistantThreads(a.assistant_id);
       // The user may have switched assistant while this list was loading. Binding this stale chat now would
       // select a thread that belongs to the previous assistant and then request it under the new one.
-      if (state.selectedId !== a.assistant_id) return;
+      if (!currentChat()) return;
       if (!currentThread) currentThread = threads[0] ? threads[0].thread_id : null;
       if (!currentThread) {
         // An assistant with no threads gets one created for it, through the same path as the button so the
@@ -963,7 +957,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         // one, for the reason given in the click handler above.
         const created = await createOneThread(a.assistant_id);
         // Switched away mid-create: stop here rather than load the old assistant's thread under the new one.
-        if (state.selectedId !== a.assistant_id) return;
+        if (!currentChat()) return;
         currentThread = created.thread_id;
         threads.unshift(created);
       }
@@ -976,9 +970,11 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       }));
       await loadMessages(client, a, currentThread, messagesEl);
     } catch (error) { threadsEl.innerHTML = `<herdr-error message="${esc(error.message)}"></herdr-error>`; }
+    if (!currentChat()) return;
     const voiceBtn = container.querySelector('[data-voice]');
     const speakBtn = container.querySelector('[data-speak]');
     const voiceMod = await import('./voice.js').catch(() => null);
+    if (!currentChat()) return;
     if (voiceMod && voiceMod.createVoiceInput && voiceBtn) {
       const v = voiceMod.createVoiceInput({
         win: window,

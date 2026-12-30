@@ -205,6 +205,7 @@ test('n works while the thread list is still loading and creates exactly one thr
   // paint, so a handler attached after the awaits below is invisible-but-dead and an early `n` does nothing.
   // And a handler attached twice to the same button turns one press into two conversations. Delay the thread
   // list so the early press is real, then count what one press produced.
+  const reads = await page.evaluate(() => window.__calls.filter(c=>c.path==='/api/v1/assistants').length);
   await page.evaluate(() => { window.__delay = 700; });
   await page.keyboard.press('2');                                            // redraw; the chat reloads slowly
   await page.locator('[data-newthread]').waitFor();
@@ -216,6 +217,9 @@ test('n works while the thread list is still loading and creates exactly one thr
   await page.waitForTimeout(900);
   const created = await page.evaluate(() => window.__calls.filter((c) => c.method === 'POST' && c.path.endsWith('/threads')).length);
   assert.equal(created, 1, 'one press creates exactly one thread');
+  const requests = await page.evaluate(() => window.__calls);
+  assert.equal(requests.filter(c=>c.path==='/api/v1/assistants').length,reads,'creating a thread does not reload every assistant');
+  assert.equal(requests.filter(c=>c.path.includes('/threads/thr_asst_')).length,1,'only the current chat loads the created thread');
 }));
 
 test('a thread created under one assistant is never loaded under another', () => withPage(async (page) => {
@@ -276,7 +280,8 @@ test('returning to an assistant whose create is still pending does not start a s
   await page.keyboard.press('n');                                             // slow create under asst_2
   await page.waitForFunction(() => window.__calls.some((c) => c.method === 'POST' && /asst_2\/threads$/.test(c.path)));
   await page.keyboard.press('[');                                            // leave for asst_1 while asst_2 is pending
-  await page.waitForTimeout(200);
+  await page.keyboard.press('n');
+  await page.waitForFunction(() => window.__calls.some(c=>c.method==='POST' && c.path.endsWith('/asst_1/threads')));
   await page.locator('[data-atab="asst_2"]').click();                        // return while it is still pending
   await page.waitForTimeout(150);
   await page.keyboard.press('n');                                            // press again under asst_2
