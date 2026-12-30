@@ -251,6 +251,8 @@ control_plane:
       min_group_size: 5                    # figures over fewer items are suppressed
   lineage_key_scopes:       # which rooms a key may address (see lineage-events.md)
     "<ingest key>": {rooms: ["<room id>"]}
+    # Room-only example. Existing records with narrower restrictions still
+    # require the original additional grant. Do not widen their visibility.
 ```
 Assistant tool grants are created per assistant (Settings -> Permissions, or the assistant grants route); `read_lineage` is
 not sensitive but still needs a grant; there are none by default.
