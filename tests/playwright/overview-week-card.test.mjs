@@ -290,3 +290,16 @@ test('two finishes during a slow history read cause one follow-up and no cancell
  assert.equal(calls,2);
  assert.deepEqual(failed,[]);
 }));
+
+test('returning to the dashboard reconciles a finish even after the agent restarted',async()=>withPage(async(page,base)=>{
+ let calls=0;
+ await boot(page,base,'/overview',withFlag((p,url)=>p===WEEKLY
+  ? {events:++calls===1?[]:[ev('finished','beast/s-1','2025-12-31T12:00:00Z',{entity_id:'s-1',host_id:'beast'})],coverage:{complete:false,truncated:false}}
+  :rawHandler(p,url)));
+ await until(()=>calls===1,'first read');
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await page.clock.runFor(6000);
+ await until(()=>calls===2,'resume history read',2000);
+ await page.locator(`${card} [data-week-filter="finished"]`).click();
+ await until(async()=>/Repair parser/.test(await page.locator(card).innerText()),'matching finish');
+}));

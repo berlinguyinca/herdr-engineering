@@ -209,7 +209,11 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const week = weeklyActivity({items, now, timeZone, weekStartsOn: WEEK_STARTS[weekStart], historyComplete: false, serverHistory: evidence ?? null});
   const start = Date.parse(week.window.start), end = Date.parse(week.window.end);
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
+  const filter = typeof data.weekFilter === 'string' && Object.hasOwn(WEEK_FILTERS, data.weekFilter) ? data.weekFilter : null;
+  const groupFor = item => weekGroup(item) === 'completed' && !inWindow(item.completed_at)
+      && !(item.lifecycle === 'failed' && inWindow(item.updated_at)) ? 'ended' : weekGroup(item);
   const visible = items.filter(item => {
+    if (filter === 'started' && inWindow(item.started_at)) return true;
     const group = weekGroup(item);
     if (group === 'completed') return inWindow(item.completed_at) || (item.lifecycle === 'failed' && inWindow(item.updated_at));
     return true;
@@ -218,12 +222,11 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const sorted = [...visible].sort((a, b) => rank(a) - rank(b) || (Date.parse(b.updated_at || '') || 0) - (Date.parse(a.updated_at || '') || 0));
   // G5: a filter narrows the listed rows only. Headline counts come from `week` (untouched); the Unconfirmed group is never filtered,
   // because its state is unknown and a metric cannot rule it out.
-  const filter = typeof data.weekFilter === 'string' && Object.hasOwn(WEEK_FILTERS, data.weekFilter) ? data.weekFilter : null;
   const keep = filter ? WEEK_FILTERS[filter](inWindow) : () => true;
   const expandedKeys = new Set(Array.isArray(data.weekExpanded) ? data.weekExpanded : data.weekExpanded instanceof Set ? [...data.weekExpanded] : []);
   const detailIds = new Set(Array.isArray(data.weekDetails) ? data.weekDetails : data.weekDetails instanceof Set ? [...data.weekDetails] : []);
-  const groups = ['active', 'paused', 'paused_other', 'completed', 'unconfirmed'].map(key => {
-    const all = sorted.filter(item => weekGroup(item) === key);
+  const groups = ['active', 'paused', 'paused_other', 'completed', 'ended', 'unconfirmed'].map(key => {
+    const all = sorted.filter(item => groupFor(item) === key);
     const items = key === 'unconfirmed' ? all : all.filter(keep);
     const expanded = expandedKeys.has(key) && items.length > WEEK_ROW_LIMIT;
     return {key, items, total: all.length, expanded, shown: expanded ? items : items.slice(0, WEEK_ROW_LIMIT)};
@@ -271,7 +274,7 @@ function weekControls(zone, weekStart) {
   if (!zones.includes(zone)) zones = [zone, ...zones];
   return `<div class="wk-controls"><label>Time zone <select data-week-zone>${zones.map(z => `<option value="${esc(z)}"${z === zone ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select></label> <label>Week starts <select data-week-start>${Object.keys(WEEK_STARTS).map(k => `<option value="${k}"${k === weekStart ? ' selected' : ''}>${cap(k)}</option>`).join('')}</select></label></div>`;
 }
-const GROUP_LABEL = {active:'Active', paused:'Paused by quota', paused_other:'Other pauses', completed:'Completed this week', unconfirmed:'Unconfirmed'};
+const GROUP_LABEL = {active:'Active', paused:'Paused by quota', paused_other:'Other pauses', completed:'Completed this week', ended:'Ended without a finish recorded this week', unconfirmed:'Unconfirmed'};
 export function renderWeekCard(data = {}, states = {}, received = Date.now(), now = Date.now()) {
   const heading = '<div class="ov-heading"><h2 tabindex="-1">This week</h2></div>';
   const failed = WEEK_SOURCES.filter(key => states[key]?.error);
@@ -523,6 +526,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const now=Date.now();
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
+  let reconcileHistory = false;
   const polling = createResourcePoller({ attention: sources.attention, ...sources }, {
     apply(key, response) {
       const field={activity:'events'}[key] || key;
@@ -530,15 +534,16 @@ export function mountOverview(container, client, { freshness = () => null, workC
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
       // Query history after the first successful snapshot, so its finish
       // evidence cannot predate the terminal state we have just observed.
-      const refreshHistory = key==='sessions' && (!states.sessions?.loaded ||
+      const refreshHistory = key==='sessions' && (reconcileHistory || !states.sessions?.loaded ||
           hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt);
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
-      if (refreshHistory) loadWeekly();
+      if (refreshHistory) {reconcileHistory=false;loadWeekly();}
       chip.ok(key); draw();
     },
     onError(key, error) {
+      if (key==='sessions') reconcileHistory=true;
       const detail = requestErrorDetail(error);
       states[key]={...states[key],error:`Could not refresh: ${detail}`};
       chip.fail(key,/too many requests|rate.?limit|429/i.test(detail)?`${SOURCE_LABELS[key]} rate limited`:`${SOURCE_LABELS[key]}: ${String(detail).split(/\s*·\s*Request\b/)[0].slice(0,80)}`); draw();
@@ -548,6 +553,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   function visibility() {
     clearInterval(clock);
     if(document.hidden){polling.pause();return;}
+    reconcileHistory=true;
     draw();polling.resume();clock=setInterval(draw,1000);
   }
   container.addEventListener('change',event=>{

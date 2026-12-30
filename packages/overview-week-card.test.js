@@ -347,3 +347,11 @@ test('a restarted session keeps its earlier finish and remains open now',()=>{
  assert.equal(item.lifecycle,'running');
  assert.equal(item.completed_at,iso(now-5000));
 });
+
+test('Started includes a stopped agent whose finish time is unknown',()=>{
+ const sessions=[agent('a','Stopped',{status:'stopped',created_at:iso(now-5000)})];
+ const model=weekCardModel({sessions,weekFilter:'started'},loaded,now,now);
+ assert.equal(model.week.started.count,1);
+ assert.equal(model.groups.flatMap(g=>g.items).length,1);
+ assert.equal(model.groups.flatMap(g=>g.items)[0].completed_at,undefined);
+});
