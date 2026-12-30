@@ -42,7 +42,7 @@ count as meeting that budget. The optional Hindsight profile has separate limits
 * The web process compacts streams and releases private replay state after recovery.
   The optional `control_plane.checkpoint_publisher: job` setting requires a restart and a
   database DSN. It leaves the running web repository untouched. Periodic jobs skip a current
-  frontier. Compaction and archive hooks request publication unconditionally.
+  frontier. When compaction or archive hooks request a job, it skips this check.
   The writer fence covers concurrent commits. The worker remains
   the default. No rollout or restart is part of this audit.
 * Before retiring recovery data, verify one successful release on the replacement
@@ -52,7 +52,7 @@ count as meeting that budget. The optional Hindsight profile has separate limits
 
 ## Reproduction
 
-The checkpoint follow-up passed all seven job tests, including worker heartbeats,
+The checkpoint follow-up passed all seven job tests, including heartbeat file creation,
 competing publishers and replay after a concurrent commit.
 
 The two original private PostgreSQL test batches passed 197 and 63 cases respectively. The schema
