@@ -347,8 +347,9 @@ class Scheduler:
             snapshot = current_snapshot(reservation.request_snapshot)
             if snapshot is None:
                 raise RuntimeError("queued request context is unavailable")
-            request = PlacementRequest(**snapshot)
+            request = self.contextualize(PlacementRequest(**snapshot))
             decision = self.plan(request)
+            reservation.request_snapshot = {**asdict(request), "required_tags": sorted(request.required_tags)}
             reservation.decision = decision
             reservation.host_uid = decision.selected_host_uid
             reservation.policy_revision = decision.explanations.get(

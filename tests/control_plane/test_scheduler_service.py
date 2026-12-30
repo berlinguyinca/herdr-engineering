@@ -367,3 +367,19 @@ def test_incompatible_ancestor_holds_child_but_does_not_stop_queue():
     repo.save_scheduler_reservation(parent)
     repo.upsert_host("beast","beast",None,scheduler_capacity={"total_cpu":8,"total_memory_gib":16,"total_disk_gib":100})
     assert [r["reservation_id"] for r in SchedulerService(repo).drain_queue()] == [ready["reservation_id"]]
+
+
+def test_retry_persists_inherited_session_quota_after_parent_settles():
+    repo = setup_repo()
+    service = SchedulerService(repo, session_concurrency_limit=1)
+    parent = service.reserve(dict(body("root"), session_id="session"), "alice")
+    child = service.reserve(dict(body("child"), parent_agent_id="root"),"alice")
+    assert child["state"] == "queued"
+    child["request_snapshot"].pop("session_id")
+    repo.save_scheduler_reservation(child)
+    service.release(parent["reservation_id"])
+    restored = SchedulerService(repo, session_concurrency_limit=1)
+    retried = restored.retry_queued(child["reservation_id"])
+    assert retried["state"] == "reserved"
+    assert retried["request_snapshot"]["session_id"] == "session"
+    assert restored.reserve(dict(body("other"),session_id="session"),"bob")["state"] == "queued"
