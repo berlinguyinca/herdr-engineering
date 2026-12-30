@@ -57,7 +57,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                          "build-cache-slurm-plan", "cargo-host", "disk-hygiene")),
     ("Setup and fleet administration", ("settings", "secret", "workflow", "llm-env", "powerpack", "capabilities", "fleet",
                                         "fleet-watch", "pi-rollout", "supervisor", "handoff-reap", "agent-mine",
-                                        "review-gate", "fabric", "devfabric", "control-plane")),
+                                        "review-gate", "fabric", "devfabric", "control-plane", "pipeline")),
 )
 _COMMAND_NAMES = frozenset(name for _title, names in COMMAND_GROUPS for name in names)
 
@@ -1276,6 +1276,18 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     if sub.wants("architecture"):
         from .architecture.command import register
         register(sub)
+
+    # pipeline -------------------------------------------------------------
+    p = sub.add_parser("pipeline", help="nightly pipeline session accounting")
+    pipeline_sub = p.add_subparsers(dest="pipeline_command", required=True)
+    p2 = pipeline_sub.add_parser(
+        "record", help="record one session start or event, a JSON object on stdin",
+        description="Record one session start or event, a JSON object on stdin, at most 64 KiB. "
+                    "Exit codes: 0 recorded or identical replay, 1 storage unavailable (safe to retry), "
+                    "2 invalid input, 3 contradicts what is recorded.")
+    p2.add_argument("--fleet-config", default=FLEET_CONFIG_DEFAULT,
+                    help="central fleet config file; control_plane.pg_dsn names the database")
+    p2.set_defaults(func=_cmd_pipeline_record)
 
     # control-plane --------------------------------------------------------
     p = sub.add_parser("control-plane",
@@ -4868,6 +4880,14 @@ def _cmd_cp_fabric_partition(args) -> int:
         _print_json({"ok": False, "step": args.step, "error": str(exc)})
         return 1
     return 0
+
+
+def _cmd_pipeline_record(args) -> int:
+    from .pipeline_record import run
+
+    code, answer = run(args.fleet_config, sys.stdin.buffer)
+    _print_json(answer)
+    return code
 
 
 _CP_CHECKPOINT_REASON_STAGES = frozenset({'migration', 'index_preparation', 'materialization'})
