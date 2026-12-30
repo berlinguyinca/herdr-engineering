@@ -12,7 +12,15 @@ import pytest
 from herdr_engineering.control_plane import learning_trails
 from herdr_engineering.control_plane.api import ControlPlaneServer
 from herdr_engineering.control_plane.learning_trails import (
-    ENTITY, EVENT, LATE, MAX_BYTES, TrailRecords, learning_config, parse_repository, scrub)
+    ENTITY,
+    EVENT,
+    LATE,
+    MAX_BYTES,
+    TrailRecords,
+    learning_config,
+    parse_repository,
+    scrub,
+)
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 NOW = 1_800_000_000
@@ -85,7 +93,7 @@ def test_an_ended_pr_gets_one_record_with_signals_agents_and_sources():
     assert p["sources"]["ci"] == "ok" and p["sources"]["agent_evolution"]["state"] == "ok"
     assert [a["session_id"] for a in p["agents"]["items"]] == ["s1"] and p["agents"]["items"][0]["rule"] == "branch_window"
     assert "prs" not in p["agents"]["items"][0]["learning_record"] and p["agents"]["items"][0]["learning_record"]["tool_calls"]["total"]["value"] is None
-    assert p["inferred_sessions_count"] == 1 and "timeline" not in p and "inferred_sessions" not in p
+    assert "inferred_sessions_count" not in p and "timeline" not in p and "inferred_sessions" not in p
     assert p["pull_request"]["host"] == "github.com" and p["pull_request"]["repository"] == "org/app"
     assert calls == [("github.com", "org", "app", 7)] and event["entity_type"] == ENTITY
     assert "learning_seq" in p
@@ -131,7 +139,7 @@ def test_a_reopened_pr_that_ends_again_gets_a_second_record_not_a_rewrite():
 
 def test_a_legacy_pr_without_end_count_is_one_end_and_a_reopen_then_end_is_a_second_without_late_evidence():
     repo, records, _, _ = world()
-    repo._pull_requests["old"] = {"pr_id": "old", "mission_id": None, "url": None, "base": None, "repository": "github.com/org/app", "number": 9, "status": "merged", "branch": "b",
+    repo._pull_requests["old"] = {"pr_id": "old", "url": None, "base": None, "repository": "github.com/org/app", "number": 9, "status": "merged", "branch": "b",
                                   "merged_at": "2026-10-01T10:00:00Z", "closed_at": None, "ended_source": "reported", "created_at": "x", "updated_at": "x"}
     assert records.sweep(force=True) == 1
     assert stored(repo, EVENT, "old")[0]["payload"]["end_seq"] == 1
