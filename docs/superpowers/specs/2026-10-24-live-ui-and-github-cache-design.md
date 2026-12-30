@@ -24,7 +24,7 @@ all pages; and GitHub issues/projects fetched incrementally ("only fetch new thi
 ## Goals
 
 1. No page-level re-render or spinner after first load. Only changed elements update.
-2. One shared keyed patcher replaces the nine hand-rolled signature/restore copies.
+2. One shared keyed patcher replaces the duplicated signature and restore helpers.
 3. A small motion language (tween, ease, flash, pulse, enter/exit, skeleton, draw-in) built on
    the existing `--motion-*` tokens; honours `prefers-reduced-motion`.
 4. Each page shows a freshness chip ("live · updated 3 s ago"; amber when stale; error state).
@@ -149,7 +149,7 @@ services) as a cheap, generic win.
 2. Mount the four full-render routes; no spinner after first load; host range tabs in-page.
 3. Motion primitives; apply first to Hosts and Overview.
 4. Per-page polish, one PR per area.
-5. Migrate the remaining nine views onto the patcher; delete the duplicated code.
+5. Migrate the seven views listed in Task 19 onto the patcher and remove the duplicated code.
 G1-G4 (persistent incremental issue sync) can run in parallel with 1-3 since backend-only;
 G6-G7 after G4; G5 after G4 and confirmation.
 
