@@ -327,7 +327,7 @@ class ControlPlaneServer:
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
-                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
+                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  request_workers=128, request_queue=256, single_operator=False,
                  assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
@@ -431,11 +431,6 @@ class ControlPlaneServer:
             monitor=lambda: self.repo.deployments, config=self._deployment_escalation_config,
             diagnosis_config=self._deployment_diagnosis_config, issue_sink=GitHubIssueSink(),
             alert=self._deployment_alert)
-        # control_plane.missions (validated; outcomes are written when a mission ends, on by default).
-        from .mission_outcome import MissionOutcomes, missions_config
-        self.missions_config = missions_config(missions)
-        self.mission_outcomes = MissionOutcomes(repo, self.missions_config)
-        repo.mission_outcomes = self.mission_outcomes
         from .attention_inbox import AttentionInbox, attention_config
         self.attention_config = attention_config(attention)
         self.attention = None

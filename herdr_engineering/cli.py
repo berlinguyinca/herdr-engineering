@@ -5242,11 +5242,6 @@ def _cmd_cp_web(args) -> int:
         attention = attention_config(cp.get("attention"))
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
-    from .control_plane.mission_outcome import missions_config
-    try:
-        missions = missions_config(cp.get("missions"))
-    except ValueError as exc:
-        raise SystemExit(f"fleet config {exc}") from None
     from .control_plane.ci_fix import ci_fix_config
     try:
         ci_fix = ci_fix_config(cp.get("ci_fix"))
@@ -5476,7 +5471,7 @@ def _cmd_cp_web(args) -> int:
                              single_operator=cp.get("single_operator") is True,
                              history_retention_enabled=cp.get("history_retention_enabled") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, evolution=evolution, learning=learning, attention=attention,
-                             ci_fix=ci_fix, missions=missions, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
+                             ci_fix=ci_fix, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
                              public_port=args.collab_public_port,
                              public_host=args.collab_public_host,
                              fabric_listen=fabric_listen,
