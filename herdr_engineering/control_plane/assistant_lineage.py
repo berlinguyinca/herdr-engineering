@@ -1,6 +1,6 @@
 """Read-only lineage access for the personal assistant.
 
-The assistant is a mission *participant*: it may read the lineage graph exactly as the user it acts for
+The assistant is a lineage participant: it may read the lineage graph exactly as the user it acts for
 could, through the same ``read_graph`` front door (membership and scope checks included). The principal
 is resolved by the server from the run's ``user_id``; nothing in the model's tool arguments is consulted
 for identity. There is no write path here.
@@ -170,7 +170,7 @@ class ActionLineageEmitter:
     action created) and ``references`` (the node it was about). Everything is ``private`` to the user the
     assistant acts for. Event ids derive from the action id, so a replay is a no-op. Emission is best effort.
     """
-    DELEGATING = frozenset({"request_review", "propose_branch", "request_mission", "dispatch_delegation"})
+    DELEGATING = frozenset({"request_review", "propose_branch", "propose_handoff", "dispatch_delegation"})
     ATTRS = ("assistant_id", "thread_id", "run_id", "action_id", "approval_id", "request_hash",
              "idempotency_key", "tool_id", "delegation_id", "handoff_id", "proposal_id", "artifact_id", "target_id")
 
