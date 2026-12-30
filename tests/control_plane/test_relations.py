@@ -602,3 +602,19 @@ def test_explicit_qualified_repository_id_is_not_reassigned_to_a_foreign_clone()
     assert not relations._repo_match(
         {"repository_id": "gitlab.com/github.com/org/app", "commit_sha": "a" * 40}, row
     )
+
+
+def test_missing_commit_metadata_does_not_conflict_with_direct_pull_ref():
+    repo = ControlPlaneRepo()
+    repo.observe_ci_pipeline(
+        {
+            "repository": "org/app",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "forge_url": "https://github.com/org/app/commit/" + "a" * 40,
+            "ref": "refs/pull/7/head",
+        }
+    )
+    repo.upsert_pull_request("p", repository="github.com/org/app", number=7)
+    assert _ids(relations.related(repo, "pr", "p"), "ci") == {"7:1"}
+    assert _ids(relations.related(repo, "ci", "7:1"), "pr") == {"p"}

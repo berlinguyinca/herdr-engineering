@@ -154,7 +154,14 @@ def _run_context(row):
         if match:
             link, kind, ref = match.groups()
             if kind == "commit":
-                if ref.lower() != project_links._commit(row):
+                commits = {
+                    project_links._commit({key: row.get(key)})
+                    for key in ("commit_sha", "commit", "revision")
+                }
+                commits.discard(None)
+                if not project_links._commit({"commit_sha": ref}) or (
+                    commits and commits != {ref.lower()}
+                ):
                     run["commit_identity_conflict"] = True
             elif not re.fullmatch("[1-9][0-9]{0,9}", ref) or (numbers and numbers != {int(ref)}):
                 run["repository_identity_conflict"] = True
