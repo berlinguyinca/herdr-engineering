@@ -333,7 +333,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     ssub = p.add_subparsers(dest="session_command", required=True)
     p2 = ssub.add_parser("run", help="herdr-eng session run --project P -- <command...>")
     p2.add_argument("--project", required=True)
-    p2.add_argument("--session", default=None); p2.add_argument("--mission", default=None)
+    p2.add_argument("--session", default=None)
     p2.add_argument("--key-mode", choices=["session", "project"], default=None,
                     help="session (default): mint per session, revoke at end; "
                          "project: reuse the cached project key")
@@ -367,7 +367,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     p = sub.add_parser("name", help="derive canonical workspace identity (spec 0010)")
     p.add_argument("--user"); p.add_argument("--spec-id"); p.add_argument("--spec-title")
     p.add_argument("--issue-number"); p.add_argument("--issue-title")
-    p.add_argument("--mission"); p.add_argument("--prompt")
+    p.add_argument("--prompt")
     p.add_argument("--repo"); p.add_argument("--short-task")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_name)
@@ -1743,7 +1743,7 @@ def _cmd_session_run(args) -> int:
         _print_json({"code": "config", "message": str(exc)})
         return 1
     return run_session(cfg, project=args.project, command=command, session=args.session,
-                       mission=args.mission, disable=args.no_llm_env,
+                       disable=args.no_llm_env,
                        require=args.require_llm_env, key_mode=args.key_mode)
 
 
@@ -2497,7 +2497,7 @@ def _cmd_name(args) -> int:
     ident = derive_workspace_identity(
         user_name=args.user, spec_id=args.spec_id, spec_title=args.spec_title,
         issue_number=args.issue_number, issue_title=args.issue_title,
-        mission_title=args.mission, prompt=args.prompt,
+        prompt=args.prompt,
         repository=args.repo, short_task=args.short_task)
     final = WorkspaceNamer().apply(ident)
     if args.json:
@@ -6436,25 +6436,22 @@ def _parse_api_keys(single_key, pairs_str):
 
 
 def _seed_demo(repo):
-    """Populate a fresh repo with demo missions/sessions/hosts/services."""
+    """Populate a fresh repo with demo sessions, hosts and services."""
     hid1 = repo.register_host("bender", "100.64.8.6")
     hid2 = repo.register_host("beast", "100.64.8.65")
     repo.record_telemetry(hid1, {"cpu_pct": 12, "mem_pct": 38, "disk_pct": 54})
     repo.record_telemetry(hid2, {"cpu_pct": 3, "mem_pct": 21, "disk_pct": 30})
 
-    mid = repo.create_mission("HerdR control-plane program",
-                              purpose="Spec 0190 — dev fabric control plane",
-                              stage="implementation")
-    sid = repo.create_session(mid, agent_role="orchestrator", model="gpt-4")
+    sid = "demo-control"
+    repo.upsert_session(sid, host_id=hid1, agent_role="orchestrator", model="gpt-4",
+                        workspace_id="w1", workspace_name="Control plane")
     repo.send_message(sid, "steer: focus on the durable Postgres bridge")
     repo.record_tool_call(sid, "edit", "bridge.py")
-    repo.set_mission_stage(mid, "review")
 
-    mid2 = repo.create_mission("Fleet telemetry rollout",
-                               purpose="Host health sampling across the fabric")
-    sid2 = repo.create_session(mid2, agent_role="implementer", model="claude")
+    sid2 = "demo-telemetry"
+    repo.upsert_session(sid2, host_id=hid2, agent_role="implementer", model="claude",
+                        workspace_id="w2", workspace_name="Fleet telemetry")
     repo.send_message(sid2, "add CPU/RAM/disk sampling agent")
-    repo.set_mission_stage(mid2, "testing")
 
     repo.register_service("herdr-control-plane", hid1, 8080,
                           session_id=sid, status="healthy")

@@ -18,7 +18,8 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo
 def test_seed_demo_populates_repo():
     repo = ControlPlaneRepo()
     _seed_demo(repo)
-    assert len(repo.list_missions()) == 2
+    assert {s["host_id"] for s in repo.list_sessions()} == {h["host_id"] for h in repo.list_hosts()}
+    assert {s["workspace_name"] for s in repo.list_sessions()} == {"Control plane", "Fleet telemetry"}
     assert len(repo.list_sessions()) == 2
     assert len(repo.list_hosts()) == 2
     assert len(repo.list_services()) == 3

@@ -32,10 +32,11 @@ def test_issue_identity_preserved():
 
 
 def test_priority_order():
-    # mission title loses to spec; prompt loses to mission
-    a = derive_workspace_identity(mission_title="Mission A", prompt="some prompt")
-    assert a.name_source == "auto_mission"
-    b = derive_workspace_identity(spec_id="0010", mission_title="Mission A")
+    from herdr_engineering.naming import SOURCE_PRIORITY
+    assert set(SOURCE_PRIORITY) == {"auto_prompt","auto_issue","auto_spec","user"}
+    a = derive_workspace_identity(issue_title="Issue", prompt="some prompt")
+    assert a.name_source == "auto_issue"
+    b = derive_workspace_identity(spec_id="0010", issue_title="Issue")
     assert b.name_source == "auto_spec"
 
 
@@ -49,7 +50,7 @@ def test_repo_short_task_fallback():
 def test_never_blocks_on_empty():
     ident = derive_workspace_identity()
     assert ident.name
-    assert ident.name_source in ("auto_prompt", "auto_mission")
+    assert ident.name_source == "auto_prompt"
 
 
 def test_collision_free():
