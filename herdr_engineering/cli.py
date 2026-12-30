@@ -1481,17 +1481,6 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     p2.add_argument("--statement-timeout", type=float, default=_env_float("HERDR_WORKER_STATEMENT_TIMEOUT", 120.0),
                     help="seconds allowed per Postgres statement (default 120, env HERDR_WORKER_STATEMENT_TIMEOUT)")
     p2.set_defaults(func=_cmd_cp_worker)
-    p2 = csub.add_parser("feed-pi", help="publish a read-only Pi orchestration snapshot",
-                         description="Post a Pi snapshot using HERDR_CP_INGEST_KEY (ingest-role API key).")
-    p2.add_argument("--snapshot", required=True, help="path to orchestration-snapshot.json")
-    p2.add_argument("--discipline-panel", help="optional Pi contract-review panel JSON for one mission")
-    p2.add_argument("--url", default=None,
-                    help="control-plane base URL (default: host.json control_plane_url)")
-    p2.add_argument("--interval", type=float, default=0,
-                    help="seconds between snapshot reads (default: 0 = once)")
-    p2.add_argument('--allow-open', action='store_true',
-                    help='Allow publication without a key to an intentionally open trusted-network server')
-    p2.set_defaults(func=_cmd_cp_feed_pi)
     p2 = csub.add_parser("llm-proxy",
                          help="OpenAI-compatible fabric gateway: project keys, token accounting")
     p2.add_argument("--host", default="127.0.0.1")
@@ -1553,61 +1542,6 @@ def collab_approval_policy(args):
     from .control_plane.collab import ApprovalPolicy
     return ApprovalPolicy(auto_groups={args.collab_cognito_group, *(args.collab_approver_group or ())},
                           approver_groups=())
-
-
-def _cmd_cp_feed_pi(args) -> int:
-    import math
-    import time
-    from pathlib import Path
-
-    from .control_plane.pi_snapshot import attach_discipline, post_envelopes, snapshot_to_envelopes
-    from .host_config import HostConfigUnavailable, resolve_control_plane
-
-    if not os.environ.get("HERDR_CP_INGEST_KEY", "").strip() and not args.allow_open:
-        print("Set HERDR_CP_INGEST_KEY to an ingest-role API key", file=sys.stderr)
-        return 2
-    if not math.isfinite(args.interval) or args.interval < 0 or args.interval > 2 ** 31 - 1:
-        print("--interval must be a finite non-negative number of seconds", file=sys.stderr)
-        return 2
-    try:
-        url = resolve_control_plane(args.url)
-    except HostConfigUnavailable:
-        print("Set --url or configure host.json control_plane_url", file=sys.stderr)
-        return 2
-    previous_payloads = None
-    while True:
-        try:
-            doc = json.loads(Path(args.snapshot).expanduser().read_text(encoding="utf-8"))
-            envelopes = snapshot_to_envelopes(doc)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
-            # File paths and malformed snapshot fields can contain secrets.
-            print("Cannot read a valid Pi snapshot; check --snapshot and its schema", file=sys.stderr)
-            return 2
-        if getattr(args, "discipline_panel", None):
-            try:
-                with Path(args.discipline_panel).expanduser().open("rb") as stream:
-                    raw = stream.read(65537)
-                if len(raw) > 65536:
-                    raise ValueError("oversized report")
-                panel = json.loads(raw)
-                if panel is not None:
-                    attach_discipline(envelopes, panel)
-            except (OSError, ValueError, RecursionError):
-                print("Check --discipline-panel size, format and mission ID", file=sys.stderr)
-                return 2
-        try:
-            payloads = [{key: value for key, value in envelope.items() if key != 'occurred_at'}
-                        for envelope in envelopes]
-            posted = (0 if previous_payloads == payloads else
-                      post_envelopes(url, None, envelopes, allow_open=args.allow_open))
-            previous_payloads = payloads
-        except (ValueError, RuntimeError):
-            print("Snapshot ingest failed; check --url and HERDR_CP_INGEST_KEY", file=sys.stderr)
-            return 1
-        _print_json({"ok": True, "posted": posted})
-        if args.interval == 0:
-            return 0
-        time.sleep(args.interval)
 
 
 def _cmd_cp_llm_proxy(args) -> int:
