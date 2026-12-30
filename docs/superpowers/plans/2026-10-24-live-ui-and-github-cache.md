@@ -258,7 +258,7 @@ PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (four routes). PR-C Tasks 10-12 (motio
 
 - [ ] **Step 1:** migrate one view per commit; before each, ensure that view's existing Playwright test passes (baseline), then replace its whole-container `innerHTML` swaps with keyed patches and delete its local focus/scroll/`<details>` restore code.
 - [ ] **Step 2:** after each view run `npm run test:ui` and `npm run test:client`; expect PASS with no new test needed beyond the zero-mutations assertion added per view.
-- [ ] **Step 3: Commit** `refactor(ui): <view> uses the shared patcher` (eight commits). (Close PR-E.)
+- [ ] **Step 3: Commit** `refactor(ui): <view> uses the shared patcher` (one commit per listed view). (Close PR-E.)
 
 ---
 
