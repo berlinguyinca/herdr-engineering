@@ -1,0 +1,159 @@
+"""End-to-end policy operations with a throwaway database and loopback operator API."""
+
+import hashlib
+import json
+import secrets
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from herdr_engineering.control_plane.api import ControlPlaneServer
+from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from tests.control_plane.test_inspector_write_modes import database as private_database
+
+database = private_database
+RULE = {
+    "name": "read-status",
+    "action_types": ["fleet.read"],
+    "scope": {"services": ["builder"]},
+    "spend_ceiling": 4,
+    "currency": "USD",
+    "window_seconds": 3600,
+    "project": "herdr-platform",
+}
+
+
+@pytest.fixture
+def controls(database):
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}")
+    repo = ControlPlaneRepo()
+    load_into(repo, source)
+    keys = {role: secrets.token_hex(32) for role in ("owner", "operator", "viewer")}
+    actor = "key:" + hashlib.sha256(keys["owner"].encode()).hexdigest()[:12]
+    server = ControlPlaneServer(
+        repo,
+        api_keys={k: ("viewer" if r == "viewer" else "operator") for r, k in keys.items()},
+        policy_class_owner=actor,
+        port=0,
+    )
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    server.wait_until_ready()
+
+    def call(path="", body=None, role="owner"):
+        request = Request(
+            f"http://127.0.0.1:{server.port}/api/v1/policy-classes" + path,
+            headers={"Content-Type": "application/json", "X-API-Key": keys[role]},
+            data=json.dumps(body).encode() if body is not None else None,
+        )
+        try:
+            with urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as exc:
+            return exc.code, json.load(exc)
+
+    try:
+        yield call, conn, run, actor
+    finally:
+        server.shutdown()
+        thread.join(timeout=4)
+        source.close()
+
+
+def test_activation_requires_exact_owner_confirmation_and_audits_every_change(controls):
+    call, conn, run, owner = controls
+    assert call("", RULE, "viewer")[0] == 403
+    assert call("", dict(RULE, state="active"))[0] == 400
+    status, proposal = call("", RULE, "operator")
+    assert status == 201 and proposal["state"] == "proposed" and not proposal["active"]
+    assert call("", RULE)[0] == 409
+    assert call("/read-status/approve", {"version": 1}, "operator")[0] == 403
+    assert call("/read-status/approve", {"version": 1, "confirmed": True}, "operator")[0] == 403
+    assert call("/read-status/approve", {"version": 1})[0] == 400
+    assert call("/read-status/approve", {"version": 1, "confirmed": True})[1]["active"]
+    assert call("/read-status/suspend", {"version": 1})[0] == 409
+    assert not call("/read-status/suspend", {"version": 2})[1]["active"]
+    assert call("/read-status/resume", {"version": 3, "confirmed": True})[1]["active"]
+    wide = {
+        "version": 4,
+        "confirmed": True,
+        "field": "ceiling",
+        "value": 6,
+        "reason": "extra checks",
+    }
+    assert call("/read-status/widen", wide)[1]["ceiling"] == 6
+    assert call("/read-status/revoke", {"version": 5})[1]["state"] == "revoked"
+    assert call("/read-status/resume", {"version": 6, "confirmed": True})[0] == 400
+    [row] = call()[1]["classes"]
+    assert row["version"] == 6 and not row["active"]
+    records = run(conn.fetch("SELECT actor,operation FROM console_policy_change ORDER BY version"))
+    assert [r["operation"] for r in records] == [
+        "propose",
+        "approve",
+        "suspend",
+        "resume",
+        "widen",
+        "revoke",
+    ]
+    assert all(r["actor"] == owner for r in records[1:])
+
+
+def test_conflicting_confirmations_cannot_both_win(controls):
+    call, _, _, _ = controls
+    assert call("", RULE)[0] == 201
+
+    def approve(_):
+        return call("/read-status/approve", {"version": 1, "confirmed": True})[0]
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(approve, range(2))) == [200, 409]
+    assert call("?tenant_id=other")[0] == 400
+    assert (
+        call(
+            "/read-status/widen",
+            {
+                "confirmed": True,
+                "version": 2,
+                "value": 40,
+                "field": "ceiling",
+                "reason": "not owner",
+            },
+            "operator",
+        )[0]
+        == 403
+    )
+    assert call()[1]["classes"][0]["ceiling"] == 4
+
+
+def test_expired_class_cannot_be_revived_by_a_longer_window(controls):
+    call, conn, run, _ = controls
+    call("", RULE)
+    assert call("/read-status/approve", {"version": 1, "confirmed": True})[0] == 200
+    run(conn.execute("UPDATE console_policy_change SET changed_at=changed_at-interval '2 hours'"))
+    assert (
+        call(
+            "/read-status/widen",
+            {
+                "version": 2,
+                "confirmed": True,
+                "reason": "expired class",
+                "field": "window",
+                "value": 14400,
+            },
+        )[0]
+        == 400
+    )
+    assert not call()[1]["classes"][0]["active"]
+
+
+def test_credentials_are_never_accepted_as_proposal_metadata(controls):
+    call, conn, run, _ = controls
+    value = "ghp_" + "A1a2B3b4" * 4
+    assert call("", {**RULE, "description": value})[0] == 400
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0

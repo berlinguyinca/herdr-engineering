@@ -27,6 +27,7 @@ from .stream_policy import CORE_TYPES
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
+# NO_STATE_CHANGE: approval class changes live in dedicated SQL storage outside fabric event replay.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.

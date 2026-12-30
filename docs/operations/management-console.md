@@ -58,6 +58,39 @@ deployed build before treating a missing value as a healthy state.
    out-of-class actions, escalations and spending above a ceiling. Immediate
    notification is limited to enabled security and emergency overrides.
 
+## Policy class operations
+
+On a server with migration 0071, authenticated operators can inspect
+`GET /api/v1/policy-classes`. Each class has a lifecycle `version`.
+Only the configured owner can approve or change authority. The optional
+`sections.control_plane.values.policy_class_owner` setting must identify a
+configured operator by principal ID. With no owner configured, approval
+and lifecycle changes are disabled.
+
+To propose a class, POST a JSON object to the list endpoint. Supply
+`name`, `action_types`, `scope`, `spend_ceiling`, `currency` and
+`window_seconds`. Specify the project and milestone if they constrain the
+grant. A proposal starts no work. Review the resulting proposal including
+every target and the expiry interval.
+
+Use `POST /api/v1/policy-classes/{name}/{operation}` for the following
+changes. Always send the version just reviewed. A 409 response means
+the version changed, so read the class again before deciding.
+
+| Operation | Additional fields | Effect |
+| --- | --- | --- |
+| `approve` | `confirmed` set to true | Starts the window for a proposed class |
+| `suspend` | None | Removes authority until resumed |
+| `resume` | `confirmed` set to true | Restores the remaining time within the original window |
+| `widen` | `confirmed` set to true, `field`, `value` and `reason` | Expands one field of an active class |
+| `revoke` | None | Ends authority permanently |
+
+For narrower authority, revoke the old class first, then propose and review
+a smaller replacement under a new name. Expired classes also require a new
+proposal. A null spend balance means no verified ledger was supplied.
+These endpoints record authority. Only an executor that checks the current
+grant and reserves the charge at dispatch can use it.
+
 ## Failure playbook
 
 | Condition | Signal | One recovery step |
