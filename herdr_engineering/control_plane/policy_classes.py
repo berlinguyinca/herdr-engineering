@@ -414,6 +414,18 @@ class PolicyClass:
             raise PolicyClassError("stop predates the latest activation")
 
     @property
+    def retained_boundary(self) -> float:
+        """The last ceiling change, independent of subsequent scope changes."""
+        return next(
+            (
+                grant.until
+                for grant in reversed(self.prior_grants)
+                if grant.ceiling.cap != self.ceiling.cap
+            ),
+            self.created_at,
+        )
+
+    @property
     def last_change(self) -> float:
         return max(
             self.created_at,
@@ -1340,6 +1352,8 @@ def _digest(
     streaks = {}
     clusters = []
     historical_overruns = set()
+    before_raise = {}
+    boundaries = {p.name: p.retained_boundary for p in classes}
     for r in rows:
         if newest is not None and r.at < newest:
             raise PolicyClassError("audit rows are out of order")
@@ -1382,6 +1396,8 @@ def _digest(
             total["currency"] = r.currency
             total["executions"] += 1
             total["spend"] += Fraction(str(r.cost))
+            if policy is not None and r.at < boundaries[policy.name]:
+                before_raise[policy.name] = total["spend"]
             if grant is not None and total["spend"] > Fraction(str(grant.ceiling.cap)):
                 historical_overruns.add(r.class_name)
         last, streak = streaks.get(r.class_name, (None, 0))
@@ -1451,10 +1467,11 @@ def _digest(
         if total["currency"] != policy.ceiling.currency:
             raise PolicyClassError("currency mismatch for configured class")
         retained = Fraction(str(policy.ceiling.spent_before))
-        if total["spend"] < retained:
+        missing = retained - before_raise.get(name, Fraction(0))
+        if missing > 0:
             incomplete.add(name)
             anomalies.append(f"{name} audit history is missing retained spend")
-            total = {**total, "spend": retained}
+            total = {**total, "spend": total["spend"] + missing}
         near = total["spend"] >= Fraction(str(NEAR_CEILING_SHARE)) * Fraction(str(caps[name]))
         if name in historical_overruns or total["spend"] > Fraction(str(caps[name])):
             incomplete.add(name)

@@ -1720,3 +1720,22 @@ def test_unknown_suspension_start_cannot_be_lost_on_revocation():
     row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
     with pytest.raises(pc.PolicyClassError, match="inactive"):
         pc.audit_digest([row], classes=[revoked])
+
+
+def test_later_charges_never_fill_a_hole_in_retained_spend():
+    policy = make(ceiling=pc.Ceiling(25, spent_before=20))
+    policy = pc.widen(
+        policy, "ceiling", 40, actor="operator", at=T0 + 5, reason="room for more work"
+    )
+    policy = pc.widen(
+        policy, "action_types", ["fleet.write"], actor="operator", at=T0 + 9, reason="allow updates"
+    )
+    action = request(estimated_cost=1)
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    report = pc.audit_digest(
+        [{**row, "cost": 8}, {**row, "cost": 25, "at": T0 + 5}], classes=[policy], now=T0 + 10
+    )
+    assert report["totals"][0]["spend"] == 45
+    assert any("retained" in a for a in report["anomalies"])
+    assert any("exceeded" in a for a in report["anomalies"])
+    assert not report["recommendations"]
