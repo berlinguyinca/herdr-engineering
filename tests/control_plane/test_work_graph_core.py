@@ -98,18 +98,18 @@ def test_per_field_merge_a_late_create_does_not_lose_an_early_update():
 
 def test_tombstone_and_edge_remove_are_not_resurrected_by_a_late_older_add():
     s = scenario()
-    s.collab(300, "mission_linked", project_id="p1", room_id="p1-r0", mission_id="mX")
+    s.collab(300, "team_attached", project_id="p1", room_id="p1-r0", team_id="teamX")
     link = s.events[-1]
-    s.collab(310, "mission_unlinked", project_id="p1", room_id="p1-r0", mission_id="mX")
+    s.collab(310, "team_detached", project_id="p1", room_id="p1-r0", team_id="teamX")
     unlink = s.events[-1]
     a = build([unlink, link]).dump()
     b = build([link, unlink]).dump()
     assert a == b
-    e = [x for x in a["edges"].values() if x["to_id"] == wc.urn_for("mission", "mX")][0]
+    e = [x for x in a["edges"].values() if x["from_id"] == wc.urn_for("team", "teamX")][0]
     assert e["live"] is False and e["tombstoned_at"] and len(e["intervals"]) == 1
-    relink = s.collab(320, "mission_linked", project_id="p1", room_id="p1-r0", mission_id="mX")
+    relink = s.collab(320, "team_attached", project_id="p1", room_id="p1-r0", team_id="teamX")
     c = build([relink, unlink, link]).dump()
-    e = [x for x in c["edges"].values() if x["to_id"] == wc.urn_for("mission", "mX")][0]
+    e = [x for x in c["edges"].values() if x["from_id"] == wc.urn_for("team", "teamX")][0]
     assert e["live"] is True and len(e["intervals"]) == 2                    # interval history, not a delete
 
 
@@ -170,20 +170,19 @@ def test_pi_ingest_fields_are_optional_and_session_without_room_is_private():
 def test_visibility_rule_mirrors_graph_can_see():
     from herdr_engineering.control_plane import graph
     members = {"kind": "member", "id": "user:alice", "authenticated_by": "collab",
-               "access": {"rooms": frozenset({"r1"}), "room_ws": frozenset(), "room_missions": frozenset({("r1", "m1")})}}
+               "access": {"rooms": frozenset({"r1"}), "room_ws": frozenset()}}
     principals = [None, {"kind": "unknown", "id": None, "authenticated_by": "none"},
                   {"kind": "operator", "id": "key:op", "authenticated_by": "api_key"},
                   {"kind": "viewer", "id": "key:v", "authenticated_by": "api_key"}, members,
-                  {**members, "access": {"rooms": frozenset({"r2"}), "room_ws": frozenset(), "room_missions": frozenset()}}]
+                  {**members, "access": {"rooms": frozenset({"r2"}), "room_ws": frozenset()}}]
     rows = [(("org", None, ()), {"visibility": "org"}), (("room", ("room", "r1", None, ()), ()), {"visibility": "room", "room_ids": ["r1"]}),
             (("room", ("room", "r2", None, ()), ()), {"visibility": "room", "room_ids": ["r2"]}),
-            (("mission", ("mission", "m1", "r1", ()), ()), {"visibility": "mission", "mission_scope": ["r1|m1"]}),
             (("private", None, ("key:v",)), {"visibility": "private", "grantees": ["key:v"]}),
             (("private", None, ("key:zz",)), {"visibility": "private", "grantees": ["key:zz"]})]
     for pr in principals:
         for (_, label_args, writers), row in rows:
             scope = row["visibility"]
-            label = label_args if scope in ("room", "mission") else scope
+            label = label_args if scope == "room" else scope
             want = graph.can_see(pr, label, frozenset(writers) if writers else None)
             assert bool(core.visible(pr, row)) == want, (pr, row)
 
@@ -198,7 +197,7 @@ def test_real_session_ingest_rows_carry_room_workspace_and_agent_instance_ids_in
     who = {"id": "key:pi", "kind": "ingest", "authenticated_by": "api_key"}
     base = {"schema_version": 2, "source": "pi", "entity_type": "session", "entity_id": "sess-9", "room_id": "r1",
             "workspace_id": "ws-1", "agent_id": "agent-7", "visibility_scope": "room", "task_id": "t-1",
-            "payload": {"agent_instance_id": "inst-3", "mission_id": "M1", "agent_role": "worker"}}
+            "payload": {"agent_instance_id": "inst-3", "agent_role": "worker"}}
     svc.ingest({**base, "event_id": "pi-s1", "source_sequence": 1, "event_type": "session.started"}, who)
     svc.ingest({**base, "event_id": "pi-s2", "source_sequence": 2, "event_type": "session.stopped"}, who)
     rows = [e for k, v in repo._events.items() if k[0] == "session" for e in v]
@@ -213,7 +212,7 @@ def test_real_session_ingest_rows_carry_room_workspace_and_agent_instance_ids_in
     assert len(fact) == 1 and fact[0]["open"] is False and fact[0]["subject_ref"] == "agent:agent-7"
     assert fact[0]["segments"][0]["attrs"]["agent_instance_id"] == "inst-3"
     spawned = {(e["from_id"]) for e in d["edges"].values() if e["edge_type"] == "spawned"}
-    assert wc.urn_for("task", "t-1") in spawned and wc.urn_for("mission", "M1") in spawned
+    assert wc.urn_for("task", "t-1") in spawned
     # replay in any order gives the same graph
     q = core.Projection()
     q.apply_all(list(reversed(rows)))
@@ -236,3 +235,31 @@ def test_a_review_task_depends_on_the_work_it_reviews_and_says_so_in_its_attrs()
     assert not d["entities"][plain]["attrs"].get("reviews_task_id")
     want = build(s.events).digest()
     assert build(list(reversed(s.events))).digest() == want                           # order-independent like the rest
+
+
+def test_retired_events_and_unknown_visibility_never_create_shared_nodes():
+    s = scenario()
+    for event in ("mission_linked","mission_unlinked"):
+        row = s.collab(400,event,room_id="r",mission_id="obsolete",project_id="p")
+        assert not core.ops_for_event(core.normalize_event(row))
+    row = s.session(402,"old","session.started",room_id="r",scope="mission")
+    assert not core.ops_for_event(core.normalize_event(row))
+    principal={"id":"key:op","kind":"operator","authenticated_by":"api_key"}
+    assert not core.visible(principal,{"kind":"mission","visibility":"room"})
+    assert not core.visible(principal,{"kind":"task","visibility":"mission","grantees":["key:op"]})
+
+
+def test_retired_ensure_cannot_override_valid_scope_or_expose_retired_owner():
+    s = scenario()
+    uid = wc.urn_for("task", "p1-r0-t0")
+    assertions = [a for row in s.events for a in core.assertions_for_event(core.normalize_event(row))
+                  if a["subject_id"] == uid and a["mode"] == "upsert"]
+    assert assertions
+    old = copy.deepcopy(assertions[0])
+    old["mode"] = "ensure"
+    old["body"]["fields"] = {"visibility":"mission","room_ids":["other"]}
+    valid = core.fold_entity(uid, [*assertions, old])
+    assert valid["visibility"] == "room" and valid["room_ids"] == ["p1-r0"]
+    old["mode"] = "upsert"
+    withheld = core.fold_entity(uid, [*assertions, old])
+    assert withheld["visibility"] == "private" and not withheld["grantees"]

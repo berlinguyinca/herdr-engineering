@@ -29,7 +29,7 @@ from .work_graph_store import SnapshotRequired, WorkGraphStore, to_dt
 log = logging.getLogger(__name__)
 
 FABRIC_COLS = ("event_id, entity_type, entity_id, event_type, sequence, source_timestamp, payload, source, source_sequence, "
-               "actor, visibility_scope, room_id, workspace_id, task_id, agent_id, mission_id, session_id, project_id")
+               "actor, visibility_scope, room_id, workspace_id, task_id, agent_id, session_id, project_id")
 EVENT_KEY_SQL = ("CASE WHEN COALESCE(f.actor ->> 'id', '') <> '' THEN (f.actor ->> 'id') || '/' || f.event_id "
                  "ELSE f.event_id END")
 LOOKBACK = timedelta(minutes=10)
@@ -102,7 +102,7 @@ class PgSources:
                 if r["artifact_id"] in arts:
                     arts[r["artifact_id"]]["versions"].append(dict(r))
         bcols = await self._columns("artifact_bindings")
-        want = [c for c in ("artifact_id", "mission_id", "session_id", "room_id", "issue_ref", "task_id", "project_id", "created_at")
+        want = [c for c in ("artifact_id", "session_id", "room_id", "issue_ref", "task_id", "project_id", "created_at")
                 if c in bcols]
         if want:
             for r in await self._pool.fetch(f"SELECT {', '.join(want)} FROM artifact_bindings ORDER BY artifact_id, created_at"):

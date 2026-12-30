@@ -14,11 +14,11 @@ R1, R2 = ("room", "room-1", None, ()), ("room", "room-2", None, ())
 
 def member(name, rooms):
     return {"kind": "member", "authenticated_by": "collab", "id": name,
-            "access": {"rooms": set(rooms), "room_ws": set(), "room_missions": set()}}
+            "access": {"rooms": set(rooms), "room_ws": set()}}
 
 
 ALICE, CAROL, STRANGER = member("alice", {"room-1", "room-2"}), member("carol", {"room-1"}), member("zed", set())
-GUEST_ORG = {"kind": "member", "authenticated_by": "collab", "id": "g", "access": {"rooms": set(), "room_ws": set(), "room_missions": set()}}
+GUEST_ORG = {"kind": "member", "authenticated_by": "collab", "id": "g", "access": {"rooms": set(), "room_ws": set()}}
 
 NODES = {"n1": R1, "n2": R1, "n3": R1, "secret": R2, "org": "org"}
 # edge id -> (a, b, scope); e_leak is room-1 scoped but leads to a node only room-2 members may see

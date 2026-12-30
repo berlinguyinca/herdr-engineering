@@ -40,7 +40,7 @@ Durable task: a task is a graph node (`task:<room task id>`, alias `collab_task`
 `WorkGraphWorker` (started with the server when enabled): incremental by `(source_timestamp, event_id)` watermark with a
 10-minute look-back, plus `WorkGraphReconciler.reconcile()` every ~5 minutes and on `POST /api/v1/graph/work/reconcile`
 (operator). Reconcile (1) applies every source event the ledger lacks (dropped / late / outside the window), (2) derives
-artifact and version nodes and their project/room/task/issue/mission links from the registry (the registry emits no events
+artifact and version nodes and their project/room/task/issue links from the registry (the registry emits no events
 yet), (3) enriches issue nodes from the catalog, (4) records sequence holes inside a source, (5) reports **orphans in both
 directions** (`missing`, `unlinked`, `dangling`; `unbound` artifacts have nothing to link to and are listed, not hidden).
 `rebuild()` = replay from clean; it refuses with `snapshot_required` (HTTP 409, `wg_gap.retention_gap`) when sources no longer
@@ -57,7 +57,7 @@ Keyed door: reads need the viewer role, POSTs the operator role. HCN door: signe
 ## ACL
 One rule (`work_graph_core.visible`, mirrors `graph.can_see`), applied **inside every SQL statement** (so `LIMIT`, `has_more`,
 degrees never see hidden rows) and again in Python: unauthenticated no; `org` any fleet key (never a signed-in person);
-`room`/`mission` an operator or a member whose `graph_access` covers the room (mission: the (room, mission) pair); `private` only
+`room` an operator or a member whose `graph_access` covers the room; `private` only
 named grantees; guests, agents and people without a non-guest membership get the one 404. Graph expansion joins BOTH endpoints
 through the predicate (filter before traversal and before edge expansion). Responses never echo scope lists (room ids,
 grantees), totals are not exposed, an invisible and a missing root are the same error. **Artifacts and versions are not decided by
@@ -71,3 +71,13 @@ row after the SQL prefilter. Layout GET removes positions of nodes the viewer ca
   manager who is in no room does not see it in the graph.
 * An alias is bound once (`wg_alias` PK); a conflicting second claimant is ignored.
 * GitHub issues are enriched only when the graph already refers to them; mapping catalog projects to HCN projects is not done.
+
+
+## Retired workspace records
+
+The public graph accepts the entity kinds defined in the workspace schema.
+A stored row with a retired kind or visibility is excluded before pagination,
+even when the caller was previously a grantee. The projection ignores events
+carrying unsupported scopes. Historical database rows stay in place. Rebuild
+and compare the projection in isolation before an operator changes any live
+store. The new projection no longer emits edges from retired parents.
