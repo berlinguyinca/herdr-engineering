@@ -69,3 +69,44 @@ def test_collab_repair_postgres_plan_and_apply_use_one_transaction_and_a_quarant
         run(tx.rollback())
     assert run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 2
     assert run(conn.fetchval("SELECT to_regclass('fabric_events_quarantine')")) is None
+
+
+def test_repair_waits_for_writer_before_planning_even_on_an_empty_table(database):
+    import asyncio
+
+    import asyncpg
+
+    _, conn, run = database
+
+    async def exercise():
+        socket = await conn.fetchval("SHOW unix_socket_directories")
+        writer = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+        try:
+            await conn.execute("SET lock_timeout='3s'")
+            async with writer.transaction():
+                await writer.execute("LOCK TABLE fabric_events IN ROW EXCLUSIVE MODE")
+                repair = asyncio.create_task(repair_postgres(conn, apply=True, confirmed=True))
+                try:
+                    async with asyncio.timeout(2):
+                        while not repair.done():
+                            locks = await writer.fetch(
+                                "SELECT mode,granted FROM pg_locks WHERE pid=$1 "
+                                "AND relation='fabric_events'::regclass", conn.get_server_pid()
+                            )
+                            if any(not lock["granted"] for lock in locks):
+                                assert [(r["mode"], r["granted"]) for r in locks] == [
+                                    ("ShareRowExclusiveLock", False)
+                                ]
+                                break
+                            await asyncio.sleep(0.02)
+                        else:
+                            pytest.fail("repair completed while another writer held the journal")
+                except BaseException:
+                    repair.cancel()
+                    await asyncio.gather(repair, return_exceptions=True)
+                    raise
+            assert not (await repair)["quarantine"]
+        finally:
+            await writer.close()
+
+    run(exercise())
