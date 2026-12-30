@@ -63,6 +63,7 @@ const FAKE_BACKEND = async () => {
     // everyone's, and then a stale selection could not be told apart from a correct one.
     if (method === 'GET' && (m = /\/assistants\/([^/]+)\/threads$/.exec(path))) {
       if (window.__delay) await new Promise((r) => setTimeout(r, window.__delay));
+      if (window.__failNextList) { window.__failNextList=false; return reply(500, {error:'list unavailable'}); }
       if (window.__emptyAssistant && m[1] === 'asst_2') return reply(200, { threads: [] });
       return reply(200, { threads: db.threadsByAssistant[m[1]] || [] });
     }
@@ -435,14 +436,14 @@ test('automatic first conversation clears its pending-send warning and preserves
   assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/messages')).length,0);
 }));
 
-test('redrawing during automatic creation joins the request even when the new list arrives later',()=>withPage(async page=>{
+for (const fails of [false,true]) test('redrawing during automatic creation joins the request, list fails='+fails,()=>withPage(async page=>{
   await page.evaluate(()=>{window.__emptyAssistant=true;window.__createDelay=400;});
   const tab=page.locator('[data-atab="asst_2"]');
   await tab.click();
   await page.waitForFunction(()=>window.__calls.some(c=>c.method==='POST'&&c.path.endsWith('/asst_2/threads')));
-  await page.evaluate(()=>{window.__delay=700;});
+  await page.evaluate(f=>{window.__delay=700;window.__failNextList=f;},fails);
   await tab.click();
-  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:4000});
   assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/asst_2/threads')).length,1);
   assert.equal(await page.locator('#pa-threads [data-t]').count(),1);
 }));
@@ -453,18 +454,18 @@ test('automatic recovery removes a failed manual creation warning',()=>withPage(
   await page.locator('[data-newthread]').click();
   await page.waitForFunction(()=>document.querySelector('#pa-runstatus').textContent.includes('Could not start'));
   await page.evaluate(()=>{window.__failCreate=false;});
-  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:4000});
   assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Could not start/);
 }));
 
-test('an older thread list cannot dismiss the pending-send notice',()=>withPage(async page=>{
-  await page.evaluate(()=>{window.__delay=350;window.__createDelay=1100;});
+for (const fails of [false,true]) test('an older thread list cannot dismiss the pending-send notice, list fails='+fails,()=>withPage(async page=>{
+  await page.evaluate(f=>{window.__delay=350;window.__createDelay=1100;window.__failNextList=f;},fails);
   await page.locator('[data-atab="asst_2"]').click();
   await page.locator('[data-newthread]').click();
   await page.locator('[data-msg]').fill('For the new thread');
   await page.locator('[data-msg]').press('Enter');
-  await page.locator('#pa-threads [data-t]').first().waitFor();
+  await page.locator(fails?'#pa-threads herdr-error':'#pa-threads [data-t]').first().waitFor({state:'attached'});
   assert.match(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
-  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')),null,{timeout:4000});
   assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
 }));

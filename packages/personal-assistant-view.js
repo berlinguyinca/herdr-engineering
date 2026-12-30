@@ -968,7 +968,12 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       // Keep the request that overlapped this read. A redraw can receive a
       // pre-create empty list after the original binding has been detached.
       const overlappingCreate = pendingCreates.get(a.assistant_id);
-      const { threads = [] } = await client.listAssistantThreads(a.assistant_id);
+      const { threads = [] } = await client.listAssistantThreads(a.assistant_id).catch(async error => {
+        if (!overlappingCreate) throw error;
+        // The creation response is authoritative for the new thread even
+        // when the concurrent list request failed.
+        return { threads: [await overlappingCreate] };
+      });
       // The user may have switched assistant while this list was loading. Binding this stale chat now would
       // select a thread that belongs to the previous assistant and then request it under the new one.
       if (!currentChat()) return;
