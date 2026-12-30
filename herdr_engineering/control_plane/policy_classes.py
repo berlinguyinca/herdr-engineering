@@ -830,7 +830,7 @@ def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyC
                 ),
                 ceiling=Ceiling(
                     cap=_amount(entry["spend_ceiling"], f"{where}.spend_ceiling"),
-                    currency=entry.get("currency") or "USD",
+                    currency=entry.get("currency", "USD"),
                 ),
                 window=TimeWindow(
                     seconds=_instant(entry["window_seconds"], f"{where}.window_seconds"),
@@ -968,7 +968,7 @@ def propose_from_approval(
         name=_proposal_name(action_types, target),
         action_types=tuple(sorted(action_types)),
         scope=Scope(**{scope_field: tuple(sorted(seen))}),
-        ceiling=Ceiling(cap=total, currency=approval.get("currency") or "USD"),
+        ceiling=Ceiling(cap=total, currency=approval.get("currency", "USD")),
         window=TimeWindow(seconds=PROPOSAL_WINDOW_SECONDS, started_at=at),
         created_by=_text(approval.get("actor") or "operator", _ACTOR, "proposal created_by"),
         created_at=at,
@@ -1045,7 +1045,7 @@ def _row(raw: Any, where: str) -> _Row:
     reasons = raw.get("reasons") or ()
     if isinstance(reasons, str) or not isinstance(reasons, Sequence):
         raise PolicyClassError(f"audit row {where}.reasons must be a list")
-    currency = raw.get("currency") or "USD"
+    currency = raw.get("currency", "USD")
     if not isinstance(currency, str) or _CURRENCY.fullmatch(currency) is None:
         raise PolicyClassError(f"audit row {where}.currency must be a three-letter code")
     project = raw.get("project")
@@ -1084,18 +1084,25 @@ def audit_digest(
             f"audit_digest reads at most {MAX_DIGEST_ROWS} rows; page the audit log"
         )
     now = max((r.at for r in parsed), default=None) if now is None else _instant(now, "now")
+    classes = tuple(classes)
+    policies = {policy.name: policy for policy in classes}
+    if len(policies) != len(classes):
+        raise PolicyClassError("duplicate policy class name")
     by_class: dict[tuple[str | None, str | None], dict] = {}
     totals = {}
     streaks = {}
     clusters = []
     for r in sorted(parsed, key=lambda item: item.at):
+        policy = policies.get(r.class_name)
+        currency = policy.ceiling.currency if policy else None
         total = totals.setdefault(
             r.class_name,
-            {"class": r.class_name, "spend": Decimal(0), "currency": r.currency, "executions": 0},
+            {"class": r.class_name, "spend": Decimal(0), "currency": currency, "executions": 0},
         )
-        if total["currency"] != r.currency:
-            raise PolicyClassError("currency mismatch for class")
-        if r.outcome == ALLOW:
+        if r.outcome == ALLOW and (policy is None or policy.window.covers(r.at)):
+            if total["currency"] is not None and total["currency"] != r.currency:
+                raise PolicyClassError("currency mismatch for class")
+            total["currency"] = r.currency
             total["executions"] += 1
             total["spend"] += Decimal(str(r.cost))
         last, streak = streaks.get(r.class_name, (None, 0))
@@ -1113,16 +1120,17 @@ def audit_digest(
                 "project": r.project,
                 "executions": 0,
                 "spend": 0.0,
-                "currency": r.currency,
+                "currency": None,
                 "targets": set(),
                 "actions": set(),
                 "fallbacks": 0,
                 "last_at": None,
             },
         )
-        if cell["currency"] != r.currency:
-            raise PolicyClassError("currency mismatch in audit entries")
         if r.outcome == ALLOW:
+            if cell["currency"] is not None and cell["currency"] != r.currency:
+                raise PolicyClassError("currency mismatch in audit entries")
+            cell["currency"] = r.currency
             cell["executions"] += 1
             cell["spend"] = min(cell["spend"] + r.cost, MAX_AMOUNT)
             cell["targets"].add(r.target)
@@ -1130,7 +1138,6 @@ def audit_digest(
             cell["last_at"] = r.at if cell["last_at"] is None else max(cell["last_at"], r.at)
         else:
             cell["fallbacks"] += 1
-    classes = tuple(classes)
     caps = {c.name: c.ceiling.cap for c in classes if c.ceiling.cap is not None}
     used = {name for name, _ in by_class}
     for name in caps.keys() - used:

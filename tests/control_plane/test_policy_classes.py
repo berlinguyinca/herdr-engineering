@@ -340,7 +340,7 @@ def test_rolling_totals_are_capped_so_one_bad_row_cannot_blow_up_the_sum():
 
 # ---------------------------------------------------------------------------------------------------- ceiling
 def test_within_ceiling_allows_a_zero_estimate():
-    d = pc.evaluate([cls()], request(estimated_cost=1.5), spend=charges(2.0))
+    d = pc.evaluate([cls()], request(estimated_cost=0.0), spend=charges(2.0))
     assert d.outcome is pc.ALLOW and d.reasons == ()
 
 
@@ -1129,3 +1129,47 @@ def test_loading_expired_class_with_a_clock_fails_at_the_window_boundary():
     assert pc.parse_policy_classes(raw, now=T0 + 59)
     with pytest.raises(pc.PolicyClassError, match="expired"):
         pc.parse_policy_classes(raw, now=T0 + 60)
+
+
+def test_malformed_explicit_currency_never_defaults_to_dollars():
+    for invalid in (None, "", False):
+        with pytest.raises(pc.PolicyClassError, match="currency"):
+            pc.parse_policy_classes(
+                [
+                    {
+                        "name": "one",
+                        "action_types": ["fleet.read"],
+                        "scope": {"repos": ["acme/app"]},
+                        "created_at": T0,
+                        "created_by": "operator",
+                        "currency": invalid,
+                        "spend_ceiling": 1,
+                        "window_seconds": 600,
+                    }
+                ]
+            )
+
+
+def test_refused_action_never_sets_the_spend_currency():
+    policy = make(ceiling=pc.Ceiling(20, "EUR"))
+    rows = []
+    for currency in ("USD", "EUR"):
+        asked = request(estimated_cost=4, currency=currency)
+        rows.append(pc.audit_record(pc.evaluate([policy], asked, spend=charges()), asked))
+    report = pc.audit_digest(rows, classes=[policy], now=T0 + 100)
+    assert report["totals"][0]["currency"] == "EUR"
+    assert report["totals"][0]["spend"] == 4
+    assert report["classes"][0]["fallbacks"] == 1
+
+
+def test_previous_window_cannot_trigger_a_current_widening():
+    policy = cls()
+    entry = pc.audit_record(
+        pc.evaluate([policy], request(estimated_cost=25), spend=charges()),
+        request(estimated_cost=25),
+    )
+    old = {**entry, "at": T0 - 10}
+    report = pc.audit_digest([old], classes=[policy], now=T0 + 50)
+    assert not report["totals"][0]["near_ceiling"]
+    assert report["classes"][0]["spend"] == 25
+    assert not any(item["direction"] == "widen" for item in report["recommendations"])
