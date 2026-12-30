@@ -653,7 +653,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     asub = p.add_subparsers(dest="artifacts_command", required=True)
     p2 = asub.add_parser("publish", help="publish bytes to the artifact workspace")
     p2.add_argument("--title", required=True); p2.add_argument("--kind", required=True)
-    p2.add_argument("--project", required=True); p2.add_argument("--mission", required=True)
+    p2.add_argument("--project", required=True); p2.add_argument("--session", required=True)
     p2.add_argument("--media-type"); p2.add_argument("--repo"); p2.add_argument("--worktree")
     p2.add_argument("--machine"); p2.add_argument("--revision"); p2.add_argument("--name")
     p2.add_argument("data", help="path to file to publish")
@@ -664,7 +664,6 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     p2.add_argument("--filename", default=None)
     p2.add_argument("--mime", default="application/octet-stream")
     p2.add_argument("--session", default=None)
-    p2.add_argument("--mission", default=None)
     p2.add_argument("--api-key-file", default=None,
                     help="file (mode 0600) holding the X-API-Key; a bare POST /artifacts needs the operator role")
     p2.set_defaults(func=_cmd_art_upload)
@@ -1234,7 +1233,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     # browser / review -----------------------------------------------------
     p = sub.add_parser("browser", help="browser preview (spec 0070)")
     p.add_argument("url"); p.add_argument("--viewport", default="desktop")
-    p.add_argument("--project", default="preview"); p.add_argument("--mission", default="browser")
+    p.add_argument("--project", default="preview"); p.add_argument("--session")
     p.add_argument("--machine"); p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_browser)
     p = sub.add_parser("review", help="Plannotator review integration (spec 0070)")
@@ -1342,7 +1341,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
                     help="optional Postgres DSN to hydrate the repo from "
                          "durable state on startup (Spec §106)")
     p2.add_argument("--system-graph", action="store_true",
-                    help="opt-in: reflect mission/session/repo/trace lifecycle events "
+                    help="opt-in: reflect organization-visible session/repo/trace lifecycle events "
                          "into the running lineage graph (system-graph spec P2-P4)")
     p2.add_argument("--seed-demo", action="store_true",
                     help="seed a fresh in-memory repo with demo data so the "
@@ -2890,7 +2889,7 @@ def _cmd_art_publish(args) -> int:
     data = Path(args.data).read_bytes()
     res = FilesystemArtifactWorkspace().publish_bytes(
         title=args.title, kind=args.kind, data=data, project=args.project,
-        mission_or_session=args.mission, media_type=args.media_type,
+        producer_session_id=args.session, media_type=args.media_type,
         repository=args.repo, worktree_id=args.worktree, machine_id=args.machine,
         revision=args.revision, rel_name=args.name)
     _print_json({"ok": res.ok, "status": res.status, "error": res.error,
@@ -2942,8 +2941,6 @@ def _cmd_art_upload(args) -> int:
     query = {"filename": args.filename or path.name, "mime": args.mime}
     if args.session:
         query["session_id"] = args.session
-    if args.mission:
-        query["mission_id"] = args.mission
     req = urllib.request.Request(
         f"{base}/api/v1/artifacts?{urlencode(query)}", data=path.read_bytes(),
         method="POST", headers={"Content-Type": args.mime, **({"X-API-Key": key} if key else {})})
@@ -4586,7 +4583,7 @@ def _cmd_browser(args) -> int:
     if not adapter.available:
         adapter = NoopBrowserAdapter(artifacts=artifacts)
     cap = adapter.capture(args.url, viewport=args.viewport, project=args.project,
-                          mission=args.mission, machine_id=args.machine)
+                          session_id=args.session, machine_id=args.machine)
     if args.json:
         _print_json({"ok": cap.ok, "url": cap.url,
                      "artifact": cap.artifact.to_dict() if cap.artifact else None,
@@ -5206,7 +5203,7 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("fleet config control_plane.lineage_key_scopes: an entry names an operator-role key; operator keys "
                              "are not restricted, so the entry would silently do nothing. Remove it or use a non-operator key")
         lineage_key_scopes = {str(k): v for k, v in raw_scopes.items()}
-    # Opt-in: reflect mission/session/repo/trace lifecycle events into the running
+    # Opt-in: reflect organization-visible session/repo/trace lifecycle events into the running
     # lineage graph (system-graph spec P2-P4). Off by default.
     system_graph = bool(cp.get("system_graph")) or bool(getattr(args, "system_graph", False))
     if args.collab_cognito_group is None:
@@ -5796,7 +5793,7 @@ STARTUP_ONLY_COLLAB_KEYS = frozenset(COLLAB_CONFIG_KEYS) - frozenset(HOT_COLLAB_
 
 # control_plane keys read ONCE at startup: editing them needs a restart (unlike HOT_COLLAB_SWITCHES)
 RESTART_REQUIRED_KEYS = ("review_quorum", "lineage_key_scopes", "api_keys", "ci_actions", "pg_dsn", "architecture", "gc",
-                         "history_retention_enabled")
+                         "history_retention_enabled", "checkpoint_publisher")
 
 
 def _wire_collab_switches(collab, store, pinned=frozenset()) -> None:
@@ -6221,14 +6218,16 @@ def _worker_fabric_compactor(fleet_config_path):
         return None
     publisher = None
     if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
+        from .control_plane.checkpoint_job import publish_job, publisher_mode
         from .control_plane.projection_refresh import refresh_checkpoint
+        materialize = publish_job if publisher_mode(cp) == "job" else refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
         retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
-            return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
+            return materialize(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
                                       **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
@@ -6254,14 +6253,16 @@ def _worker_inspector_archiver(fleet_config_path):
         return None
     publisher = None
     if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
+        from .control_plane.checkpoint_job import publish_job, publisher_mode
         from .control_plane.projection_refresh import refresh_checkpoint
+        materialize = publish_job if publisher_mode(cp) == "job" else refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
         retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
-            return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
+            return materialize(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
                                       **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
@@ -6541,6 +6542,11 @@ def _cmd_cp_worker(args) -> int:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # validated before anything connects: an invalid collab_artifacts section refuses the start (also with --once)
     worker_cp = _worker_control_plane_section(getattr(args, "fleet_config", None))
+    from .control_plane.checkpoint_job import periodic, publisher_mode
+    try:
+        checkpoint_mode = publisher_mode(worker_cp)
+    except ValueError as exc:
+        raise SystemExit(f"fleet config control_plane.{exc}") from None
     collab_settings = _collab_artifacts_settings(worker_cp)
     member_runtime = _members_runtime(worker_cp, collab_settings) if collab_settings.enabled else None
 
@@ -6621,21 +6627,25 @@ def _cmd_cp_worker(args) -> int:
                 bridge_task = asyncio.create_task(bridge_loop.run(stop), name="collab-bridge-loop")
             from .control_plane.projection_refresh import ProjectionRefresh
 
-            # --once stays bounded. A dedicated thread/source leaves lease and
-            # artifact work on its existing connection and event loop.
-            fleet_cp = _worker_control_plane_section(getattr(args, "fleet_config", None))
-            refresh = None
+            # --once stays bounded. Job mode never constructs a replay
+            # repository or starts the refresh thread in this worker.
+            fleet_cp = worker_cp
+            refresh = job = None
             try:
                 if fleet_cp.get("pg_dsn"):
-                    refresh = ProjectionRefresh(
-                        fleet_cp["pg_dsn"], host_aliases=_host_aliases_from(fleet_cp),
-                        inspector_limits=fleet_cp.get("inspector_limits") or {},
-                        checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
-                        usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
-                        heap_release=_heap_release_enabled(fleet_cp),
-                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0],
-                        **_inspector_table_options(fleet_cp))
-                    refresh.start()
+                    policy = dict(host_aliases=_host_aliases_from(fleet_cp),
+                                  inspector_limits=fleet_cp.get("inspector_limits") or {},
+                                  checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
+                                  usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
+                                  inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0],
+                                  **_inspector_table_options(fleet_cp))
+                    if checkpoint_mode == "job":
+                        job = asyncio.create_task(periodic(fleet_cp["pg_dsn"], stop, **policy),
+                                                  name="checkpoint-job")
+                    else:
+                        refresh = ProjectionRefresh(fleet_cp["pg_dsn"], heap_release=_heap_release_enabled(fleet_cp),
+                                                    **policy)
+                        refresh.start()
                 await run_worker(conn, interval=args.interval, stop=stop, worker_id=worker_id,
                                  connect=connect, rebind=rebind,
                                  max_failed_passes=args.max_failed_passes or None,
@@ -6646,6 +6656,9 @@ def _cmd_cp_worker(args) -> int:
                                  artifact_reconciler=reconciler)
             finally:
                 stop.set()
+                if job is not None:
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
                 if refresh is not None:
                     await asyncio.to_thread(refresh.stop)
                 if bridge_task is not None:

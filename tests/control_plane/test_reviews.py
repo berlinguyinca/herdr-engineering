@@ -19,7 +19,7 @@ def binding(record):
 def test_launch_ready_result_survives_event_replay(acknowledged_sink):
     repo = ControlPlaneRepo(sink=acknowledged_sink)
     service = ReviewService(repo)
-    row = launch(service, mission_id="mission-one", session_id="session-one")
+    row = launch(service, session_id="session-one")
     assert row["status"] == "starting"
     assert row["plan_digest"] == hashlib.sha256(b"# Verify the change").hexdigest()
     service.heartbeat(row["review_id"], dict(binding(row), review_url="http://bender.lan:49187"))
@@ -32,7 +32,7 @@ def test_launch_ready_result_survives_event_replay(acknowledged_sink):
     assert done["status"] == "approved"
     assert done["feedback"] == "Keep the tests"
     assert done["receipt"]["verification"] == "host_reported"
-    assert resumed.list_reviews(mission_id="mission-one")[0]["review_id"] == row["review_id"]
+    assert resumed.list_reviews(session_id="session-one")[0]["review_id"] == row["review_id"]
     count = len(restored._event_order)
     assert resumed.complete(row["review_id"], result)["status"] == "approved"
     assert len(restored._event_order) == count

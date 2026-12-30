@@ -35,8 +35,11 @@ def _text(value, limit=200):
 
 
 def _bare(session_node_id):
-    text = _text(session_node_id)
-    return text.split(":", 1)[1] if text and text.startswith("session:") else text
+    # Identifiers must never be truncated like display labels.
+    if not isinstance(session_node_id, str):
+        return None
+    value = session_node_id.removeprefix("session:")
+    return value if value.strip() and value.isprintable() and len(value) <= 256 else None
 
 
 def _model_change(cause, from_model, to_model):
@@ -46,7 +49,8 @@ def _model_change(cause, from_model, to_model):
         return "not_pinned" if cause == "context_pressure" else "unknown"
     if not from_model:
         return "unknown"
-    bare = lambda m: str(m).rsplit("/", 1)[-1]
+    def bare(model):
+        return str(model).rsplit("/", 1)[-1]
     return "same" if bare(from_model) == bare(to_model) else "switched"
 
 

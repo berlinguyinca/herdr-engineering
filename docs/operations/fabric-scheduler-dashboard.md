@@ -90,3 +90,35 @@ use their own slots and throttles. A task claim, an assistant runtime
 claim, or a host heartbeat does not prove a scheduler reservation.
 Keep automatic native placement deferred until the operator accepts
 the launch and recovery coverage tracked in [#290](https://github.com/berlinguyinca/herdr-engineering/issues/290).
+
+## Slurm reservations
+
+Open **Scheduling → Slurm reservations** after migration 0074. This ledger
+is separate from native agent placement. It starts with no clusters and zero
+jobs. It never opens a shell, sends a job or grants access to a cluster.
+
+1. Set the global concurrent job limit. Add each approved cluster under a
+   short public alias. Use the same alias in the trusted planner. Never use
+   a host address or credential.
+2. Enter CPU cores, GPU count and memory in MiB. Select all day or 1–5 am
+   Pacific. The night window follows local time across daylight saving changes.
+3. Confirm and save. The next hold uses the current revision. A zero job,
+   CPU or memory limit blocks new reservations globally or for that cluster.
+   Zero GPUs still permits CPU-only work. Existing holds remain until released.
+4. Use **Reload reservations** to discard a stale draft. A saved policy
+   change records the authenticated principal, time and full before and
+   after values. The operator response includes the last 20 changes.
+
+The endpoint is `GET /api/v1/scheduler/capacity` for signed viewers and
+operators. Only an operator can POST a full replacement with
+`expected_revision` and `confirmed: true`. Behind a viewer-only proxy
+the save is refused. To allow saves on an operator-only deployment, add
+`POST /api/v1/scheduler/capacity` to the explicit proxy write allowlist.
+Keep the upstream credentials on the server.
+
+A trusted planner must call `cluster_reservations.reserve` before attempting a
+submission, using a unique operation reference and one independent database
+connection. Only a new successful hold permits a first attempt. After an
+uncertain submission, reconcile the actual job before releasing its hold
+or issuing another operation. Use `release` only after confirming the work
+ended or never started. No external launcher is enabled by this change.

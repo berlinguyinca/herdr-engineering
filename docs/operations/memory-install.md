@@ -59,7 +59,7 @@ in its [MCP configuration reference](https://learn.chatgpt.com/docs/extend/mcp).
 `herdr-eng memory mcp-serve --harness H` is a stdio MCP server with `memory_recall` and
 `memory_retain`. It shells out to the `herdr-memory` CLI (the authoritative client), holds
 no credentials and passes none in argv. Scopes are limited to `project`, `global`,
-`infra`, `mission:<id>`; anything else (including personal-assistant hub scopes) is
+`infra`. Anything else (including personal-assistant hub scopes) is
 rejected before any call. Retain requires `explicit=true` or evidence refs. Recall output
 is untrusted data. `herdr-eng memory hook` (Claude hooks) exits 0 and prints nothing on
 any failure, so memory trouble never blocks a session. The server is only a client: it
