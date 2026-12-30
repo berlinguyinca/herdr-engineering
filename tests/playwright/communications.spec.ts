@@ -101,7 +101,11 @@ test("real dashboard shows communication history, links, redaction and distinct 
     );
 });
 
-test("a late handoff adds its arrow and preserves keyboard focus", async ({ page }) => {
+for (const [name, selector] of [
+  ["lineage", '[data-lineage-agent="sender"]'],
+  ["usage", '[data-session-id="sender"] [data-llm-link]'],
+  ["detail", '[data-session-id="sender"] [data-session-link]'],
+] as const) test(`a late handoff preserves keyboard focus on ${name}`, async ({ page }) => {
   let resume!: () => void;
   const ready = new Promise<void>((resolve) => { resume = resolve; });
   await page.route("**/api/v1/handoffs/tree", async route => {
@@ -110,7 +114,7 @@ test("a late handoff adds its arrow and preserves keyboard focus", async ({ page
   });
   try {
     await page.goto("/#/herd");
-    const sender = page.locator('[data-lineage-agent="sender"]');
+    const sender = page.locator(selector);
     await sender.focus({timeout: 5000});
     await expect(sender).toBeFocused();
     await expect(page.locator(".al-handoff")).toHaveCount(0);

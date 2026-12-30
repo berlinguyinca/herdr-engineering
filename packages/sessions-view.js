@@ -128,6 +128,7 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     lastSignature=signature;
     const focused=document.activeElement;
     const focusId=focused?.closest('[data-session-id]')?.dataset.sessionId;
+    const focusedHref=focusId && focused?.closest('a')?.getAttribute('href');
     const focusIndex=[...container.querySelectorAll('[data-session-id]:not([data-leaving])')].findIndex(row=>row.dataset.sessionId===focusId);
     const scroll={x:window.scrollX,y:window.scrollY};
     for(const [key] of tabs) {
@@ -163,10 +164,11 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     el('result').textContent=loaded ? `${selected.length} matching ${state.tab} agents${visible.length?` · Showing ${state.page*pageSize+1}–${state.page*pageSize+visible.length}`:''}${noModel?' · None of these agents report which model they use':''}` : '';
     el('page').textContent=`Page ${state.page+1} of ${Math.max(1,Math.ceil(selected.length/pageSize))}`;
     el('previous').disabled=state.page===0;el('next').disabled=(state.page+1)*pageSize>=selected.length;
-    if(focusId){
+    if(focusId && !focused.isConnected){
       const rows=[...container.querySelectorAll('[data-session-id]:not([data-leaving])')];
       const row=rows.find(n=>n.dataset.sessionId===focusId)||rows[Math.min(Math.max(focusIndex,0),rows.length-1)];
-      const target=row?.querySelector('[data-session-link]')||el('search');
+      const previous=focusedHref && [...(row?.querySelectorAll('a') || [])].find(a=>a.getAttribute('href')===focusedHref);
+      const target=previous || row?.querySelector('[data-session-link]')||el('search');
       target.focus({preventScroll:true});window.scrollTo(scroll.x,scroll.y);
     }
   }
