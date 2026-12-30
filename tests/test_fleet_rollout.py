@@ -3052,3 +3052,30 @@ def test_preparation_receipt_cannot_carry_to_a_replacement_handler(tmp_path):
     wire.calls.clear()
     assert _bender(apply(store, plan, wire))["status"] == "blocked"
     assert not wire.calls
+
+
+@pytest.mark.parametrize(
+    "current, pending, changed",
+    [("before", False, False), ("after", True, False), ("after", False, True)],
+)
+def test_handler_change_invalidates_only_preparation_without_a_reload(current, pending, changed):
+    from herdr_engineering.fleet_rollout import _refresh_preparation
+
+    saved = {
+        "request": {"action": "prepare", "expectedInstanceId": "before", "operationId": "prep"},
+        "receipt": {
+            "action": "prepare",
+            "operationId": "prep",
+            "status": "succeeded",
+            "result": {"status": "ready"},
+        },
+    }
+    state = {"operations": {"prepare": saved}, "prepared": True, "instanceId": current}
+    if pending:
+        state["operations"]["reload"] = {
+            "request": {"expectedInstanceId": "before", "operationId": "reload"}
+        }
+    _refresh_preparation(state)
+    assert state["prepared"] is not changed
+    assert ("prepare" in state["operations"]) is not changed
+    assert state.get("retryReceipts", []) == ([saved] if changed else [])

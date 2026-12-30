@@ -2,7 +2,7 @@
 
 `herdr-eng fleet rollout` pins one complete Pi commit and reconciles existing
 HerdR Pi sessions through staging, preparation and verified activation.
-It uses structured Pi control requests and preserves conversations and operator pauses.
+It uses structured Pi control requests and preserves the session conversation. Before the first verified load, a changed handler must prepare again before a new reload. An outstanding reload keeps its original identity. A missing reload receipt after verification still blocks the rollout.
 
 ## Prepare and review
 
@@ -315,8 +315,8 @@ absent from the native inventory is treated as transient, not as a missing-sessi
 `tests/test_fleet_rollout.py` exercises real durable state and the production JSON
 transport through a subprocess fixture: two hosts, offline recovery, controller
 restart and lost replies, exact replay, old loaded code, stable Host mismatch,
-operator pause, busy preparation, duplicate/stale identities, missing native
-coverage, corrupt receipts, progress regression and expired waits. Identity-less
+busy preparation, duplicate/stale identities, missing native
+coverage, corrupt receipts and replacement of a prepared handler. Identity-less
 registrations are covered for the refusal, operator retirement, the evidence kept in the
 report, ambiguous identity refusing to be retired, and a retired session rejoining when its
 identity resolves. Transient unresponsive rows, ambiguous rows, exited sessions and the in-pass

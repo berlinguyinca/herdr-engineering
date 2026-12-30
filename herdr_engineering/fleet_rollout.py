@@ -988,6 +988,25 @@ def _archive_operation(state, key):
     state.setdefault("retryReceipts", []).append(state["operations"].pop(key))
 
 
+def _refresh_preparation(state):
+    """A ready receipt belongs to one handler. Never replace an outstanding reload."""
+    ops = state.get("operations", {})
+    prepared = ops.get("prepare", {})
+    expected = prepared.get("request", {}).get("expectedInstanceId")
+    receipt = prepared.get("receipt", {})
+    if (
+        expected
+        and state.get("instanceId")
+        and expected != state["instanceId"]
+        and "reload" not in ops
+        and "loaded" not in state
+        and receipt.get("status") == "succeeded"
+        and receipt.get("result", {}).get("status") == "ready"
+    ):
+        _archive_operation(state, "prepare")
+        state["prepared"] = False
+
+
 def _receipt_reason(receipt):
     if receipt["status"] == "running":
         return None
@@ -1067,6 +1086,8 @@ def _session(plan, state, transport, target, root, save):
     activation_needed = (
         runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False
     )
+    if activation_needed:
+        _refresh_preparation(state)
     if activation_needed and not state.get("prepared"):
         receipt = _operation(plan, state, "prepare", "prepare", {}, transport, target, root, save)
         if _retryable_skip(receipt):
