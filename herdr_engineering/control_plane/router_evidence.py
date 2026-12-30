@@ -151,60 +151,61 @@ class Router:
 
     async def sync_muse(self, key, registry, *, allowed, principals=None):
         """Read an authoritative local registry, never a caller-supplied history."""
-        stamp = int((await self.conn.fetchval("SELECT clock_timestamp()")).timestamp() * 1000)
-        binding = await self.conn.fetchrow(
-            "SELECT source_event,registry_fingerprint FROM console_router_attempt" + WHERE, *key.key
-        )
-        with registry.repo._event_lock:
-            row = registry.get(self.handoff_id(key)) if allowed is True else None
-            events = [
-                e
-                for e in registry.repo._events.get(("handoff", self.handoff_id(key)), ())
-                if e.get("event_type") == "HandoffStateChanged"
-            ]
-        if principals is None:
-            principals = {key.sender: key.sender, key.recipient: key.recipient}
-        if (
-            not row
-            or not binding
-            or not binding["registry_fingerprint"]
-            or row.get("fingerprint") != binding["registry_fingerprint"]
-            or row["source"].get("agent_id") != key.sender
-            or row["target"].get("agent_id") != key.recipient
-            or not principals.get(key.sender)
-            or not principals.get(key.recipient)
-            or row["created_by"].get("authenticated_by") != "api_key"
-            or row["created_by"].get("id") != principals[key.sender]
-        ):
-            return await self.refresh(key, allowed=False, as_of_ms=stamp)
-        # The registry uses a separate display clock while live. Replay uses
-        # the durable source timestamp, so use the journal on both paths.
-        if len(events) != len(row["history"]) - 1:
-            return await self.refresh(key, allowed=False, as_of_ms=stamp)
-        observed = {}
-        for seq, event in enumerate(row["history"]):
-            state = event["state"]
-            if not normalize("muse", state):
-                continue
-            actor = event.get("actor") or {}
-            if (
-                actor.get("id") != principals[key.recipient]
-                or actor.get("authenticated_by") != "api_key"
-            ):
-                return await self.refresh(key, allowed=False, as_of_ms=stamp)
-            durable = events[seq - 1]
-            if durable["payload"].get("to") != state or durable["payload"].get("actor") != actor:
-                return await self.refresh(key, allowed=False, as_of_ms=stamp)
-            occurred = datetime.fromisoformat(durable["source_timestamp"])
-            if occurred.utcoffset() is None:
-                raise ValueError("expected UTC timestamp")
-            ref = f"registry-{seq}"
-            if ref == binding["source_event"]:
-                ref += "-receipt"
-            observed[ref] = (normalize("muse", state), int(occurred.timestamp() * 1000))
-
         async with self._write():
             locked = await self._current(key)
+            binding = locked
+            stamp = int((await self.conn.fetchval("SELECT clock_timestamp()")).timestamp() * 1000)
+            with registry.repo._event_lock:
+                row = registry.get(self.handoff_id(key)) if allowed is True else None
+                events = [
+                    e
+                    for e in registry.repo._events.get(("handoff", self.handoff_id(key)), ())
+                    if e.get("event_type") == "HandoffStateChanged"
+                ]
+            if principals is None:
+                principals = {key.sender: key.sender, key.recipient: key.recipient}
+            if (
+                not row
+                or not binding
+                or not binding["registry_fingerprint"]
+                or row.get("fingerprint") != binding["registry_fingerprint"]
+                or row["source"].get("agent_id") != key.sender
+                or row["target"].get("agent_id") != key.recipient
+                or not principals.get(key.sender)
+                or not principals.get(key.recipient)
+                or row["created_by"].get("authenticated_by") != "api_key"
+                or row["created_by"].get("id") != principals[key.sender]
+            ):
+                return await self._refresh(key, locked, False, stamp)
+            # The registry uses a separate display clock while live. Replay uses
+            # the durable source timestamp, so use the journal on both paths.
+            if len(events) != len(row["history"]) - 1:
+                return await self._refresh(key, locked, False, stamp)
+            observed = {}
+            for seq, event in enumerate(row["history"]):
+                state = event["state"]
+                if not normalize("muse", state):
+                    continue
+                actor = event.get("actor") or {}
+                if (
+                    actor.get("id") != principals[key.recipient]
+                    or actor.get("authenticated_by") != "api_key"
+                ):
+                    return await self._refresh(key, locked, False, stamp)
+                durable = events[seq - 1]
+                if (
+                    durable["payload"].get("to") != state
+                    or durable["payload"].get("actor") != actor
+                ):
+                    return await self._refresh(key, locked, False, stamp)
+                occurred = datetime.fromisoformat(durable["source_timestamp"])
+                if occurred.utcoffset() is None:
+                    raise ValueError("expected UTC timestamp")
+                ref = f"registry-{seq}"
+                if ref == binding["source_event"]:
+                    ref += "-receipt"
+                observed[ref] = (normalize("muse", state), int(occurred.timestamp() * 1000))
+
             now = await self.conn.fetchval("SELECT clock_timestamp()")
             retained = await self.conn.fetch(
                 "SELECT source_event,state,occurred_ms FROM console_router_receipt" + WHERE,
@@ -309,6 +310,8 @@ class Router:
     async def record(
         self, key: Attempt, source_event: str, raw_state: str, occurred_ms: int, *, actor: str
     ):
+        if key.path == "muse":
+            raise PermissionError("Muse requires registry evidence")
         if actor != key.recipient:
             raise PermissionError("unrelated worker")
         _ref(source_event)
@@ -375,6 +378,8 @@ class Router:
 
     async def refresh(self, key: Attempt, *, allowed: bool, as_of_ms: int):
         """Called after a complete source read or an explicit revocation."""
+        if key.path == "muse" and allowed is not False:
+            raise PermissionError("Muse requires registry evidence")
         async with self._write():
             row = await self._current(key)
             return await self._refresh(key, row, allowed, as_of_ms)

@@ -60,7 +60,7 @@ def test_one_overdue_item_replay_and_acceptance(decisions):  # noqa: F811
 def test_out_of_order_receipts_revocation_and_freshness(decisions):  # noqa: F811
     _, call, conn, run = decisions
     router = Router(conn)
-    key = attempt("muse")
+    key = attempt("agar")
     now = int(time.time() * 1000)
     run(router.send(key, "dispatch", now - 300_000))
     assert run(router.refresh(key, allowed=True, as_of_ms=now - 150_000))["state"] == "unknown"
@@ -75,9 +75,9 @@ def test_out_of_order_receipts_revocation_and_freshness(decisions):  # noqa: F81
     run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))
     assert call("/count")[1]["count"] == 1
     with pytest.raises(PermissionError):
-        run(router.record(key, "result", "completed", now - 1000, actor="other"))
+        run(router.record(key, "result", "done", now - 1000, actor="other"))
     for _ in range(2):
-        run(router.record(key, "result", "completed", now - 1000, actor="worker"))
+        run(router.record(key, "result", "done", now - 1000, actor="worker"))
     run(router.record(key, "accept", "accepted", now - 2000, actor="worker"))
     assert run(router.read(key, allowed=True))["state"] == "done"
     with pytest.raises(ValueError):
@@ -109,7 +109,7 @@ def test_current_operator_dispatch_snapshot_and_stream_have_the_same_authority(d
 
     server, call, conn, run = decisions
     router = Router(conn, notify=server._broadcast)
-    key = attempt("muse")
+    key = attempt("agar")
     now = int(time.time() * 1000)
     assert run(router.send(key, "new", now))
     assert not run(router.send(key, "new", now))
@@ -124,7 +124,7 @@ def test_current_operator_dispatch_snapshot_and_stream_have_the_same_authority(d
         assert b"DispatchSnapshotChanged" in stream.readline()
     [row] = call("/dispatches")[1]["items"]
     assert row["state"] == "sent" and row["attempt"] == 1
-    run(router.record(key, "work", "in_progress", now, actor="worker"))
+    run(router.record(key, "work", "running", now, actor="worker"))
     assert call("/dispatches")[1]["items"][0]["state"] == "running"
     run(router.refresh(key, allowed=False, as_of_ms=now))
     assert call("/dispatches")[1]["items"] == []
@@ -406,4 +406,18 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
     registry.transition(name, "accepted", actor)
     assert run(router.sync_muse(key, registry, allowed=True))["state"] == "accepted"
     assert run(router.sync_muse(key, HandoffRegistry(earlier), allowed=True))["state"] == "unknown"
+    assert call("/dispatches")[1]["items"] == []
+
+
+def test_generic_writer_cannot_restore_rejected_muse_binding(decisions):  # noqa: F811
+    server, call, conn, run = decisions
+    key = attempt("muse")
+    router = Router(conn)
+    now = int(time.time() * 1000)
+    run(router.send(key, "unbound", now - 120000))
+    run(router.sync_muse(key, server.handoffs, allowed=True))
+    with pytest.raises(PermissionError):
+        run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))
+    with pytest.raises(PermissionError):
+        run(router.record(key, "x", "accepted", now, actor=key.recipient))
     assert call("/dispatches")[1]["items"] == []

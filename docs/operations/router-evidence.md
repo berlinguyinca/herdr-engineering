@@ -23,7 +23,8 @@ transaction.
    history state and the authenticated recipient. Scheduled counts as
    accepted. Reads, arbitrary messages, a wake and a claim do not. Use
    `autospec` only for execution receipts tied to the same worker and attempt.
-3. Call `refresh` after ingesting a complete authorized source snapshot.
+3. For AGAR and Autospec, call `refresh` after a complete authorized source read.
+   For Muse, only `sync_muse` can renew visibility.
    Pass the source's actual observation time in UTC milliseconds. Report
    loss of authorization immediately with `allowed=False`. Renew within 60
    seconds while authoritative observations continue. An expired grant hides
