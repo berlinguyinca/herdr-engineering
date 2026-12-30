@@ -104,3 +104,33 @@ connection. Only a new successful hold permits a first attempt. After an
 uncertain submission, reconcile the actual job before releasing its hold
 or issuing another operation. Use `release` only after confirming the work
 ended or never started. No external launcher is enabled by this change.
+
+## Pipeline session accounting
+
+Migration 0079 adds the session ledger for the nightly pipeline. A trusted local
+caller records with `pipeline_accounting.start` and `pipeline_accounting.record`,
+each on one independent database connection. Nothing writes to it yet, and it never
+starts, stops, merges or reverts anything.
+
+- A session holds its agent, role, pool, cluster and job, room, Herdr session,
+  worktree reference, branch, repository, issue and task. References are short
+  identifiers. Paths, addresses, URLs and credentials are refused.
+- Repeating an identical receipt returns `False` and changes nothing. The same
+  receipt with other details raises `Conflict`.
+- After a session ends, only verdicts, one merge and one revert are accepted, plus
+  late receipts for activity that happened before the end.
+- `for_issue` lists the sessions of an issue. `history` returns one session with
+  its receipts in the order they happened.
+
+`GET /api/v1/scheduler/accounting` returns the aggregates to operators:
+
+| Field | Meaning |
+| --- | --- |
+| `live` | Sessions with no recorded end |
+| `reverts` | Merges of the last 7 days and how many of those were reverted |
+| `judges` | Verdicts and FAIL rate by task type over 28 days |
+| `failures` | Reaps and failed ends by cause and Pacific week over 12 weeks |
+| `claude_nights` | Recorded Claude tokens for the last 7 nights, noon to noon Pacific |
+
+A rate of `null` means nothing was observed. A night missing from `claude_nights`
+has no usage receipt, which is different from a night with 0 tokens.

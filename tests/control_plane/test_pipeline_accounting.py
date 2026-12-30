@@ -1,13 +1,17 @@
 """Real PostgreSQL receipts, replay, worker concurrency and Pacific accounting days."""
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import asyncpg
 import pytest
 
 from herdr_engineering.control_plane import pipeline_accounting as ledger
+from tests.control_plane.test_decision_routes import decisions  # noqa: F401
 from tests.control_plane.test_inspector_write_modes import database as private_database
 
 database = private_database
@@ -145,3 +149,77 @@ def test_competing_writers_commit_one_outcome(database):
 
     assert sum(run(race())) == 1
     assert run(ledger.report(conn, START + timedelta(days=1)))["reverts"]["merges"] == 1
+
+
+def test_late_receipts_and_single_outcomes(database):
+    _, conn, run = database
+    outside_slurm = replace(worker(), cluster=None, job_id=None, issue=None, branch=None)
+    with pytest.raises(ValueError):
+        run(ledger.start(conn, replace(outside_slurm, cluster="compute")))
+    assert run(ledger.start(conn, outside_slurm))
+    with pytest.raises(ValueError):
+        run(ledger.record(conn, "missing", event("claim", 1)))
+    run(ledger.record(conn, "worker-1", event("claim", 3)))
+    with pytest.raises(ledger.Conflict):
+        run(ledger.record(conn, "worker-1", event("end", 2, state="cancelled")))
+    with pytest.raises(ValueError):
+        run(ledger.record(conn, "worker-1", event("end", 4, state="failed")))
+    assert run(ledger.record(conn, "worker-1", event("end", 4, state="failed", cause="oom")))
+    with pytest.raises(ledger.Conflict):
+        run(ledger.record(conn, "worker-1", event("reap", 5, cause="heartbeat_timeout")))
+    assert run(ledger.record(conn, "worker-1", event("usage", 2, provider="claude", tokens=0)))
+    assert run(ledger.record(conn, "worker-1", event("merge", 6)))
+    with pytest.raises(ledger.Conflict):
+        run(ledger.record(conn, "worker-1", event("merge", 7)))
+    with pytest.raises(ValueError):
+        run(ledger.record(conn, "worker-1", event("revert", 5.5)))
+    detail = run(ledger.history(conn, "worker-1"))
+    assert [row["kind"] for row in detail["events"]] == ["spawn", "usage", "claim", "end", "merge"]
+    assert detail["session"]["end_state"] == "failed"
+    assert run(ledger.history(conn, "missing")) is None
+
+
+def test_report_separates_no_observation_from_zero(database):
+    _, conn, run = database
+    empty = run(ledger.report(conn, START))
+    assert empty["live"] == 0 and empty["reverts"] == {"merges": 0, "reverted": 0, "rate": None}
+    assert empty["judges"] == empty["failures"] == empty["claude_nights"] == []
+    run(ledger.start(conn, worker()))
+    run(ledger.record(conn, "worker-1", event("usage", 1, provider="claude", tokens=0)))
+    run(ledger.record(conn, "worker-1", event("usage", 2, provider="local", tokens=9)))
+    run(ledger.record(conn, "worker-1", event("end", 3, state="failed", cause="oom")))
+    found = run(ledger.report(conn, START + timedelta(days=1)))
+    assert found["claude_nights"] == [{"night": "2026-10-31", "tokens": 0}]
+    # 01:00 on Sunday 1 November still belongs to the week of Monday 26 October.
+    assert found["failures"] == [{"week": "2026-10-26", "cause": "oom", "count": 1}]
+    assert run(ledger.report(conn, START + timedelta(hours=1)))["live"] == 1
+
+
+def test_only_operators_read_the_aggregates(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+
+    def get(role, suffix="", body=None):
+        key = next((k for k, v in server._keys.items() if v == role), None)
+        request = Request(
+            f"http://127.0.0.1:{server.port}/api/v1/scheduler/accounting{suffix}",
+            data=body,
+            headers={"Content-Type": "application/json", **({"X-API-Key": key} if key else {})},
+        )
+        try:
+            with urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, None
+
+    now = datetime.now(UTC)
+    run(ledger.start(conn, replace(worker(), started_at=now - timedelta(hours=2))))
+    run(ledger.record(conn, "worker-1", ledger.Event("m", ledger.Kind.MERGE, now)))
+    status, found = get("operator")
+    assert status == 200 and found["live"] == 1
+    assert found["reverts"] == {"merges": 1, "reverted": 0, "rate": 0.0}
+    assert "worker-1" not in json.dumps(found) and "org/app" not in json.dumps(found)
+    assert get("viewer")[0] == 403 and get("anonymous")[0] in (401, 403)
+    assert get("operator", "?limit=1")[0] == 400
+    assert get("operator", body=b"{}")[0] in (400, 404)
+    run(conn.execute("ALTER TABLE pipeline_sessions RENAME TO unavailable"))
+    assert get("operator")[0] == 503
