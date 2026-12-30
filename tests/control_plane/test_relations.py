@@ -393,3 +393,19 @@ def test_nullable_pull_number_cannot_shadow_alternate_number():
         }
     )
     assert row.get("repository_identity_conflict")
+
+
+def test_disagreeing_bare_paths_cannot_link_either_direction():
+    repo = ControlPlaneRepo()
+    repo.upsert_pull_request("p", repository="github.com/wrong/app", number=7)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "org/app",
+            "repository_id": "wrong/app",
+            "provider_repo_id": 17,
+            "run_number": 4,
+            "ref": "refs/pull/7/head",
+        }
+    )
+    assert not _ids(relations.related(repo, "pr", "p"), "ci")
+    assert not _ids(relations.related(repo, "ci", "17:4"), "pr")

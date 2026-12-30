@@ -174,6 +174,14 @@ def _run_context(row):
         run["repository_id"] = identity
     elif origin or project_links._identities(evidence):
         run["repository_identity_conflict"] = True
+    else:
+        paths = {
+            pr_trail._key(row[name])
+            for name in ("repository", "repository_id", "repository_url", "repo_url", "clone_url")
+            if row.get(name) not in (None, "")
+        }
+        if len(paths) > 1 or None in paths:
+            run["repository_identity_conflict"] = True
     return run
 
 
