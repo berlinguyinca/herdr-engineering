@@ -283,3 +283,41 @@ def test_concurrent_new_publishers_cannot_replace_another_owner(tmp_path):
 def test_labels_do_not_embed_private_identifiers(alias):
     with pytest.raises(ValueError):
         account_report(ControlPlaneRepo(), [dict(RULE, account=alias)], PRICES)
+
+
+def test_ingested_usage_alias_and_numeric_request_ids_are_local_to_their_row():
+    from herdr_engineering.control_plane.ingest import IngestService
+
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    service = IngestService(repo)
+    for index, (kind, identity, request_id) in enumerate(
+        [
+            ("TokenUsageRecorded", "garden", "first"),
+            ("token_usage.recorded", "garden", 42),
+            ("token_usage.recorded", "per-request", "third"),
+        ]
+    ):
+        service.ingest(
+            {
+                "schema_version": 2,
+                "event_id": f"usage-{index}",
+                "source": "pi",
+                "source_sequence": index + 1,
+                "entity_type": "token_usage",
+                "entity_id": identity,
+                "event_type": kind,
+                "occurred_at": NOW.isoformat(),
+                "payload": {
+                    "project": "garden",
+                    "source": "llm-proxy",
+                    "key_id": "private-id",
+                    "request_id": request_id,
+                    "model": "sample",
+                    "input_tokens": 3,
+                    "output_tokens": 6,
+                    "cache_read_tokens": 0,
+                },
+            },
+            {"id": "agent", "kind": "agent", "authenticated_by": "api_key"},
+        )
+    assert account_report(repo, [RULE], PRICES, as_of=NOW)[0]["days"][0]["input"] == 9

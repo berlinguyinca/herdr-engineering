@@ -41,56 +41,55 @@ def account_report(
     by_scope, output = _sources(scopes)
     days: dict[tuple, dict] = {}
     seen: set[tuple] = set()
-    for project in sorted({key[0] for key in by_scope}):
-        # Raw events are retained in the projection until the usage sweep.
-        # Never fetch the entire durable project journal for an export.
-        with repo._event_lock:
-            snapshot = tuple(repo._events.get(("token_usage", project), ()))
-        for event in snapshot:
-            if event.get("event_type") != "token_usage.recorded":
+    # The token stream key can be a request ID. Only the explicit
+    # project/source/key tuple in the record identifies an account.
+    with repo._event_lock:
+        snapshot = tuple(
+            event
+            for (kind, _), stream in repo._events.items()
+            if kind == "token_usage"
+            for event in stream
+        )
+    for event in snapshot:
+        if event.get("event_type") not in ("token_usage.recorded", "TokenUsageRecorded"):
+            continue
+        data = event.get("payload")
+        if isinstance(data, str):
+            data = json.loads(data)
+        if not isinstance(data, dict):
+            continue
+        scope_key = (data.get("project"), data.get("source"), data.get("key_id"))
+        if not all(isinstance(x, str) for x in scope_key) or scope_key not in by_scope:
+            continue
+        at = datetime.fromisoformat(event["source_timestamp"])
+        if at.tzinfo is None or not start <= at <= end:
+            continue
+        request = data.get("request_id")
+        if isinstance(request, str) and 0 < len(request) <= 128:
+            pair = (scope_key, request)
+            if pair in seen:
                 continue
-            data = event.get("payload")
-            if isinstance(data, str):
-                data = json.loads(data)
-            if not isinstance(data, dict) or data.get("project") != project:
-                continue
-            scope_key = (project, data.get("source"), data.get("key_id"))
-            if not all(isinstance(x, str) for x in scope_key) or scope_key not in by_scope:
-                continue
-            at = datetime.fromisoformat(event["source_timestamp"])
-            if at.tzinfo is None or not start <= at <= end:
-                continue
-            if request := data.get("request_id"):
-                if not isinstance(request, str):
-                    raise ValueError("Invalid request reference")
-                pair = (scope_key, request)
-                if pair in seen:
-                    continue
-                seen.add(pair)
-            label = by_scope[scope_key]
-            date = at.astimezone(UTC).date().isoformat()
-            cell = days.setdefault(
-                (label, date), dict(date=date, input=0, output=0, estimated_usd=0.0)
+            seen.add(pair)
+        label = by_scope[scope_key]
+        date = at.astimezone(UTC).date().isoformat()
+        cell = days.setdefault((label, date), dict(date=date, input=0, output=0, estimated_usd=0.0))
+        tokens = {kind: data.get(kind + "_tokens") for kind in ("input", "output", "cache_read")}
+        for direction in ("input", "output"):
+            count = tokens[direction]
+            if type(count) is int and 0 <= count < 2**63:
+                cell[direction] += count
+            else:
+                cell["estimated_usd"] = None
+        if data.get("schema") == 2 and data.get("usage_known") is not True:
+            cell["estimated_usd"] = None
+        model = data.get("model")
+        price = usage_spend.price_for(prices, model) if isinstance(model, str) else None
+        if price is None or type(tokens["cache_read"]) is not int or tokens["cache_read"] < 0:
+            cell["estimated_usd"] = None
+        elif cell["estimated_usd"] is not None:
+            cell["estimated_usd"] += usage_spend.cost(
+                price, tokens, cached_in_input=scope_key[1] == "llm-proxy"
             )
-            tokens = {
-                kind: data.get(kind + "_tokens") for kind in ("input", "output", "cache_read")
-            }
-            for direction in ("input", "output"):
-                count = tokens[direction]
-                if type(count) is int and 0 <= count < 2**63:
-                    cell[direction] += count
-                else:
-                    cell["estimated_usd"] = None
-            if data.get("schema") == 2 and data.get("usage_known") is not True:
-                cell["estimated_usd"] = None
-            model = data.get("model")
-            price = usage_spend.price_for(prices, model) if isinstance(model, str) else None
-            if price is None or type(tokens["cache_read"]) is not int or tokens["cache_read"] < 0:
-                cell["estimated_usd"] = None
-            elif cell["estimated_usd"] is not None:
-                cell["estimated_usd"] += usage_spend.cost(
-                    price, tokens, cached_in_input=scope_key[1] == "llm-proxy"
-                )
     for (label, _), cell in sorted(days.items()):
         if cell["estimated_usd"] is not None:
             cell["estimated_usd"] = round(cell["estimated_usd"], 6)
