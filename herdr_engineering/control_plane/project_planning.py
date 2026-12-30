@@ -64,8 +64,14 @@ def _spending(repo, prices):
         rows = usage.read()
     except Exception as exc:
         raise DurableHistoryUnavailable(type(exc).__name__) from None
+    resolved = {}
     for row in rows:
-        key = (row["project"], row["session_id"])
+        raw = row["session_id"]
+        if not raw:
+            continue
+        if raw not in resolved:
+            resolved[raw] = repo.resolve_usage_session(raw)["session_id"] or raw
+        key = (row["project"], resolved[raw])
         price = usage_spend.price_for(prices, row["model"] or "")
         if not price or (key in costs and costs[key] is None):
             costs[key] = None

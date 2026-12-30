@@ -166,3 +166,22 @@ def test_pending_link_keeps_failure_evidence_and_unknown_cost(planning):
     assert result["judge_failed_session_ids"] == ["missing"]
     m = next(m for m in result["milestones"] if m["milestone_id"] == "enrollment")
     assert next(s for s in m["sessions"] if s["session_id"] == "missing")["href"] is None
+
+
+def test_usage_session_header_joins_only_the_linked_project(planning):
+    from herdr_engineering.llm_session_id import header_form
+
+    read, conn, run, repo = planning
+    sid = "herdr:beast:eng:w1%3Ap1"
+    run(
+        conn.execute(
+            """INSERT INTO console_session_link(tenant_id,project_id,milestone_id,session_id)
+                        VALUES ('dev-fleet','agar','enrollment',$1)""",
+            sid,
+        )
+    )
+    repo.upsert_session(sid, host_id="beast", status="working", pane_id="w1:p1")
+    repo.record_token_usage("agar", "metered", 1000000, 0, session_id=header_form(sid))
+    repo.record_token_usage("pi-engineering", "metered", 4000000, 0, session_id=header_form(sid))
+    assert read("projects/agar")[1]["spend"] == 1
+    assert read("projects/pi-engineering")[1]["spend"] is None
