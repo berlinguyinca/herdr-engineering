@@ -77,6 +77,16 @@ def _account(row: dict) -> dict:
             if type(value) not in (float, int) or not 0 <= value <= 100:
                 raise ValueError
             result[key] = value
+    if "generated_at" in row:
+        stamp = datetime.fromisoformat(row["generated_at"])
+        if stamp.tzinfo is None:
+            raise ValueError
+        result["generated_at"] = stamp.isoformat()
+    if "retention_days" in row:
+        days_kept = row["retention_days"]
+        if type(days_kept) is not int or not 1 <= days_kept <= 30:
+            raise ValueError
+        result["retention_days"] = days_kept
     days = {}
     for item in row["days"]:
         day = date.fromisoformat(item["date"]).isoformat()
