@@ -29,15 +29,19 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
 # NO_STATE_CHANGE: architecture reads check workspace grants at request time. Link storage and replay are unchanged.
+# NO_STATE_CHANGE: checkpoints keep the collaboration log rows unchanged. Retired room links are refused when read.
 # NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.
 # NO_STATE_CHANGE: offline quarantine preserves the original journal fields and leaves recovery logic unchanged.
 # v4 preserves native workspace identity and label on session replay.
+# NO_STATE_CHANGE: the sinfo reader serves placement and capacity views. No cluster reading enters the journal.
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5
+# NO_STATE_CHANGE: the weekly remediation report folds watcher receipts from SQL on request. Replay never calls it.
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: weekly history reads journal columns without changing replay or checkpoint state.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
+# NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.
 # NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: forge identity checks run on admission and CI evidence on view. Replay copies stored repository IDs.

@@ -2078,7 +2078,7 @@ class ControlPlaneRepo:
     # ------------------------------------------------------------- artifacts
     def register_artifact(self, session_id=None, original_filename="",
                           mime_type="", size_bytes=0, sha256="",
-                          storage_key="", mission_id=None, data=None,
+                          storage_key="", data=None,
                           artifact_id=None, created_by=None):
         import hashlib
         if data is not None and not sha256:
@@ -2087,7 +2087,7 @@ class ControlPlaneRepo:
         rec = {
             "artifact_id": aid, "session_id": session_id,
             "created_by": created_by,
-            "mission_id": mission_id, "original_filename": original_filename,
+            "original_filename": original_filename,
             "mime_type": mime_type, "size_bytes": size_bytes, "sha256": sha256,
             "artifact_type": "other",
             "storage_key": storage_key, "status": "available",
@@ -2105,16 +2105,20 @@ class ControlPlaneRepo:
                            "size_bytes": rec.get("size_bytes", 0),
                            "mime_type": mime_type,
                            "created_by": created_by,
-                           "session_id": session_id,
-                           "mission_id": mission_id},
-                          mission_id=mission_id, session_id=session_id)
+                           "session_id": session_id},
+                          session_id=session_id)
         return aid
 
     def get_artifact_data(self, artifact_id):
         return self._blobs.get(artifact_id)
 
     def get_artifact(self, artifact_id):
-        return _copy(self._artifacts.get(artifact_id))
+        record = self._artifacts.get(artifact_id)
+        if record is None:
+            return None
+        fields = ("artifact_id","session_id","created_by","original_filename","mime_type","size_bytes","sha256",
+                  "artifact_type","storage_key","status","materializations","created_at","updated_at","last_materialized")
+        return _copy({key:record[key] for key in fields if key in record})
 
     def list_artifacts(self, *, query=None, artifact_type=None, status=None,
                        created_by=None, limit=200, offset=0):
@@ -2131,7 +2135,7 @@ class ControlPlaneRepo:
                                 for key in ("artifact_id", "original_filename", "mime_type"))
             if needle and needle not in haystack.casefold():
                 continue
-            rows.append(_copy(record))
+            rows.append(self.get_artifact(record["artifact_id"]))
         ordered = _sort_by(rows, "created_at", id_key="artifact_id")
         return ordered[max(0, int(offset)):max(0, int(offset)) + min(500, max(1, int(limit)))]
 

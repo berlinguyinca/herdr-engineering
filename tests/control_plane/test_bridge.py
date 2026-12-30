@@ -151,7 +151,7 @@ def test_load_into_reconstructs_entities_from_event_log():
     assert a["original_filename"] == "note.txt"
     assert a["storage_key"] == "sha256/ab/c1/abc123"
     assert a["sha256"] == "abc123" and a["size_bytes"] == 5
-    assert a["mission_id"] == "MSN-1"
+    assert a["session_id"] == "w1H:t1" and "mission_id" not in a
 
 
 def test_load_into_reconstructs_services_from_event_log():

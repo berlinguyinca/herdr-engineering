@@ -20,7 +20,7 @@ from .artifact_scope import PRIVATE
 
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 # producer node kinds, most specific first; the first one the version names is the candidate `produced` source
-_PRODUCERS = (("session_id", "session"), ("agent_id", "agent"), ("mission_id", "mission"))
+_PRODUCERS = (("session_id", "session"), ("agent_id", "agent"))
 
 
 def _digests(manifest) -> list[str]:
@@ -83,7 +83,7 @@ def emit_version_lineage(ingest, version: dict, principal: dict, *, scope: dict 
         facts = {"version_id": version_id, "version_number": version.get("version_number"),
                  "parent_version_id": version.get("parent_version_id"),
                  "content_digests": _digests(version.get("output_manifest")), "source": "artifact-registry"}
-        for key in ("mission_id", "session_id", "agent_id", "job_id", "host_id"):
+        for key in ("session_id", "agent_id", "job_id", "host_id"):
             if version.get(key):
                 facts[key] = str(version[key])
         attrs = {k: v for k, v in facts.items() if v is not None}

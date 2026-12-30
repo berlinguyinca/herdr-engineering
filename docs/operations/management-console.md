@@ -7,21 +7,43 @@ app both expose it. A spoken message sent to a terminal can start real work.
 
 ## Voice commands available in the inspected app
 
-The reviewed [Talk.swift](https://github.com/berlinguyinca/herdr-ios/blob/045cd5d/HerdrKit/Sources/HerdrKit/Talk.swift)
-revision `045cd5d` dispatches a message or an answer to a pane after a two-second
-countdown. Speaking during the countdown restarts it. The words **cancel**,
-**wait** or **stop** can cancel the pending send. Saying **stop** in this
-context does not halt the fleet. The session answer carries the question
-screen. Verify the target session before confirming.
+These instructions match HerdR iOS revision `71c1ade`. The
+[voice directory](https://github.com/berlinguyinca/herdr-ios/blob/71c1ade/HerdrKit/Sources/HerdrKit/VoiceDirectory.swift)
+can read agent status and switch sessions. The
+[Talk loop](https://github.com/berlinguyinca/herdr-ios/blob/71c1ade/HerdrKit/Sources/HerdrKit/Talk.swift)
+handles messages and answers. Check the selected agent and host before dictating.
 
-The following phrases have no dedicated management effect in that revision.
-There is no management confirmation prompt for them. Avoid dictating them
-into a live pane as a substitute for an operator action.
+**Check status.** Say **Workbench agent status** or **Workbench list agents**.
+The app reports the number of top-level agents, flags stale status, and reads
+up to six current entries. This local read needs no confirmation. To change
+sessions, say **Workbench switch to** followed by the agent name. Add **on**
+and the computer name if needed. An ambiguous or stale match leaves you in place.
+
+**Review a decision.** When Talk offers another agent's pending question, say
+**Workbench review decision** or **stay here**. Switching requires the same
+agent to still be waiting. It sends no answer. For an answerable question,
+say the option number or words, or dictate the requested text. After readback,
+say **confirm answer** within 15 seconds. If the question changes or the app
+requires on-screen input, answer on screen.
+
+**Send a message.** By default, after 1.8 seconds of silence an ordinary
+message enters a two-second countdown. Further speech can restart dictation.
+A short addition can trigger readback. To require review, enable **Read messages
+back before sending in Talk** in
+[Voice settings](https://github.com/berlinguyinca/herdr-ios/blob/71c1ade/App/VoiceSettings.swift).
+Say **confirm message** within 15 seconds of readback. With **Add a word to each confirmation**
+enabled, append the spoken check word to either confirmation. Use the exact
+phrase shown. A confirmed message or answer has a final two-second countdown.
+Speaking during this final countdown cancels the reviewed send. Say **cancel**
+to discard a review. Saying **stop** in Talk does not halt the fleet.
+
+The six management operations below have no dedicated voice confirmation
+in this revision. Unprefixed speech may be sent to a terminal as a message.
 
 | Intended flow | Dedicated voice action | What to use now |
 | --- | --- | --- |
 | Inbox batch | Unavailable | Inspect the attention list for individual session questions. |
-| Fleet status | Unavailable | Inspect connected hosts and sessions in the native app. |
+| Fleet status | Unavailable | Say **Workbench agent status** for an agent summary. Inspect the Health board separately. |
 | Watcher report | Unavailable | Read the affected service's latest health check and logs. |
 | Emergency STOP | Unavailable | Use the owning service's documented pause controls and verify each target stopped. |
 | Approve as class | Unavailable | Review the individual request. A single approval creates no standing authority. |
@@ -118,3 +140,27 @@ revision and the observed confirmation behavior before marking a voice action av
 
 Changing or removing `policy_class_owner` requires a control-plane restart.
 The previous owner retains authority until the running server restarts.
+
+## Remediation decisions
+
+The watcher checks the registered class both at admission and before work.
+An unregistered grant, a suspended or revoked class, and a changed envelope
+all stop the next action. Class writes and admission checks coordinate in
+PostgreSQL. A policy change cannot recall an external side effect already sent.
+
+A target reaching its rolling cap or failing twice with the same code creates
+one nonurgent remediation decision in the same transaction as the pause.
+Review the interruption and its recorded reason. Routine admissions remain
+in the audit ledger. Resolving the card alone never resumes a paused target.
+
+Operators can read `GET /api/v1/watchers/status` for up to 100 targets.
+The 24-hour total is separate from the last admitted limit and rolling
+attempt count. Earlier receipts show an unknown limit. Check the
+[board access rules](console-boards.md) for stop state and refresh behavior. A settled command does not
+certify target health. A lapsed, unfinished attempt stays unknown.
+
+`GET /api/v1/watchers/weekly` summarizes settled attempts admitted over
+the last seven days. Compare successful and failed settlements separately
+from estimated spend. Cost is the amount reserved at admission, never an
+invoice. A report with incomplete or inconsistent class history or more than 5,000 rows
+reports unavailable instead of silently dropping observations.

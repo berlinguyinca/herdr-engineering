@@ -222,16 +222,16 @@ def test_replay_uses_the_readers_current_membership_not_the_pasts(fab):
     assert err(lin, fab, fab.mallory, step=1)[0] == 404
 
 
-def test_missions_and_workspace_gates_apply_to_events_and_replay(fab):
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-1", "members": ["bob"]})
-    put(fab.feed, "task:m", "mission", room_id=fab.room, mission_id="m-1")
+def test_workspace_grant_changes_apply_to_events_and_replay(fab):
+    narrow = link(fab,ws="ws-original")
+    put(fab.feed, "task:m", "room", room_id=fab.room, workspace_id="ws-original")
     put(fab.feed, "task:w", "room", room_id=fab.room, workspace_id="ws-1")
     assert [n["id"] for n in lin(fab, fab.bob)["nodes"]] == ["task:m"]
-    assert lin(fab, fab.carol)["nodes"] == []                    # room member, not a mission member
+    assert [n["id"] for n in lin(fab,fab.carol)["nodes"]] == ["task:m"]
     assert [e["node_id"] for e in lin(fab, fab.bob, "events")["events"]] == ["task:m"]
     link(fab, ws="ws-1")
     assert {n["id"] for n in lin(fab, fab.bob)["nodes"]} == {"task:m", "task:w"}
-    fab.s.unlink_mission(fab.alice, fab.room, "m-1")
+    fab.s.unlink_workspace(fab.alice,fab.room,narrow["link_id"])
     assert {n["id"] for n in lin(fab, fab.bob, step=2)["nodes"]} == {"task:w"}
 
 
