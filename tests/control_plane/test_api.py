@@ -65,8 +65,7 @@ def test_health_reports_deployment_context(server):
 
 def test_sessions_and_services(server):
     c, repo = server
-    mid = repo.create_mission("m")
-    sid = repo.create_session(mission_id=mid, model="gpt-4o")
+    sid = repo.create_session(model="gpt-4o")
     repo.register_service("web", "host_h", 8080, session_id=sid)
     status, _, body = c.get("/api/v1/sessions")
     assert len(json.loads(body)["sessions"]) == 1
@@ -112,7 +111,7 @@ def test_session_with_colon_id_fetches_percent_encoded(server):
     (encodeURIComponent -> ``w9%3Ap5``); the server must URL-decode them so
     session detail resolves instead of 404ing."""
     c, repo = server
-    repo.upsert_session("w9:p5", host_id="beast", mission_id="w9",
+    repo.upsert_session("w9:p5", host_id="beast",
                         agent_role="pi")
     # literal colon in the path segment also works
     status, _, body = c.get("/api/v1/sessions/w9:p5")
@@ -889,3 +888,14 @@ def test_a_client_that_hangs_up_during_ingest_is_not_logged_as_an_ingest_failure
         assert "ingest failed" not in caplog.text
     finally:
         svr.shutdown()
+
+
+def test_public_session_metadata_is_identical_in_list_and_detail(server):
+    c,repo=server
+    repo.upsert_session("native",host_id="node",pane_id="one",workspace_id="workspace",parent_session_id="parent")
+    detail=json.loads(c.get("/api/v1/sessions/native")[2])
+    assert detail == json.loads(c.get("/api/v1/sessions")[2])["sessions"][0]
+    assert {key for key in detail if key.endswith("_id")} == {
+        "session_id","host_id","terminal_id","pane_id","parent_session_id","workspace_id","repository_id","worktree_id"
+    }
+    assert detail["workspace_id"]=="workspace" and detail["parent_session_id"]=="parent"

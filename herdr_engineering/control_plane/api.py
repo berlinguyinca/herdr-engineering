@@ -2057,7 +2057,7 @@ def _fabric_session(repo, inst):
 
 def _fabric_enriched_flow(repo, payload: bytes) -> bytes:
     """Dashboard side only: join the owner's own agents (instance_id = a fabric session id) to the
-    sessions, hosts and missions this control plane knows. The collab service never sees fabric data."""
+    sessions and hosts this control plane knows. The collab service never sees fabric data."""
     try:
         flow = json.loads(payload)
         if "nodes" not in flow:                      # a room-state reply carries the flow under "flow"
@@ -2074,10 +2074,8 @@ def _fabric_enriched_flow(repo, payload: bytes) -> bytes:
             if not sess:
                 node["fabric"] = {"session_id": inst, "status": "unknown"}
                 continue
-            mission = repo.get_mission(sess.get("mission_id")) if sess.get("mission_id") else None
             node["fabric"] = {"session_id": sess.get("session_id", inst), "status": sess.get("status"), "host": sess.get("host_id"),
-                              "agent_role": sess.get("agent_role"), "mission_id": sess.get("mission_id"),
-                              "mission_title": (mission or {}).get("title"), "cwd": sess.get("cwd"),
+                              "agent_role": sess.get("agent_role"), "cwd": sess.get("cwd"),
                               "branch": sess.get("branch"), "name": sess.get("name"),
                               "display_name": sess.get("display_name"), "agent_handle": sess.get("agent_handle"),
                               "parent_session_id": sess.get("parent_session_id")}
@@ -5693,7 +5691,17 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _agent_capabilities(self, session):
             operator = self._role() == "operator"
-            return {**session, "capabilities": {"rename_agent": operator,
+            # Historical records may contain unrelated workflow associations.
+            # Both public routes expose the same explicit session contract.
+            native = {key: session[key] for key in (
+                "session_id", "host_id", "agent_role", "model", "status", "created_at", "updated_at",
+                "messages", "tool_calls", "cwd", "branch", "pid", "cmdline", "summary", "attach",
+                "pane_id", "terminal_id", "herdr_session", "workspace_id", "workspace_name", "machine",
+                "agent_session", "revision", "interactive_ready", "launch_pending", "state_change_seq",
+                "repository_id", "commit_sha", "worktree_id", "transcript", "parent_session_id", "runtime",
+                "name", "display_name", "agent_handle", "name_version", "name_error",
+            ) if key in session}
+            return {**native, "capabilities": {"rename_agent": operator,
                                                 "regenerate_summary": operator,
                                                 "fix_summary_item": operator,
                                                 "summary_report": operator and server.summary_report is not None

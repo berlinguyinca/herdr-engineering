@@ -75,23 +75,22 @@ def test_removed_agents_stay_visible_as_history_not_as_live_nodes(w):
 
 
 def test_dashboard_enrichment_joins_only_known_sessions_and_survives_junk():
-    class Repo:
-        def get_session(self, sid):
-            return {"status": "active", "host_id": "host_1", "agent_role": "claude", "mission_id": "m1",
-                    "cwd": "/w", "branch": "main", "name": "helper-1", "parent_session_id": "herdr:b:s:0"} if sid == "herdr:b:s:1" else None
-
-        def get_mission(self, mid):
-            return {"title": "Parser"}
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    repo.upsert_session("herdr:b:s:1", status="active", host_id="host_1", agent_role="claude",
+                        cwd="/w",branch="main",name="helper-1",parent_session_id="herdr:b:s:0")
 
     flow = {"nodes": [{"kind": "agent", "id": "a:1", "instance_id": "herdr:b:s:1"},
                       {"kind": "agent", "id": "a:2", "instance_id": "herdr:gone"},
                       {"kind": "agent", "id": "a:3", "instance_id": None}, {"kind": "person", "id": "u:x"}]}
-    out = json.loads(_fabric_enriched_flow(Repo(), json.dumps(flow).encode()))
-    assert out["nodes"][0]["fabric"]["mission_title"] == "Parser" and out["nodes"][0]["fabric"]["status"] == "active"
+    out = json.loads(_fabric_enriched_flow(repo, json.dumps(flow).encode()))
+    fabric = out["nodes"][0]["fabric"]
+    assert fabric["session_id"] == "herdr:b:s:1" and fabric["status"] == "active"
+    assert set(fabric) == {"session_id","status","host","agent_role","cwd","branch","name","display_name","agent_handle","parent_session_id"}
     assert out["nodes"][0]["fabric"]["parent_session_id"] == "herdr:b:s:0" and out["nodes"][0]["fabric"]["name"] == "helper-1"
     assert out["nodes"][1]["fabric"]["status"] == "unknown"
     assert "fabric" not in out["nodes"][2] and "fabric" not in out["nodes"][3]
-    assert _fabric_enriched_flow(Repo(), b"not json") == b"not json"
+    assert _fabric_enriched_flow(repo, b"not json") == b"not json"
 
 
 # ----------------------------------------------------------- the single room long-poll
