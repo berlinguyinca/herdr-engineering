@@ -7,7 +7,7 @@
 #
 #   gateway monitor   */5 min      scripts/monitor-fabric-gateway.sh --json
 #   hindsight backup  daily 03:17  memory-backup.sh backup
-#   control-plane     daily 03:47  memory-backup.sh backup --target control-plane
+#   control-plane     daily 03:47  memory-backup.sh backup --target control-plane --keep 7
 #   fabric certs      hourly       certs-sync.sh renew (Let's Encrypt via Route 53, `tailscale cert`, private CA leaf)
 #   collab cert       03:00, 15:00 certbot renew of the collab edge lineage
 #   collab sync       every minute collab-sync.sh once (Cognito membership + keys, edge certificate hand-over)
