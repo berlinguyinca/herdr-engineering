@@ -241,7 +241,8 @@ def annotate_ci(view, repo, *, repository_languages=None):
             identity = record.get("repository_id")
             # Woodpecker pipeline forge_url links to the PR or commit, while
             # repository inventory forge_url identifies the repository itself.
-            forge_identity = canonical_repository(row.get("forge_url"), forge_host=row.get("forge_host"))
+            host = row.get("forge_host") or (identity.split("/", 1)[0] if identity else None)
+            forge_identity = canonical_repository(row.get("forge_url"), forge_host=host)
             context = re.fullmatch(
                 r"([^/]+/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "") or re.fullmatch(

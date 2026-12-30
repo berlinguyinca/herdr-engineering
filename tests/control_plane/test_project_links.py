@@ -340,3 +340,12 @@ def test_dotted_namespace_conflict_and_default_host_port():
     assert annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]
     row.update(repository="org.team/frontend")
     assert not annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"]
+
+
+def test_relative_context_inherits_only_the_matching_inventory_origin():
+    view=snapshot()
+    sessions=records([{"session_id":"s","repository_id":"github.com/org/frontend","commit_sha":SHA}])
+    for path,expected in [(f"org/frontend/commit/{SHA}",True),("org/frontend/pull/8",True),
+                          (f"other/repo/commit/{SHA}",False),("other/repo/pull/8",False)]:
+        view["pipelines"]["org/frontend"][0]["forge_url"]=path
+        assert bool(annotate_ci(view,sessions)["pipelines"]["org/frontend"][0]["related_sessions"])==expected
