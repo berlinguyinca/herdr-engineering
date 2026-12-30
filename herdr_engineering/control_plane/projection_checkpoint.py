@@ -38,6 +38,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: the pipeline record command writes only the accounting SQL tables, never the journal.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5
+# NO_STATE_CHANGE: proposal terms are private decision snapshots outside projection replay.
 # NO_STATE_CHANGE: recurring tracker receipts use a separate private table outside journal replay.
 # NO_STATE_CHANGE: pause reviews use the existing console database separately from projection replay.
 # NO_STATE_CHANGE: watcher cancellation and settlement reports use dedicated policy tables.

@@ -56,3 +56,19 @@ sections:
         times: ["08:00", "18:00"]
         urgency_override_enabled: false
 ```
+
+## Producing a scoped class proposal
+
+A trusted server producer can call `decision_routes.submit_action` with the
+server, an out-of-class draft, a priced `ActionRequest` and a stable
+`source_ref`. Supply matching project and milestone IDs. Leave the draft's
+`proposed_class` unset. The service derives the name, one action, one literal
+target and the spending ceiling from the request. The actor and timestamp
+remain in private context. A retry must carry the same request.
+
+The list and voice confirmation expose the exact `class_proposal` terms.
+Resolving with `approve_as_class` stores the inactive proposal and resolution
+atomically. A class name collision returns HTTP 409 and leaves the decision
+pending. An ordinary approval or denial creates no proposal. Older items with
+only a class name retain the handoff for manual review. Nothing in this flow
+executes a command.
