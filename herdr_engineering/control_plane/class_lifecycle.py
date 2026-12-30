@@ -168,12 +168,18 @@ def _contains_credential(value, keys, fleet):
         return True
     if fleet is None:
         return False
-    # Look up the complete field and delimited native host credentials using
-    # the same last-good configuration and verifier as the host API.
-    return bool(
-        fleet.host_for_token(value)
-        or any(fleet.host_for_token(part) for part in re.findall(r"[a-zA-Z0-9_-]+", value))
-    )
+    # Fleet provisioning emits 32 random bytes encoded as 43 URL-safe
+    # characters. A prefix or suffix must never hide one in metadata.
+    if fleet.host_for_token(value):
+        return True
+    for part in re.findall(r"[A-Za-z0-9_-]+", value):
+        if fleet.host_for_token(part):
+            return True
+        if len(part) > 43 and any(
+            fleet.host_for_token(part[i : i + 43]) for i in range(len(part) - 42)
+        ):
+            return True
+    return False
 
 
 def _validate(operation, body, keys, fleet=None):

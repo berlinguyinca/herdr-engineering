@@ -306,3 +306,11 @@ def test_host_access_never_enters_policy_descriptions(controls):
     call, conn, run, _ = controls
     assert call("", lambda keys: dict(RULE, description="note: " + keys["host"] + "."))[0] == 400
     assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
+
+
+def test_native_host_credentials_cannot_be_embedded_in_longer_aliases(controls):
+    call, conn, run, _ = controls
+    assert (
+        call("", lambda keys: dict(RULE, description="prefix" + keys["host"] + "suffix"))[0] == 400
+    )
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
