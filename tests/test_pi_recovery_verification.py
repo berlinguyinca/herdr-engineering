@@ -76,7 +76,7 @@ class Observer:
             "model": "working",
             "agentStatus": "working",
             "runtime": {},
-            "missions": [],
+            "sessionControl": True,
             "requiredContext": 131072,
             "requiresVision": False,
             "requiresReasoning": True,
@@ -116,6 +116,7 @@ def setup(tmp_path):
     plan = {
         "id": "a" * 32,
         "schema": 1,
+        "recoveryMode": "session",
         "status": "needs_verification",
         "hosts": {"bender": {"target": TARGET}},
         "sessions": [
@@ -130,7 +131,6 @@ def setup(tmp_path):
                     "requiresVision": False,
                     "requiresReasoning": True,
                 },
-                "missionFence": [],
                 "status": "accepted",
             }
         ],
@@ -219,9 +219,9 @@ def test_unconfigured_fallback_does_not_claim_verified_model(tmp_path):
     assert result["verification"]["evidence"]["assistantId"] == "after"
 
 
-def test_typed_mission_acceptance_is_not_interactive_progress(tmp_path):
+def test_typed_maintenance_acceptance_is_not_interactive_progress(tmp_path):
     store, plan = setup(tmp_path)
-    plan["sessions"][0]["request"] = {"action": "resume", "operationId": "operation"}
+    plan["sessions"][0]["request"] = {"action": "unknown", "operationId": "operation"}
     store.write(plan)
     observer = Observer()
     result = verify(store, plan, observer)["sessions"][0]
@@ -457,3 +457,13 @@ def test_newer_error_overrides_older_progress_even_with_a_pending_retry(tmp_path
     result = verify(store, plan, Observer(entries))["sessions"][0]
     assert result["status"] == "inference_failed"
     assert result["verification"]["evidence"]["assistantId"] == "new-error"
+
+
+def test_older_accepted_plan_never_asserts_interactive_progress(tmp_path):
+    store, plan = setup(tmp_path)
+    plan.pop("recoveryMode", None)
+    store.write(plan)
+    observer = Observer()
+    result = verify(store, plan, observer)["sessions"][0]
+    assert result["verification"]["state"] == "manual_pending"
+    assert not observer.observations

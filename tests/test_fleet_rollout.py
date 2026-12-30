@@ -29,7 +29,6 @@ class Wire:
         self.calls = []
         self.receipts = {}
         self.mutations = []
-        self.progress = False
         self.corrupt = False
         self.rows = {h: self.row(h) for h in ("bender", "beast")}
 
@@ -52,21 +51,9 @@ class Wire:
                             "runtime.describe",
                             "runtime.prepare",
                             "runtime.reload",
-                            "mission.resumeAfterMaintenance",
                         ],
                         "pending": False,
                     },
-                    "missions": [
-                        {
-                            "id": "M1",
-                            "status": "BLOCKED",
-                            "revision": 2,
-                            "resumptionGeneration": 0,
-                            "operatorPaused": False,
-                            "resumeEligible": True,
-                            "lastMeaningfulProgressAt": None,
-                        }
-                    ],
                 },
             },
         }
@@ -102,8 +89,6 @@ class Wire:
         if self.corrupt:
             return {"unexpected": "object"}
         row = copy.deepcopy(self.rows[target["host"]])
-        if self.progress and row["reply"]["data"]["missions"]:
-            row["reply"]["data"]["missions"][0]["lastMeaningfulProgressAt"] = "2026-10-17T22:00:00Z"
         return [row]
 
     def maintenance(self, target, root, instance, request):
@@ -124,7 +109,7 @@ class Wire:
             "operationId": request["operationId"],
             "action": request["action"],
             "status": "succeeded",
-            "result": {"status": "ready" if request["action"] == "prepare" else "resumed"},
+            "result": {"status": "ready" if request["action"] == "prepare" else "loaded"},
         }
         result = {"maintenance": receipt}
         self.receipts[key] = result
@@ -197,9 +182,7 @@ def test_two_hosts_offline_restart_and_progress(tmp_path):
     first = apply(store, plan, wire)
     assert first["status"] == "pending"
     assert first["hosts"]["beast"]["status"] == "pending"
-    assert (
-        first["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "awaiting_progress"
-    )
+    assert first["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
     mutations = len(wire.mutations)
     from herdr_engineering.fleet_rollout import RolloutStore
 
@@ -208,7 +191,6 @@ def test_two_hosts_offline_restart_and_progress(tmp_path):
     assert len(wire.mutations) == mutations
     wire.offline.clear()
     apply(store, plan, wire)
-    wire.progress = True
     final = apply(store, plan, wire)
     assert final["status"] == "complete"
     assert final["revision"] == SHA
@@ -216,18 +198,17 @@ def test_two_hosts_offline_restart_and_progress(tmp_path):
     assert (store.root / (plan["id"] + ".json")).stat().st_mode & 0o777 == 0o600
 
 
-def test_operator_pause_and_legacy_runtime_are_explicit(tmp_path):
+def test_legacy_runtime_requires_bootstrap(tmp_path):
     store, plan = setup_rollout(tmp_path)
     wire = Wire()
     wire.offline.clear()
-    wire.rows["bender"]["reply"]["data"]["missions"][0]["operatorPaused"] = True
     wire.rows["beast"]["reply"]["data"]["runtime"]["capabilities"] = []
     result = apply(store, plan, wire)
     assert result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
     assert (
         result["hosts"]["beast"]["sessions"]["beast-conversation"]["status"] == "bootstrap_required"
     )
-    assert all(r["action"] != "resume" for r in wire.calls)
+    assert all(r["action"] in {"prepare", "reload", "status"} for r in wire.calls)
     assert result["status"] != "complete"
 
 
@@ -320,7 +301,7 @@ def test_uncertain_delivery_replays_same_receipt_after_controller_restart(tmp_pa
     def lose_reply(target, root, instance, request):
         nonlocal lost
         reply = original(target, root, instance, request)
-        if request["action"] == "resume" and not lost:
+        if request["action"] == "prepare" and not lost:
             lost = True
             raise ConnectionError("reply lost after mutation")
         return reply
@@ -329,25 +310,10 @@ def test_uncertain_delivery_replays_same_receipt_after_controller_restart(tmp_pa
     first = apply(store, plan, wire)
     assert first["hosts"]["bender"]["status"] == "pending"
     apply(store, plan, wire)
-    resumes = [r for r in wire.calls if r["action"] == "resume"]
-    assert len(resumes) == 2
-    assert resumes[0] == resumes[1]
-    assert len(wire.mutations) == 3
-
-
-def test_expired_named_wait_does_not_remain_verified(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    mission = wire.rows["bender"]["reply"]["data"]["missions"][0]
-    mission["namedWait"] = {"action": "probe", "nextActionAt": "2099-01-01T00:00:00Z"}
-    result = apply(store, plan, wire)
-    assert result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
-    mission["namedWait"]["nextActionAt"] = "2000-01-01T00:00:00Z"
-    result = apply(store, plan, wire)
-    assert (
-        result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
+    prepares = [r for r in wire.calls if r["action"] == "prepare"]
+    assert len(prepares) == 2
+    assert prepares[0] == prepares[1]
+    assert len(wire.mutations) == 2
 
 
 def test_busy_prepare_retries_with_new_id_without_reloading(tmp_path):
@@ -374,10 +340,7 @@ def test_busy_prepare_retries_with_new_id_without_reloading(tmp_path):
     assert result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "pending"
     busy = False
     result = apply(store, plan, wire)
-    assert (
-        result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
+    assert result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
 
 
 def test_wrong_receipt_cannot_advance_session(tmp_path):
@@ -408,7 +371,7 @@ def test_reload_success_without_actual_activation_cannot_resume(tmp_path):
         result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
         == "activation_unverified"
     )
-    assert all(r["action"] != "resume" for r in wire.calls)
+    assert all(r["action"] in {"prepare", "reload", "status"} for r in wire.calls)
 
 
 def test_duplicate_live_identity_blocks_mutation(tmp_path):
@@ -419,28 +382,6 @@ def test_duplicate_live_identity_blocks_mutation(tmp_path):
     result = apply(store, plan, wire)
     assert result["hosts"]["bender"]["status"] == "blocked"
     assert not wire.mutations
-
-
-def test_changed_mission_revision_does_not_replace_uncertain_resume(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    original = wire.maintenance
-    lost = False
-
-    def interrupted(target, root, instance, request):
-        nonlocal lost
-        reply = original(target, root, instance, request)
-        if request["action"] == "resume" and not lost:
-            lost = True
-            wire.rows[target["host"]]["reply"]["data"]["missions"][0]["revision"] += 1
-            raise ConnectionError("lost reply")
-        return reply
-
-    wire.maintenance = interrupted
-    apply(store, plan, wire)
-    apply(store, plan, wire)
-    resumes = [r for r in wire.calls if r["action"] == "resume"]
-    assert len(resumes) == 2 and resumes[0] == resumes[1]
 
 
 def test_private_state_rejects_symlink_and_concurrent_apply(tmp_path):
@@ -456,20 +397,6 @@ def test_private_state_rejects_symlink_and_concurrent_apply(tmp_path):
             pass
 
 
-def test_progress_timestamp_regression_is_not_progress(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    mission = wire.rows["bender"]["reply"]["data"]["missions"][0]
-    mission["lastMeaningfulProgressAt"] = "2026-10-17T22:00:00Z"
-    apply(store, plan, wire)
-    mission["lastMeaningfulProgressAt"] = "2026-10-17T21:00:00Z"
-    result = apply(store, plan, wire)
-    assert (
-        result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
-
-
 def test_old_stable_host_is_bootstrap_required_even_when_runtime_updated(tmp_path):
     store, plan = setup_rollout(tmp_path)
     wire = Wire()
@@ -478,7 +405,7 @@ def test_old_stable_host_is_bootstrap_required_even_when_runtime_updated(tmp_pat
     state = result["hosts"]["bender"]["sessions"]["bender-conversation"]
     assert state["loaded"]["commit"] == SHA
     assert state["status"] == "bootstrap_required"
-    assert all(r["action"] != "resume" for r in wire.calls)
+    assert all(r["action"] in {"prepare", "reload", "status"} for r in wire.calls)
 
 
 def test_one_stale_session_does_not_starve_other_sessions_on_host(tmp_path):
@@ -489,7 +416,6 @@ def test_one_stale_session_does_not_starve_other_sessions_on_host(tmp_path):
     second["descriptor"]["instanceId"] = "second-instance"
     second["descriptor"]["pid"] = 43
     second["reply"]["data"]["runtime"]["commit"] = SHA
-    second["reply"]["data"]["missions"] = []
     old_native = wire.native
     wire.native = lambda t: (
         old_native(t)
@@ -559,55 +485,10 @@ def test_unidentified_agent_does_not_block_identified_sibling(tmp_path):
     )
     result = apply(store, plan, wire)
     host = result["hosts"]["bender"]
-    assert host["sessions"]["bender-conversation"]["status"] == "awaiting_progress"
+    assert host["sessions"]["bender-conversation"]["status"] == "complete"
     assert host["status"] == "blocked"
     assert host["coverageErrors"][0]["terminalId"] == "unknown"
     assert "conversation" in host["coverageErrors"][0]["error"]
-
-
-def test_complete_mission_is_preserved_without_progress_or_resume(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    mission = wire.rows["bender"]["reply"]["data"]["missions"][0]
-    mission["status"] = "COMPLETE"
-    mission["resumeEligible"] = False
-    result = apply(store, plan, wire)
-    state = result["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert state["status"] == "complete"
-    assert state["missions"]["M1"]["status"] == "preserved"
-    assert not any(r["action"] == "resume" for r in wire.calls)
-
-
-def test_skipped_resume_is_explicitly_blocked_without_new_operation(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    original = wire.maintenance
-
-    def stale_resume(target, root, instance, request):
-        if request["action"] == "resume":
-            wire.calls.append(copy.deepcopy(request))
-            return {
-                "maintenance": {
-                    "operationId": request["operationId"],
-                    "action": "resume",
-                    "status": "skipped",
-                    "result": {"reason": "mission revision changed"},
-                }
-            }
-        return original(target, root, instance, request)
-
-    wire.maintenance = stale_resume
-    result = apply(store, plan, wire)
-    state = result["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert state["status"] == "blocked"
-    assert state["missions"]["M1"]["status"] == "blocked"
-    assert "revision changed" in state["missions"]["M1"]["error"]
-    wire.rows["bender"]["reply"]["data"]["missions"][0]["revision"] += 1
-    apply(store, plan, wire)
-    assert len([r for r in wire.calls if r["action"] == "resume"]) == 1
-    wire.rows["bender"]["reply"]["data"]["missions"][0]["operatorPaused"] = True
-    result = apply(store, plan, wire)
-    assert result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
 
 
 def test_inventory_includes_direct_and_deep_hosts_and_named_session(tmp_path, monkeypatch):
@@ -654,7 +535,7 @@ def test_changed_inventory_destination_blocks_before_stage(tmp_path, monkeypatch
     assert "destination changed" in result["hosts"]["bender"]["error"]
 
 
-@pytest.mark.parametrize("action", ["resume", "reload"])
+@pytest.mark.parametrize("action", ["prepare", "reload"])
 def test_busy_maintenance_retries_once_next_pass_with_new_operation(tmp_path, action):
     store, plan = setup_rollout(tmp_path)
     wire = Wire()
@@ -679,17 +560,11 @@ def test_busy_maintenance_retries_once_next_pass_with_new_operation(tmp_path, ac
     wire.maintenance = sometimes_busy
     first = apply(store, plan, wire)
     assert len(attempts) == 1
-    assert first["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] in (
-        "pending",
-        "awaiting_progress",
-    )
+    assert first["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] in ("pending",)
     busy = False
     second = apply(store, plan, wire)
     assert len(attempts) == 2 and attempts[0] != attempts[1]
-    assert (
-        second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
+    assert second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
 
 
 def test_reload_blocked_by_runtime_update_lock_retries_next_pass(tmp_path):
@@ -718,10 +593,7 @@ def test_reload_blocked_by_runtime_update_lock_retries_next_pass(tmp_path):
     assert state["status"] == "pending"
     second = apply(store, plan, wire)
     assert len(attempts) == 2 and attempts[0] != attempts[1]
-    assert (
-        second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
+    assert second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
 
 
 def test_reload_safe_point_timeout_retries_next_pass(tmp_path):
@@ -752,10 +624,7 @@ def test_reload_safe_point_timeout_retries_next_pass(tmp_path):
     assert state["status"] == "pending"
     second = apply(store, plan, wire)
     assert len(attempts) == 2 and attempts[0] != attempts[1]
-    assert (
-        second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
+    assert second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
 
 
 def test_reload_safe_point_failed_stage_retries_next_pass(tmp_path):
@@ -789,44 +658,7 @@ def test_reload_safe_point_failed_stage_retries_next_pass(tmp_path):
     assert state["status"] == "pending"
     second = apply(store, plan, wire)
     assert len(attempts) == 2 and attempts[0] != attempts[1]
-    assert (
-        second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
-
-
-def test_stale_fence_code_retries_with_fresh_revision_and_generation(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    original = wire.maintenance
-    requests = []
-
-    def stale_once(target, root, instance, request):
-        if request["action"] == "resume":
-            requests.append(copy.deepcopy(request))
-            if len(requests) == 1:
-                return {
-                    "maintenance": {
-                        "operationId": request["operationId"],
-                        "action": "resume",
-                        "status": "skipped",
-                        "result": {"status": "skipped", "code": "STALE_MISSION_FENCE"},
-                    }
-                }
-        return original(target, root, instance, request)
-
-    wire.maintenance = stale_once
-    apply(store, plan, wire)
-    mission = wire.rows["bender"]["reply"]["data"]["missions"][0]
-    mission.update(revision=3, resumptionGeneration=1)
-    result = apply(store, plan, wire)
-    assert len(requests) == 2 and requests[0]["operationId"] != requests[1]["operationId"]
-    assert requests[1]["expectedRevision"] == 3
-    assert requests[1]["expectedResumptionGeneration"] == 1
-    assert (
-        result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
+    assert second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
 
 
 @pytest.mark.parametrize(
@@ -847,93 +679,6 @@ def test_failed_process_without_valid_failed_receipt_remains_transport_error(cod
         )
 
 
-@pytest.mark.parametrize("deadline", ["2000-01-01T00:00:00Z", "2098-01-01T00:00:00Z", "invalid"])
-def test_named_wait_requires_valid_future_deadline_covering_next_action(tmp_path, deadline):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    wire.rows["bender"]["reply"]["data"]["missions"][0]["namedWait"] = {
-        "action": "probe",
-        "nextActionAt": "2099-01-01T00:00:00Z",
-        "deadline": deadline,
-    }
-    result = apply(store, plan, wire)
-    assert (
-        result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
-
-
-@pytest.mark.parametrize("deadline", [None, "2099-01-02T00:00:00Z"])
-def test_named_wait_allows_no_deadline_or_covering_future_deadline(tmp_path, deadline):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    wire.rows["bender"]["reply"]["data"]["missions"][0]["namedWait"] = {
-        "action": "probe",
-        "nextActionAt": "2099-01-01T00:00:00Z",
-        "deadline": deadline,
-    }
-    result = apply(store, plan, wire)
-    assert result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
-
-
-@pytest.mark.parametrize("mission_state", ["idle", "paused", "COMPLETE", "bootstrap"])
-def test_already_current_runtime_is_never_drained(mission_state, tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    data = wire.rows["bender"]["reply"]["data"]
-    data["runtime"]["commit"] = SHA
-    if mission_state == "idle":
-        data["missions"] = []
-    elif mission_state == "paused":
-        data["missions"][0]["operatorPaused"] = True
-    elif mission_state == "bootstrap":
-        data["runtime"]["hostCommit"] = "b" * 40
-    else:
-        data["missions"][0]["status"] = mission_state
-    result = apply(store, plan, wire)
-    assert not wire.calls
-    assert result["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == (
-        "bootstrap_required" if mission_state == "bootstrap" else "complete"
-    )
-
-
-def test_session_of_a_runtime_without_missions_is_upgraded(tmp_path):
-    # Pi Engineering removed missions: no resume capability and no mission list.
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    data = wire.rows["bender"]["reply"]["data"]
-    data["runtime"]["capabilities"].remove("mission.resumeAfterMaintenance")
-    del data["missions"]
-    result = apply(store, plan, wire)
-    assert [c["action"] for c in wire.calls] == ["prepare", "reload"]
-    session = result["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert session["status"] == "complete"
-    assert session["missions"] == {}
-
-
-def test_reported_mission_still_needs_the_resume_capability(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    wire.rows["bender"]["reply"]["data"]["runtime"]["capabilities"].remove(
-        "mission.resumeAfterMaintenance"
-    )
-    result = apply(store, plan, wire)
-    assert not wire.calls
-    session = result["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert session["status"] == "bootstrap_required"
-
-
-@pytest.mark.parametrize("missions", [None, {}, ["M1"], [{"status": "BLOCKED"}]])
-def test_malformed_mission_inventory_never_reaches_the_session(missions, tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    wire.rows["bender"]["reply"]["data"]["missions"] = missions
-    result = apply(store, plan, wire)
-    assert not wire.calls
-    session = result["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert session["status"] != "complete"
-
-
 class UpgradedWire(Wire):
     """The reload swaps in a runtime whose reply ``upgrade`` rewrites."""
 
@@ -946,136 +691,6 @@ class UpgradedWire(Wire):
         if request["action"] == "reload":
             self.upgrade(self.rows[target["host"]]["reply"]["data"])
         return result
-
-
-def _drop_missions(data):
-    data["runtime"]["capabilities"].remove("mission.resumeAfterMaintenance")
-    del data["missions"]
-
-
-def test_missions_dropped_by_the_release_are_recorded_and_stay_recorded(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = UpgradedWire(_drop_missions)
-    for _ in range(2):
-        session = _bender(apply(store, plan, wire))
-        assert session["status"] == "complete"
-        assert session["retiredMissions"] == ["M1"]
-        assert session["missions"] == {}
-    assert _bender(store.read(plan["id"]))["retiredMissions"] == ["M1"]
-
-
-def test_dropped_missions_are_recorded_when_activation_is_only_verified_later(tmp_path):
-    def upgrade(data):
-        _drop_missions(data)
-        data["runtime"]["pending"] = True
-
-    store, plan = setup_rollout(tmp_path)
-    wire = UpgradedWire(upgrade)
-    first = _bender(apply(store, plan, wire))
-    assert first["status"] == "activation_unverified"
-    assert "retiredMissions" not in first
-    wire.rows["bender"]["reply"]["data"]["runtime"]["pending"] = False
-    session = _bender(apply(store, plan, wire))
-    assert session["status"] == "complete"
-    assert session["retiredMissions"] == ["M1"]
-
-
-def test_an_older_plans_tracked_mission_is_retired_by_a_runtime_without_missions(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    assert _bender(apply(store, plan, wire))["status"] == "awaiting_progress"
-    state = store.read(plan["id"])
-    _bender(state).pop("reportedMissions", None)  # written before the field existed
-    store.write(state)
-    _drop_missions(wire.rows["bender"]["reply"]["data"])
-    session = _bender(apply(store, plan, wire))
-    assert session["status"] == "complete"
-    assert session["retiredMissions"] == ["M1"]
-    assert session["missions"] == {}
-
-
-def test_a_mission_the_new_runtime_loses_is_reported_missing(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = UpgradedWire(lambda data: data.update(missions=[]))
-    for _ in range(2):
-        session = _bender(apply(store, plan, wire))
-        assert session["status"] == "owned_mission_missing"
-        assert "retiredMissions" not in session
-
-
-def test_a_mission_that_ends_on_the_old_runtime_is_not_missing_after_the_reload(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    data = wire.rows["bender"]["reply"]["data"]
-    normal, busy = wire.maintenance, True
-
-    def busy_at_first(target, root, instance, request):
-        if request["action"] == "prepare" and busy:
-            return {
-                "maintenance": {
-                    "operationId": request["operationId"],
-                    "action": "prepare",
-                    "status": "skipped",
-                    "result": {"status": "busy"},
-                }
-            }
-        return normal(target, root, instance, request)
-
-    wire.maintenance = busy_at_first
-    first = _bender(apply(store, plan, wire))
-    assert first["status"] == "pending"
-    assert first["reportedMissions"] == ["M1"]
-    data["missions"] = []  # M1 finished while the old runtime was still loaded
-    busy = False
-    session = _bender(apply(store, plan, wire))
-    assert session["status"] == "complete"
-    assert "retiredMissions" not in session
-
-
-def test_malformed_mission_inventory_after_activation_blocks_the_session(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = UpgradedWire(lambda data: data.update(missions={}))
-    session = _bender(apply(store, plan, wire))
-    assert session["status"] == "blocked"
-    assert session["error"] == "invalid owned mission inventory after activation"
-
-
-def test_missing_mission_list_with_the_resume_capability_fails_closed(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = Wire()
-    del wire.rows["bender"]["reply"]["data"]["missions"]
-    session = _bender(apply(store, plan, wire))
-    assert not wire.calls
-    assert session["status"] == "blocked"
-    assert session["error"] == "missing owned mission inventory"
-
-
-def test_missing_mission_list_after_activation_fails_closed(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire = UpgradedWire(lambda data: data.pop("missions"))
-    session = _bender(apply(store, plan, wire))
-    assert session["status"] == "blocked"
-    assert session["error"] == "missing owned mission inventory after activation"
-
-
-def test_an_ended_and_revived_session_keeps_its_retired_missions(tmp_path, no_backoff):
-    class DroppingWire(LoadedHostWire):
-        def maintenance(self, target, root, instance, request):
-            result = super().maintenance(target, root, instance, request)
-            if request["action"] == "reload":
-                _drop_missions(self.rows[target["host"]]["reply"]["data"])
-            return result
-
-    store, plan = setup_rollout(tmp_path)
-    wire = DroppingWire()
-    assert _bender(apply(store, plan, wire))["retiredMissions"] == ["M1"]
-    wire.misses, wire.error = wire.lists + 100, "session_process_gone"
-    assert _bender(apply(store, plan, wire))["status"] == "ended"
-    wire.misses = 0
-    revived = _bender(apply(store, plan, wire))
-    assert revived["status"] == "complete"
-    assert revived["previousIncarnations"]
-    assert revived["retiredMissions"] == ["M1"]
 
 
 class RunClock:
@@ -1130,8 +745,6 @@ def test_run_cli_supports_bounded_unattended_mode():
 def test_run_reconnects_offline_host_on_second_pass(tmp_path):
     store, plan = setup_rollout(tmp_path)
     wire, clock = Wire(), RunClock()
-    for row in wire.rows.values():
-        row["reply"]["data"]["missions"] = []
     old_sleep = clock.sleep
 
     def reconnect(seconds):
@@ -1153,20 +766,18 @@ def test_run_restart_preserves_operation_ids_and_backoff(tmp_path):
     wire, clock = Wire(), RunClock()
     first = run_with_wire(store, plan, wire, clock, interval_seconds=30, max_passes=1)
     assert first["runner"]["status"] == "max_passes"
-    operation = first["hosts"]["bender"]["sessions"]["bender-conversation"]["operations"][
-        "resume:M1"
-    ]["request"]
+    operation = first["hosts"]["bender"]["sessions"]["bender-conversation"]["operations"]["reload"][
+        "request"
+    ]
     mutation_count = len(wire.mutations)
-    wire.progress = True
     wire.offline.clear()
-    wire.rows["beast"]["reply"]["data"]["missions"] = []
     result = run_with_wire(
         RolloutStore(store.root), plan, wire, clock, interval_seconds=30, max_passes=1
     )
     assert result["status"] == "complete"
     assert result["runner"]["passes"] == 2
     assert (
-        result["hosts"]["bender"]["sessions"]["bender-conversation"]["operations"]["resume:M1"][
+        result["hosts"]["bender"]["sessions"]["bender-conversation"]["operations"]["reload"][
             "request"
         ]
         == operation
@@ -1405,7 +1016,7 @@ def test_missing_native_reference_uses_verified_foreground_pid_without_mutating_
     original = foreground_fixture(wire)
     result = apply(store, plan, wire)
     state = result["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert state["status"] == "awaiting_progress"
+    assert state["status"] == "complete"
     assert state["native"]["agent_session"] is None
     assert original["agent_session"] is None
     assert state["identityProof"]["source"] == "verified_foreground_pid"
@@ -1528,7 +1139,7 @@ def test_custom_transcript_reference_uses_stable_foreground_proof(tmp_path, valu
     native["agent_session"] = {"kind": "path", "source": "pi", "value": value}
     result = apply(store, plan, wire)
     state = result["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert state["status"] == "awaiting_progress"
+    assert state["status"] == "complete"
     assert state["identityProof"]["source"] == "verified_foreground_pid"
     assert state["native"]["agent_session"] == native["agent_session"]
 
@@ -1554,13 +1165,7 @@ def test_changed_custom_reference_rejects_otherwise_valid_foreground_proof(tmp_p
     assert not wire.mutations
 
 
-def test_online_busy_ceiling_survives_controller_restart(tmp_path):
-    from herdr_engineering.fleet_rollout import RolloutStore
-
-    store, plan = setup_rollout(tmp_path)
-    wire, clock = Wire(), RunClock()
-    wire.offline.clear()
-    wire.rows["beast"]["reply"]["data"]["missions"] = []
+def keep_preparation_busy(wire):
     original = wire.maintenance
     attempts = []
 
@@ -1578,31 +1183,28 @@ def test_online_busy_ceiling_survives_controller_restart(tmp_path):
         return original(target, root, instance, request)
 
     wire.maintenance = permanently_busy
+    return attempts
+
+
+def test_online_busy_ceiling_survives_controller_restart(tmp_path):
+    from herdr_engineering.fleet_rollout import RolloutStore
+
+    store, plan = setup_rollout(tmp_path)
+    wire, clock = Wire(), RunClock()
+    wire.offline.clear()
+    attempts = keep_preparation_busy(wire)
     first = run_with_wire(store, plan, wire, clock, max_passes=3)
     assert first["runner"]["status"] == "max_passes"
     result = run_with_wire(RolloutStore(store.root), plan, wire, clock, max_passes=20)
     assert result["runner"]["status"] == "stalled"
     assert "8 unchanged online passes" in result["runner"]["reason"]
     assert len(attempts) == 9 and result["runner"]["passes"] == 9
-    assert wire.rows["bender"]["reply"]["data"]["missions"][0]["status"] == "BLOCKED"
-
-
-def test_online_awaiting_progress_stops_even_when_other_host_is_offline(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire, clock = Wire(), RunClock()
-    result = run_with_wire(store, plan, wire, clock, max_passes=20)
-    assert result["runner"]["status"] == "stalled"
-    assert result["runner"]["passes"] == 9
-    assert len([r for r in wire.calls if r["action"] == "resume"]) == 1
-    assert result["hosts"]["beast"]["status"] == "pending"
 
 
 def test_offline_only_retry_remains_exempt_until_reconnect(tmp_path):
     store, plan = setup_rollout(tmp_path)
     wire, clock = Wire(), RunClock()
     wire.offline.add("bender")
-    for row in wire.rows.values():
-        row["reply"]["data"]["missions"] = []
     original = clock.sleep
 
     def reconnect_after_ceiling(seconds):
@@ -1616,19 +1218,6 @@ def test_offline_only_retry_remains_exempt_until_reconnect(tmp_path):
     assert result["runner"]["passes"] == 13
 
 
-def test_named_future_wait_does_not_consume_online_stall_budget(tmp_path):
-    store, plan = setup_rollout(tmp_path)
-    wire, clock = Wire(), RunClock()
-    wire.rows["bender"]["reply"]["data"]["missions"][0]["namedWait"] = {
-        "action": "provider probe",
-        "nextActionAt": "2099-01-01T00:00:00Z",
-        "deadline": None,
-    }
-    result = run_with_wire(store, plan, wire, clock, max_passes=12)
-    assert result["runner"]["status"] == "max_passes"
-    assert result["hosts"]["bender"]["status"] == "complete"
-
-
 def test_online_stall_ceiling_is_configurable_and_validated(tmp_path):
     from herdr_engineering.cli import _build_parser
     from herdr_engineering.fleet_rollout import run_rollout
@@ -1639,6 +1228,7 @@ def test_online_stall_ceiling_is_configurable_and_validated(tmp_path):
     assert args.max_unchanged_online_passes == 2
     store, plan = setup_rollout(tmp_path)
     wire, clock = Wire(), RunClock()
+    keep_preparation_busy(wire)
     result = run_with_wire(store, plan, wire, clock, max_passes=10, max_unchanged_online_passes=2)
     assert result["runner"]["status"] == "stalled" and result["runner"]["passes"] == 3
     with pytest.raises(ValueError):
@@ -1676,12 +1266,11 @@ def test_identity_less_registration_is_retirable_by_the_operator(tmp_path):
     assert retired["settledBy"] == "operator"
     assert retired["retiredAt"]
     assert settled_plan["hosts"]["beast"]["retiredSessions"][0]["sessionId"] == "beast-conversation"
-    # Retiring the husk unblocks its host; the plan still waits on bender's own progress.
+    # Retiring the husk unblocks its host; both hosts are now settled.
     assert settled_plan["hosts"]["beast"]["status"] == "complete"
-    assert settled_plan["status"] == "pending"
+    assert settled_plan["status"] == "complete"
 
     # A later pass finishes for what it can prove, and keeps the retired entry visible.
-    wire.progress = True
     again = apply(store, plan, wire)
     assert again["hosts"]["beast"]["status"] == "complete"
     assert again["status"] == "complete"
@@ -1759,18 +1348,13 @@ def test_retired_registration_is_picked_back_up_when_its_identity_resolves(tmp_p
     assert retire_identityless(store, plan["id"])["retired"]
 
     wire.rows["beast"]["descriptor"]["instanceId"] = "beast-instance"
-    wire.progress = True
     result = apply(store, plan, wire)
     session = result["hosts"]["beast"]["sessions"]["beast-conversation"]
     assert session["unretiredAt"], "the wrong retirement is recorded, not silently forgotten"
-    assert session["status"] == "awaiting_progress", (
-        "it rejoined the rollout instead of staying retired"
-    )
+    assert session["status"] == "complete", "it rejoined the rollout instead of staying retired"
     assert session["instanceId"] == "beast-instance-new", "it was really driven through reload"
     assert result["hosts"]["beast"]["retiredSessions"] == []
     assert result["hosts"]["beast"]["status"] != "blocked"
-    # It stays in the rollout and keeps being driven from here; the fixture's progress clock
-    # predates this reload, so completion belongs to the completion tests, not to this one.
 
 
 def test_a_retired_session_does_not_stop_later_runner_passes(tmp_path):
@@ -1783,6 +1367,7 @@ def test_a_retired_session_does_not_stop_later_runner_passes(tmp_path):
 
     store, plan = setup_rollout(tmp_path)
     wire, clock = Wire(), RunClock()
+    keep_preparation_busy(wire)
     wire.offline.clear()
     wire.rows["beast"]["descriptor"]["instanceId"] = None
     apply(store, plan, wire)
@@ -1805,7 +1390,6 @@ def test_retired_sessions_do_not_consume_the_online_stall_budget(tmp_path):
     apply(store, plan, wire)
     retire_identityless(store, plan["id"])
 
-    wire.progress = True  # every live session has reached the target revision
     result = run_with_wire(store, plan, wire, clock, max_passes=10)
     assert result["runner"]["status"] != "stalled"
     assert result["status"] == "complete"
@@ -1883,7 +1467,7 @@ class HuskWire(Wire):
                         "pid": self.husk_pid,
                     },
                     "reachable": True,
-                    "reply": {"ok": True, "data": {"runtime": {}, "missions": []}},
+                    "reply": {"ok": True, "data": {"runtime": {}}},
                 }
             )
             if self.husk_duplicate:
@@ -1981,7 +1565,8 @@ def test_unretire_refills_pid_and_instance_with_the_real_values(tmp_path):
     assert state["unretiredAt"]
     assert state["pid"] == 77
     assert state["instanceId"].startswith("real-instance")
-    assert not state.get("error")
+    assert state["status"] == "bootstrap_required"
+    assert state["error"] == "unsupported session maintenance contract"
 
 
 def test_retire_identityless_exits_non_zero_while_sessions_remain_blocked(tmp_path):
@@ -2099,7 +1684,6 @@ def _host_result(tmp_path, changes, host_commit, *, stage_old=False, shallow=Tru
     runtime = wire.rows["bender"]["reply"]["data"]["runtime"]
     runtime["commit"] = revision
     runtime["hostCommit"] = {"old": world.old, "new": world.new}.get(host_commit, host_commit)
-    wire.rows["bender"]["reply"]["data"]["missions"] = []
     store = RolloutStore(tmp_path / "state")
     plan = create_rollout(
         store,
@@ -2242,8 +1826,6 @@ def _bender(report):
 def test_transient_unresponsive_row_keeps_a_complete_session_complete(tmp_path, no_backoff):
     store, plan = setup_rollout(tmp_path)
     wire = LoadedHostWire()
-    mission = wire.rows["bender"]["reply"]["data"]["missions"][0]
-    mission.update(status="COMPLETE", resumeEligible=False)
     done = apply(store, plan, wire)
     assert _bender(done)["status"] == "complete"
     wire.misses = wire.lists + 100
@@ -2267,7 +1849,7 @@ def test_transiently_unreachable_pending_session_is_not_blocked(tmp_path, no_bac
     assert "error" not in report["hosts"]["bender"]
     wire.misses = 0
     recovered = apply(store, plan, wire)
-    assert _bender(recovered)["status"] == "awaiting_progress"
+    assert _bender(recovered)["status"] == "complete"
 
 
 def test_two_reachable_rows_for_one_session_stay_blocked(tmp_path, no_backoff):
@@ -2285,7 +1867,7 @@ def test_in_pass_retry_recovers_when_the_second_list_succeeds(tmp_path):
     wire = LoadedHostWire(misses=1)
     report = apply(store, plan, wire)
     session = _bender(report)
-    assert session["status"] == "awaiting_progress"
+    assert session["status"] == "complete"
     assert "lastUnreachableAt" not in session
     assert wire.lists >= 2
 
@@ -2304,7 +1886,7 @@ def test_all_process_gone_rows_end_the_session_without_counting_a_success(tmp_pa
     # The same conversation answering again is picked back up.
     wire.misses = 0
     back = apply(store, plan, wire)
-    assert _bender(back)["status"] == "awaiting_progress"
+    assert _bender(back)["status"] == "complete"
 
 
 class VanishingWire(Wire):
@@ -2446,28 +2028,27 @@ def test_revived_session_restarts_maintenance_instead_of_reusing_old_receipts(
 # --- #844: convergence -------------------------------------------------------
 
 
-def test_interactive_busy_resume_skip_retries_next_pass(tmp_path):
+def test_interactive_busy_reload_skip_retries_next_pass(tmp_path):
     """A busy interactive session is a not-yet, not an operator blocker: the next pass
-    re-issues the resume with a fresh operation instead of parking the rollout blocked."""
+    re-issues the reload with a fresh operation instead of parking the rollout blocked."""
     store, plan = setup_rollout(tmp_path)
     wire = Wire()
     original = wire.maintenance
     attempts = []
 
     def interactive_busy_once(target, root, instance, request):
-        if request["action"] == "resume":
+        if request["action"] == "reload":
             attempts.append(request["operationId"])
             if len(attempts) == 1:
                 return {
                     "maintenance": {
                         "operationId": request["operationId"],
-                        "action": "resume",
+                        "action": "reload",
                         "status": "skipped",
                         "result": {
                             "status": "skipped",
                             "code": "INTERACTIVE_BUSY",
                             "reason": "interactive session is busy or idle state is unknown",
-                            "missionId": "M1",
                         },
                     }
                 }
@@ -2476,14 +2057,11 @@ def test_interactive_busy_resume_skip_retries_next_pass(tmp_path):
     wire.maintenance = interactive_busy_once
     first = apply(store, plan, wire)
     state = first["hosts"]["bender"]["sessions"]["bender-conversation"]
-    assert state["status"] in ("pending", "awaiting_progress")
+    assert state["status"] == "pending"
     assert state["status"] != "blocked"
     second = apply(store, plan, wire)
     assert len(attempts) == 2 and attempts[0] != attempts[1]
-    assert (
-        second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"]
-        == "awaiting_progress"
-    )
+    assert second["hosts"]["bender"]["sessions"]["bender-conversation"]["status"] == "complete"
 
 
 def test_bootstrap_required_records_operator_next_step(tmp_path):
@@ -2498,9 +2076,7 @@ def test_bootstrap_required_records_operator_next_step(tmp_path):
     assert SHA in next_step
     # The next step survives in durable state, not just in the report.
     reread = store.read(plan["id"])
-    assert (
-        reread["hosts"]["bender"]["sessions"]["bender-conversation"]["nextStep"] == next_step
-    )
+    assert reread["hosts"]["bender"]["sessions"]["bender-conversation"]["nextStep"] == next_step
 
 
 def _make_plan(store, revision, *, status, created_at, hosts=("bender",)):
@@ -2528,12 +2104,20 @@ def test_latest_unfinished_prefers_newest_and_skips_settled(tmp_path):
     assert latest_unfinished(store) is None  # no state directory at all
     rev_a = "1" * 40
     rev_b = "2" * 40
-    old_complete = _make_plan(store, rev_a, status="complete", created_at="2026-11-01T00:00:00+00:00")
-    old_abandoned = _make_plan(store, rev_a, status="abandoned", created_at="2026-11-05T00:00:00+00:00")
+    old_complete = _make_plan(
+        store, rev_a, status="complete", created_at="2026-11-01T00:00:00+00:00"
+    )
+    old_abandoned = _make_plan(
+        store, rev_a, status="abandoned", created_at="2026-11-05T00:00:00+00:00"
+    )
     newer = _make_plan(store, rev_b, status="pending", created_at="2026-11-10T00:00:00+00:00")
     assert latest_unfinished(store)["id"] == newer["id"]
-    other = _make_plan(store, store.read(newer["id"])["revision"], status="abandoned",
-                       created_at="2026-11-11T00:00:00+00:00")
+    other = _make_plan(
+        store,
+        store.read(newer["id"])["revision"],
+        status="abandoned",
+        created_at="2026-11-11T00:00:00+00:00",
+    )
     assert latest_unfinished(store)["id"] == newer["id"]
     plan = store.read(newer["id"])
     plan["status"] = "complete"
@@ -2677,15 +2261,19 @@ def test_prune_settled_deletes_only_old_settled_records(tmp_path):
     from herdr_engineering.fleet_rollout import RolloutStore, list_rollouts, prune_settled
 
     store = RolloutStore(tmp_path / "state")
-    old_complete = _make_plan(store, "a" * 39 + "b", status="complete",
-                              created_at="2026-10-01T00:00:00+00:00")
-    recent_complete = _make_plan(store, "a" * 39 + "c", status="complete",
-                                 created_at="2026-11-15T00:00:00+00:00")
-    old_pending = _make_plan(store, "a" * 39 + "d", status="pending",
-                             created_at="2026-10-01T00:00:00+00:00")
+    old_complete = _make_plan(
+        store, "a" * 39 + "b", status="complete", created_at="2026-10-01T00:00:00+00:00"
+    )
+    recent_complete = _make_plan(
+        store, "a" * 39 + "c", status="complete", created_at="2026-11-15T00:00:00+00:00"
+    )
+    old_pending = _make_plan(
+        store, "a" * 39 + "d", status="pending", created_at="2026-10-01T00:00:00+00:00"
+    )
     # A recently passed runner keeps an old plan alive.
-    old_runner = _make_plan(store, "a" * 39 + "e", status="complete",
-                            created_at="2026-10-01T00:00:00+00:00")
+    old_runner = _make_plan(
+        store, "a" * 39 + "e", status="complete", created_at="2026-10-01T00:00:00+00:00"
+    )
     plan = store.read(old_runner["id"])
     plan["runner"] = {"status": "complete", "lastPassAt": "2026-11-16T00:00:00+00:00"}
     store.write(plan)
@@ -2703,8 +2291,14 @@ def test_rollout_convergence_commands_are_registered():
 
     parser = _build_parser()
     assert parser.parse_args(["fleet", "rollout", "latest"]).rollout_command == "latest"
-    assert parser.parse_args(["fleet", "rollout", "abandon", "--id", "1" * 32]).rollout_command == "abandon"
-    assert parser.parse_args(["fleet", "rollout", "prune", "--older-than-days", "7"]).older_than_days == 7
+    assert (
+        parser.parse_args(["fleet", "rollout", "abandon", "--id", "1" * 32]).rollout_command
+        == "abandon"
+    )
+    assert (
+        parser.parse_args(["fleet", "rollout", "prune", "--older-than-days", "7"]).older_than_days
+        == 7
+    )
     # --pi-revision is optional: the pin is the fallback target.
     assert parser.parse_args(["fleet", "rollout", "plan"]).pi_revision is None
 
@@ -2741,8 +2335,7 @@ def test_rollout_convergence_handlers_are_wired(tmp_path, monkeypatch, capsys):
     assert code == 1 and "pi-rollout-revision" in out["error"]
 
     # A real unfinished plan is then found by latest, abandoned, and pruned.
-    plan = _make_plan(store, "3" * 40, status="pending",
-                      created_at="2026-10-01T00:00:00+00:00")
+    plan = _make_plan(store, "3" * 40, status="pending", created_at="2026-10-01T00:00:00+00:00")
     code, out = run("latest", "--state", state)
     assert code == 0 and out["id"] == plan["id"]
 
@@ -2802,9 +2395,7 @@ def test_apply_and_run_refuse_abandoned_rollouts(tmp_path):
 # ---- rollout correctness fixes ----------------------------------------------------------
 
 
-ANSIBLE_RECAP = (
-    "PLAY RECAP *****\nbender : ok=12 changed=1 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n"
-)
+ANSIBLE_RECAP = "PLAY RECAP *****\nbender : ok=12 changed=1 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n"
 
 
 def test_ansible_recap_unreachable_zero_is_not_an_offline_failure(tmp_path):
@@ -2853,8 +2444,8 @@ def _stale_predecessor_wire():
     dead["descriptor"].update(sessionId="bender-dead", pid=41, instanceId="bender-old")
     dead.update(reachable=False, error="session_process_gone", reply={})
     original = wire.sessions
-    wire.sessions = lambda target, root: original(target, root) + (
-        [copy.deepcopy(dead)] if target["host"] == "bender" else []
+    wire.sessions = lambda target, root: (
+        original(target, root) + ([copy.deepcopy(dead)] if target["host"] == "bender" else [])
     )
     wire.process_info = lambda target, pane: {
         "pane_id": pane,
@@ -3020,7 +2611,11 @@ def test_writable_by_others_state_directory_is_refused_on_every_path(tmp_path, m
     from herdr_engineering.fleet_rollout import RolloutStore, latest_unfinished, list_rollouts
 
     store = RolloutStore(root)
-    for call in (lambda: list_rollouts(store), lambda: latest_unfinished(store), lambda: store.lock().__enter__()):
+    for call in (
+        lambda: list_rollouts(store),
+        lambda: latest_unfinished(store),
+        lambda: store.lock().__enter__(),
+    ):
         with pytest.raises(ValueError, match="private, owned directory"):
             call()
     assert root.stat().st_mode & 0o777 == mode  # refused, not silently repaired
@@ -3089,7 +2684,9 @@ def test_dirty_managed_release_is_a_blocked_host_with_a_next_step(tmp_path):
     result = apply(store, plan, wire)
     state = result["hosts"]["bender"]
     assert state["status"] == "blocked"
-    assert "managed release is dirty: package.json, notes.txt; local work preserved" in state["error"]
+    assert (
+        "managed release is dirty: package.json, notes.txt; local work preserved" in state["error"]
+    )
     assert "nextStep" in state and "releases/" + SHA in state["nextStep"]
     from herdr_engineering.fleet_rollout import _automatic_blocker
 
@@ -3117,9 +2714,7 @@ def _predecessor(wire_mutator=None, *, dead_error="session_process_gone", **nati
     wire = _stale_predecessor_wire()
     original_native = wire.native
     if native_changes:
-        wire.native = lambda target: [
-            {**row, **native_changes} for row in original_native(target)
-        ]
+        wire.native = lambda target: [{**row, **native_changes} for row in original_native(target)]
     sessions = wire.sessions
 
     def with_error(target, root):
@@ -3194,9 +2789,7 @@ def test_stale_registration_whose_pane_runs_an_unreachable_live_pi_is_unproven(t
 @pytest.mark.parametrize(
     "processes", [[], [{"pid": 77, "name": "zsh"}]], ids=["empty_pane", "shell_only"]
 )
-def test_stale_registration_with_no_pi_process_in_the_pane_is_a_husk_and_ends(
-    tmp_path, processes
-):
+def test_stale_registration_with_no_pi_process_in_the_pane_is_a_husk_and_ends(tmp_path, processes):
     def husk(wire):
         wire.process_info = lambda target, pane: {
             "pane_id": pane,
@@ -3304,15 +2897,17 @@ def test_prune_keeps_the_settled_plans_that_cover_the_pinned_revision(tmp_path):
     from herdr_engineering.fleet_rollout import RolloutStore, delta_targets, prune_settled
 
     store = RolloutStore(tmp_path / "state")
-    full = _make_plan(store, SHA, status="complete", created_at="2026-08-01T00:00:00+00:00",
-                      hosts=("a", "b"))
-    redundant = _make_plan(store, SHA, status="complete", created_at="2026-08-02T00:00:00+00:00",
-                           hosts=("a",))
-    _make_plan(store, SHA, status="complete", created_at="2026-11-20T00:00:00+00:00",
-               hosts=("c",))
+    full = _make_plan(
+        store, SHA, status="complete", created_at="2026-08-01T00:00:00+00:00", hosts=("a", "b")
+    )
+    redundant = _make_plan(
+        store, SHA, status="complete", created_at="2026-08-02T00:00:00+00:00", hosts=("a",)
+    )
+    _make_plan(store, SHA, status="complete", created_at="2026-11-20T00:00:00+00:00", hosts=("c",))
     other = _make_plan(store, "d" * 40, status="complete", created_at="2026-08-01T00:00:00+00:00")
-    pruned = prune_settled(store, older_than_days=30, now=datetime(2026, 11, 24, tzinfo=UTC),
-                           keep_revisions={SHA})
+    pruned = prune_settled(
+        store, older_than_days=30, now=datetime(2026, 11, 24, tzinfo=UTC), keep_revisions={SHA}
+    )
     assert {p["id"] for p in pruned} == {redundant["id"], other["id"]}
     assert (store.root / (full["id"] + ".json")).exists()
     current = [{"host": h, "sshTarget": h, "port": 22, "local": False} for h in "abc"]
@@ -3321,3 +2916,51 @@ def test_prune_keeps_the_settled_plans_that_cover_the_pinned_revision(tmp_path):
     again = prune_settled(store, older_than_days=30, now=datetime(2026, 11, 24, tzinfo=UTC))
     assert {p["id"] for p in again} == {full["id"]}
     assert [t["host"] for t in delta_targets(store, SHA, current)] == ["a", "b"]
+
+
+def test_unknown_maintenance_capability_requires_operator_before_prepare(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    wire.rows["bender"]["reply"]["data"]["runtime"]["capabilities"].append("task.restore")
+    assert _bender(apply(store, plan, wire))["status"] == "bootstrap_required"
+    assert not wire.calls
+
+
+def test_current_runtime_acceptance_only_records_activation_evidence(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    data = wire.rows["bender"]["reply"]["data"]
+    runtime = data["runtime"]
+    data.clear()
+    data["runtime"] = {
+        **runtime,
+        "capabilities": ["runtime.describe", "runtime.prepare", "runtime.reload"],
+    }
+    session = _bender(apply(store, plan, wire))
+    assert session["status"] == "complete"
+    assert [call["action"] for call in wire.calls] == ["prepare", "reload"]
+    assert not any(isinstance(value, dict) and not value for value in session.values())
+
+
+def test_already_current_session_does_not_drain(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    wire.rows["bender"]["reply"]["data"]["runtime"]["commit"] = SHA
+    assert _bender(apply(store, plan, wire))["status"] == "complete"
+    assert not wire.calls
+
+
+def test_unsupported_contract_after_activation_is_not_accepted(tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(lambda data: data.update(unknownInventory=[]))
+    assert _bender(apply(store, plan, wire))["status"] == "bootstrap_required"
+    assert [call["action"] for call in wire.calls] == ["prepare", "reload"]
+
+
+def test_rollout_help_describes_the_supported_contract(capsys):
+    from herdr_engineering.cli import _build_parser
+
+    with pytest.raises(SystemExit) as exc:
+        _build_parser().parse_args(["fleet", "--help"])
+    assert exc.value.code == 0
+    assert "verified Pi session rollout" in capsys.readouterr().out

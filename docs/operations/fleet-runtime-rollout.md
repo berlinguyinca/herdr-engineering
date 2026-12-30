@@ -1,9 +1,8 @@
 # Fleet Pi runtime rollout
 
 `herdr-eng fleet rollout` pins one complete Pi commit and reconciles existing
-HerdR Pi sessions through staging, preparation, activation, and mission recovery.
-It uses structured Pi control requests. It never sends prompts, creates replacement
-missions, kills sessions, or clears an operator pause.
+HerdR Pi sessions through staging, preparation and verified activation.
+It uses structured Pi control requests and preserves conversations and operator pauses.
 
 ## Prepare and review
 
@@ -64,12 +63,12 @@ IDs do not count as progress. `--max-passes` limits passes for this invocation.
 Online sessions have a separate durable no-progress ceiling: after **8 unchanged
 online passes following the initial observation**, the controller stops with
 `runner.status=stalled` and identifies the session requiring review. This covers
-permanently busy preparation and resumed missions that never produce useful work.
+permanently busy preparation.
 The counter is per session, so another agent's progress cannot hide a stall, and
-controller restart does not reset it. The mission is neither canceled nor killed.
+controller restart does not reset it.
 `--max-unchanged-online-passes N` configures the threshold from 1 to 1000 (default 8).
 Offline observations do not consume or reset the budget; offline-only rollouts can
-keep retrying until reconnection. Verified named future waits remain accepted.
+keep retrying until reconnection.
 After correcting the reported cause, rerun the same pinned rollout; fresh meaningful
 evidence resets that session's budget.
 
@@ -94,15 +93,8 @@ Per-host work is serial so one rollout does not create a fleet build storm.
 Transport calls have timeouts; a stopped controller resumes from durable state.
 Requests are saved before sending and receipts are saved atomically with fsync.
 Typed failed receipts emitted with CLI exit code 1 are recorded as failures. A
-skipped `busy` outcome, `STALE_MISSION_FENCE` code, or `INTERACTIVE_BUSY` code
-proves no mutation occurred: the receipt is archived and the next pass can create
-one fresh request using the latest mission fences. The Pi runtime reports its
-not-yet conditions as `busy` (runtime not ready, mission planning or recovering,
-custody changed, no local resumable controller) and a busy interactive session as
-`INTERACTIVE_BUSY`; both are time, not operator attention, so they retry instead
-of blocking the rollout. Other skipped outcomes remain explicitly blocked until
-refreshed state proves operator intent or a terminal mission; they do not generate
-unbounded fresh recovery operations.
+skipped `busy` outcome or `INTERACTIVE_BUSY` code allows a fresh operation
+on the next pass. Other skipped outcomes require operator review.
 
 A session whose runtime activated but whose stable Host still runs an older
 release records `bootstrap_required` with a durable `nextStep`: restart the stable
@@ -180,25 +172,14 @@ siblings continue; the host cannot be reported complete.
 Already-current settled runtimes are inspected without preparation or draining, so
 idle, paused and terminal sessions keep accepting future work. The coordinator
 verifies both the loaded runtime commit and the stable Host commit
-against the pinned SHA. A successful reload receipt alone is insufficient. Current Pi
-Engineering releases have no missions, so their sessions are complete at that point. The
-rest of this paragraph and the next one apply only to missions, which sessions on older
-runtimes still report. A runtime that advertises `mission.resumeAfterMaintenance` must send
-its mission list; without one the session is `blocked`. Mission
-resume requests carry the original mission ID, revision and resumption generation.
-Explicitly paused and terminal missions are preserved. Eligible existing missions
-must exhibit a later meaningful-progress timestamp or a named future wait after
-activation; resume acknowledgment or a running status alone does not complete the
-rollout. An expired wait is re-evaluated on the next apply.
-
-The plan keeps the mission IDs a session last reported before its reload. If the activated
-runtime has no missions (no resume capability and no mission), the session's
-`retiredMissions` lists them as retired by the release, and later passes keep that record.
-If the runtime still has missions and one of them is gone, the session is
-`owned_mission_missing`.
+against the pinned SHA. A successful reload receipt alone is insufficient.
+A session must report the current Pi status fields and exactly the maintenance
+capabilities `runtime.describe`, `runtime.prepare` and `runtime.reload`.
+An unsupported contract before or after activation requires operator review.
+Saved operations outside preparation and reload block the rollout.
 
 The plan retains native terminal/session identity, Pi PID and instance, requests,
-attempt counts, receipts, loaded provenance and progress evidence. A disappeared
+attempt counts, receipts, loaded provenance and activation evidence. A disappeared
 previously discovered session prevents complete coverage. A host with no discoverable
 Pi agents remains coverage-unverified rather than silently succeeding.
 
@@ -206,8 +187,6 @@ Pi agents remains coverage-unverified rather than silently succeeding.
 
 - `pending`: a host is offline, staging is unavailable, or an operation is running.
   Restore connectivity and repeat `apply` with the same ID and SHA.
-- `awaiting_progress`: the release is loaded but useful mission work has not yet
-  been observed. Continue monitoring; the coordinator does not manufacture progress.
 - `activation_unverified`: Pi acknowledged reload but still reports old or pending
   code. Inspect the saved activation receipt and Pi host diagnostics.
 - `bootstrap_required`: a session lacks maintenance capabilities, or its stable Host
@@ -235,11 +214,10 @@ Pi agents remains coverage-unverified rather than silently succeeding.
   session stays `bootstrap_required`.
 - `blocked`: identity, protocol, revision, or coverage evidence was rejected.
   Inspect the per-host error and per-session receipt. An uncertain request is never
-  replaced with a fresh resume against a different mission revision.
+  replaced with a new operation while the original outcome is unknown.
 
-Existing sessions without the new control API need this explicit first bootstrap.
-An unreachable machine remains pending on the original immutable release. Operator
-pauses survive maintenance and do not count as a mission recovery failure.
+Existing sessions without the current control API need a controlled bootstrap.
+An unreachable machine remains pending on the original immutable release.
 
 ## Registrations with no instance identity
 
@@ -283,8 +261,8 @@ which says nothing about the sessions. A session with no reachable row is classi
 the rollout open, and does not consume the online stall budget. It is never a success. The host
 lists such sessions in `endedSessions`, and the session keeps `endedAt` and `note`, so a report
 can tell "updated" from "exited". If the same conversation answers again (possibly in a new process on an old runtime), the
-next pass restarts it as a fresh `discovered` session: prepare, reload and resume receipts,
-`prepared`, `loaded`, `missions` and `hostAcceptance` from the old process are discarded and
+next pass restarts it as a fresh `discovered` session: prepare and reload receipts,
+`prepared`, `loaded` and `hostAcceptance` from the old process are discarded and
 only `previousIncarnations` (pid, instanceId, endedAt, last status) is kept for the report. A discovered session that is unreachable (not exited) and
 absent from the native inventory is treated as transient, not as a missing-session blocker.
 

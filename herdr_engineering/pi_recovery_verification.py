@@ -19,7 +19,7 @@ INTERACTIVE_STATES = {
 
 
 def _pending_operation(entry):
-    for key in ("resume", "reload", "prepare"):
+    for key in ("reload", "prepare"):
         operation = entry.get("operations", {}).get(key)
         if (
             operation
@@ -68,7 +68,7 @@ def _operation_status(entry, target, transport):
             and current.get("runtime", {}).get("pending") is False
         )
     # Do not change entry.status, identity or operation requests: even a successful
-    # reload receipt is not mission progress and does not authorize automatic replay.
+    # reload receipt is not session progress and does not authorize automatic replay.
     entry["verification"] = verification
 
 
@@ -226,20 +226,20 @@ def verify_recovery(
                         _operation_status(entry, target, transport)
                     elif (
                         original_status in INTERACTIVE_STATES
-                        and entry.get("missionFence") == []
-                        and entry.get("request", {}).get("action") != "resume"
+                        and plan.get("recoveryMode") == "session"
+                        and not entry.get("request")
                     ):
                         _interactive_status(entry, target, transport)
                     else:
                         entry["verification"] = {
                             "state": "manual_pending",
-                            "reason": "typed mission or uncertain submission needs separate authoritative reconciliation",
+                            "reason": "older plan or uncertain submission needs separate authoritative reconciliation",
                         }
                 except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
                     if (
                         original_status in INTERACTIVE_STATES
-                        and entry.get("missionFence") == []
-                        and entry.get("request", {}).get("action") != "resume"
+                        and plan.get("recoveryMode") == "session"
+                        and not entry.get("request")
                     ):
                         entry["status"] = "verification_unknown"
                     entry["verification"] = {

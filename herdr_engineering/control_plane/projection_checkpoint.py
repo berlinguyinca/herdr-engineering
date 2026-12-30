@@ -18,6 +18,7 @@ from .projection_store import CheckpointInvalid
 from .stream_policy import COMPACT_TYPES as COMPACT_TYPES
 from .stream_policy import CORE_TYPES
 
+# NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # Projection schema version (W3). The stable build identity for projection
 # checkpoints: bump ONLY when the reducers or the capsule format change in a
 # way that alters restored state. See

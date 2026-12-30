@@ -12,7 +12,6 @@ import uuid
 from pathlib import Path
 
 from .fleet_rollout import (
-    MISSION_RESUME,
     PiTransport,
     RolloutStore,
     _foreground_identity,
@@ -21,17 +20,15 @@ from .fleet_rollout import (
     _rows,
     _target,
     inventory_targets,
+    supported_runtime,
 )
 
 CONTINUE = (
     "Continue the previously requested unfinished work after the inference outage. "
-    "Resume existing mission IDs from this conversation; do not create duplicate missions. "
     "First reconcile the existing transcript and completed tool actions; do not repeat "
     "completed side effects. Preserve operator pauses, cancellations and approval gates."
 )
 IDENTITY = ("paneId", "terminalId", "sessionId", "instanceId", "pid", "birth", "uid")
-MISSION_MODEL_RESUME = "mission.resume.selected-model.v1"
-TERMINAL = {"DONE", "COMPLETE", "COMPLETED", "CANCELLED", "CANCELED"}
 
 
 class EvidenceError(ValueError):
@@ -59,7 +56,7 @@ def error_code(error):
         return error.code
     codes = {
         "session/process ownership changed": "session_identity_changed",
-        "owned mission state changed since planning": "mission_fence_changed",
+        "unsupported session control contract": "session_contract_changed",
         "conversation changed since recovery planning": "conversation_changed",
         "no compatible model passed live tool-call probe": "no_healthy_compatible_model",
         "foreground PID does not identify exactly one live Pi control instance": "control_instance_unavailable_or_ambiguous",
@@ -131,7 +128,7 @@ class RecoveryTransport(PiTransport):
         return result
 
     def sessions(self, target, root):
-        # The stock CLI uses a 1.5s status timeout; owned mission refresh can take longer.
+        # The stock CLI uses a 1.5s status timeout; session discovery can take longer.
         script = "import {pathToFileURL} from 'node:url'; const m=await import(pathToFileURL(process.argv[1]+'/src/sessionControl/SessionControl.ts').href); console.log(JSON.stringify(await m.queryAllSessions(undefined,{fullStatus:true,timeoutMs:20000,concurrency:32})));"
         key = json.dumps([target, root], sort_keys=True)
         if self._plan_cache is not None and key in self._plan_cache:
@@ -216,7 +213,7 @@ class RecoveryTransport(PiTransport):
             "agentStatus": agent.get("agent_status"),
             "currentTool": data.get("currentTool"),
             "runtime": data.get("runtime", {}),
-            "missions": _reported_missions(data),
+            "sessionControl": supported_runtime(data),
             "sourceRoot": root,
             "installedCommit": Path(root).name,
         }
@@ -249,14 +246,6 @@ class RecoveryTransport(PiTransport):
         return reply["result"]
 
 
-def _reported_missions(data):
-    """Only a runtime without mission support may send neither field; anything else must be the runtime's own list."""
-    if "missions" not in data and "missionSource" not in data:
-        capabilities = (data.get("runtime") or {}).get("capabilities") or []
-        return None if {MISSION_RESUME, MISSION_MODEL_RESUME} & set(capabilities) else []
-    return data.get("missions") if data.get("missionSource") == "runtime" else None
-
-
 def refresh_interactive(transport, target, entry, current, save, sleep):
     """SDK reload preserves original flags/tools; adopt only a same-process new handler."""
     expected = entry["identity"]
@@ -266,7 +255,7 @@ def refresh_interactive(transport, target, entry, current, save, sleep):
         if (
             any(fresh.get(k) != expected[k] for k in IDENTITY if k != "instanceId")
             or fresh.get("lastAssistantId") != entry["baseline"]
-            or fresh.get("missions") != []
+            or fresh.get("sessionControl") is not True
             or fresh.get("currentTool")
             or fresh.get("agentStatus") not in ("idle", "done")
             or fresh.get("runtime", {}).get("interactiveIdle") is False
@@ -309,26 +298,9 @@ def exclusion(item, *, allow_upgrade=False):
         return "runtime reports active interactive work"
     if any(item.get(k) is None for k in IDENTITY):
         return "missing identity proof"
-    missions = item.get("missions")
-    if not isinstance(missions, list) or any(not isinstance(m, dict) for m in missions):
-        return "owned mission inventory unavailable"
-    if any(m.get("operatorPaused") is True or m.get("status") in TERMINAL for m in missions):
-        return "operator-paused or terminal mission preserved"
-    if missions and (
-        len(missions) != 1
-        or missions[0].get("resumeEligible") is not True
-        or missions[0].get("operatorPaused") is not False
-    ):
-        return "mission ownership or resume eligibility is ambiguous"
-    mission_outage = bool(
-        missions
-        and re.search(
-            r"inference|provider|llm|model.*(?:unavailable|not.found|timeout)|stream.*error|capacity|429|503|502",
-            str(missions[0].get("lastError", "")),
-            re.I,
-        )
-    )
-    if item.get("failure") != "inference" and not mission_outage:
+    if item.get("sessionControl") is not True:
+        return "unsupported session control contract"
+    if item.get("failure") != "inference":
         return "no current inference-outage failure evidence"
     if type(item.get("requiredContext")) is not int or item["requiredContext"] <= 0:
         return "model context requirements unavailable"
@@ -338,12 +310,6 @@ def exclusion(item, *, allow_upgrade=False):
             and item.get("runtime", {}).get("commit") != item["installedCommit"]
         ):
             return "loaded runtime needs upgrade before recovery"
-        if missions and MISSION_MODEL_RESUME not in item.get("runtime", {}).get(
-            "capabilities", []
-        ):
-            return "loaded runtime lacks exact mission model recovery capability"
-        if missions and item.get("runtime", {}).get("interactiveIdle") is not True:
-            return "runtime has not attested interactive idleness"
     return None
 
 
@@ -360,32 +326,14 @@ def compatible(item):
     ]
 
 
-def mission_fence(item):
-    missions = item.get("missions")
-    if not isinstance(missions, list) or any(not isinstance(m, dict) for m in missions):
-        return None
-    return [
-        {
-            key: m.get(key)
-            for key in (
-                "id",
-                "revision",
-                "resumptionGeneration",
-                "operatorPaused",
-                "resumeEligible",
-                "status",
-            )
-        }
-        for m in missions
-    ]
-
-
 def proof(item):
     return {k: item[k] for k in IDENTITY}
 
 
 def _fresh(transport, target, item, *, settled=True):
     current = transport.observe(target, item["paneId"])
+    if current.get("sessionControl") is not True:
+        raise ValueError("unsupported session control contract")
     if proof(current) != item["identity"]:
         raise ValueError("session/process ownership changed")
     if settled and (
@@ -394,8 +342,6 @@ def _fresh(transport, target, item, *, settled=True):
         or current.get("operatorPausedUI") is True
     ):
         raise ValueError("current runtime or UI reports active/paused work")
-    if settled and mission_fence(current) != item.get("missionFence", []):
-        raise ValueError("owned mission state changed since planning")
     if settled and current.get("lastAssistantId") != item["baseline"]:
         raise ValueError("conversation changed since recovery planning")
     if settled and (
@@ -431,7 +377,14 @@ def _create_plan(store, targets, *, transport, progress, revision, inventory):
     if revision is not None and (not re.fullmatch(r"[0-9a-f]{40}", revision) or inventory is None):
         raise ValueError("upgrade requires an immutable 40-character revision and fleet inventory")
     transport = transport or RecoveryTransport()
-    plan = {"id": uuid.uuid4().hex, "schema": 1, "status": "planned", "sessions": [], "hosts": {}}
+    plan = {
+        "id": uuid.uuid4().hex,
+        "schema": 1,
+        "status": "planned",
+        "recoveryMode": "session",
+        "sessions": [],
+        "hosts": {},
+    }
     if revision:
         plan.update(
             desiredRevision=revision, revision=revision, inventory=str(Path(inventory).resolve())
@@ -459,7 +412,6 @@ def _create_plan(store, targets, *, transport, progress, revision, inventory):
                     entry.update(
                         identity=proof(observed),
                         baseline=observed.get("lastAssistantId"),
-                        missionFence=mission_fence(observed),
                         requirements={
                             key: observed.get(key)
                             for key in ("requiredContext", "requiresVision", "requiresReasoning")
@@ -492,10 +444,7 @@ def _key(entry, target):
                 target,
                 entry["identity"]["sessionId"],
                 entry["baseline"],
-                [
-                    (m.get("id"), m.get("resumptionGeneration"))
-                    for m in entry.get("missionFence", [])
-                ],
+                [],  # Preserve the existing interactive recovery journal key.
             ],
             sort_keys=True,
         ).encode()
@@ -560,7 +509,7 @@ def upgrade_session(plan, entry, current, target, root, transport, save, now, sl
         if (
             proof(fresh) != expected
             or fresh.get("lastAssistantId") != entry["baseline"]
-            or mission_fence(fresh) != entry.get("missionFence", [])
+            or fresh.get("sessionControl") is not True
             or exclusion(fresh, allow_upgrade=True)
         ):
             raise ValueError("session no longer eligible for runtime maintenance")
@@ -577,7 +526,7 @@ def upgrade_session(plan, entry, current, target, root, transport, save, now, sl
             if (
                 any(observed.get(k) != expected[k] for k in IDENTITY if k != "instanceId")
                 or observed.get("lastAssistantId") != entry["baseline"]
-                or mission_fence(observed) != entry.get("missionFence", [])
+                or observed.get("sessionControl") is not True
             ):
                 raise ValueError("maintenance polling identity changed")
             if key == "reload":
@@ -598,7 +547,7 @@ def upgrade_session(plan, entry, current, target, root, transport, save, now, sl
     if (
         any(fresh.get(k) != expected[k] for k in IDENTITY if k != "instanceId")
         or fresh.get("lastAssistantId") != entry["baseline"]
-        or mission_fence(fresh) != entry.get("missionFence", [])
+        or fresh.get("sessionControl") is not True
         or fresh.get("runtime", {}).get("commit") != plan["desiredRevision"]
         or fresh.get("runtime", {}).get("pending") is not False
         or fresh.get("runtime", {}).get("interactiveIdle") is not True
@@ -633,6 +582,8 @@ def apply_recovery(
         stage = stage_pi_runtime
     with store.lock():
         plan = store.read(run_id)
+        if plan.get("recoveryMode") != "session":
+            raise ValueError("unsupported recovery mode; create a new recovery plan")
         journal = store.journal()
         # An interrupted attempt has an unknown completion time: start a fresh cooldown.
         if journal.get("inFlight"):
@@ -718,106 +669,26 @@ def apply_recovery(
                         or not transport.probe(target, model)
                     ):
                         raise ValueError("upgraded runtime/model no longer eligible")
-                missions = current["missions"]
-                if missions:
-                    mission = missions[0]
-                    if any(
-                        type(mission.get(k)) is not int
-                        for k in ("revision", "resumptionGeneration")
-                    ):
-                        raise ValueError("mission ownership fence unavailable")
-                    request = {
-                        "operationId": uuid.uuid4().hex,
-                        "action": "resume",
-                        "expectedInstanceId": current["instanceId"],
-                        "expectedCommit": current["runtime"].get("commit"),
-                        "missionId": mission["id"],
-                        "expectedRevision": mission["revision"],
-                        "expectedResumptionGeneration": mission["resumptionGeneration"],
-                        "selectedModel": {"provider": "metabolomics", "id": model["id"]},
-                    }
-                    entry["request"] = request
-                    store.write(plan)
-                    _fresh(transport, target, entry)
-                    entry["instanceId"] = current["instanceId"]
-                    fields = {
-                        k: v
-                        for k, v in request.items()
-                        if k not in ("operationId", "action", "expectedInstanceId")
-                    }
-                    receipt = _operation(
-                        plan,
-                        entry,
-                        "resume",
-                        "resume",
-                        fields,
-                        transport,
-                        target,
-                        current["sourceRoot"],
-                        lambda: store.write(plan),
+                transport.command(target, entry["paneId"], "/model metabolomics/" + model["id"])
+                sleep(0.5)
+                current = _fresh(transport, target, entry, settled=False)
+                if current.get("modelPicker") is True:
+                    current = refresh_interactive(
+                        transport, target, entry, current, lambda: store.write(plan), sleep
                     )
-                    request = entry["operations"]["resume"]["request"]
-                    entry["request"] = request
-                    deadline = now() + 35
-                    while receipt["status"] == "running" and now() < deadline:
-                        sleep(1)
-                        observed = _fresh(transport, target, entry, settled=False)
-                        entry["instanceId"] = observed["instanceId"]
-                        receipt = _operation(
-                            plan,
-                            entry,
-                            "resume",
-                            "resume",
-                            fields,
-                            transport,
-                            target,
-                            current["sourceRoot"],
-                            lambda: store.write(plan),
-                        )
-                    entry["receipt"] = receipt
-                    if receipt["status"] == "running":
-                        entry.update(
-                            status="maintenance_running",
-                            reason="native operation is still running; poll its receipt before taking further action",
-                        )
-                        continue
-                    outcome = receipt.get("result", {})
-                    if (
-                        receipt.get("operationId") != request["operationId"]
-                        or receipt.get("action") != "resume"
-                        or receipt.get("status") != "succeeded"
-                        or outcome.get("status") != "resumed"
-                        or outcome.get("missionId") != mission["id"]
-                        or outcome.get("selectedModel") != request["selectedModel"]
-                    ):
-                        raise ValueError("exact-model mission resume not acknowledged")
-                    entry["receipt"] = receipt
-                else:
                     transport.command(target, entry["paneId"], "/model metabolomics/" + model["id"])
                     sleep(0.5)
                     current = _fresh(transport, target, entry, settled=False)
-                    if current.get("modelPicker") is True:
-                        current = refresh_interactive(
-                            transport, target, entry, current, lambda: store.write(plan), sleep
-                        )
-                        transport.command(
-                            target, entry["paneId"], "/model metabolomics/" + model["id"]
-                        )
-                        sleep(0.5)
-                        current = _fresh(transport, target, entry, settled=False)
-                        if current.get("modelScopeBlocked") is True:
-                            raise ValueError("model picker scope excludes selected model")
-                    if current.get("modelAck") not in (model["id"], "metabolomics/" + model["id"]):
-                        raise ValueError("exact model acknowledgement unavailable; inspect pane")
-                    if (
-                        current.get("model") != model["id"]
-                        or current.get("provider") != "metabolomics"
-                    ):
-                        raise ValueError("model/provider switch not verified in native transcript")
-                    if exclusion(current):
-                        raise ValueError("session eligibility changed during model switch")
-                    _fresh(transport, target, entry)
-                    transport.command(target, entry["paneId"], CONTINUE)
+                    if current.get("modelScopeBlocked") is True:
+                        raise ValueError("model picker scope excludes selected model")
+                if current.get("modelAck") not in (model["id"], "metabolomics/" + model["id"]):
+                    raise ValueError("exact model acknowledgement unavailable; inspect pane")
+                if current.get("model") != model["id"] or current.get("provider") != "metabolomics":
+                    raise ValueError("model/provider switch not verified in native transcript")
+                if exclusion(current):
+                    raise ValueError("session eligibility changed during model switch")
+                _fresh(transport, target, entry)
+                transport.command(target, entry["paneId"], CONTINUE)
                 _fresh(transport, target, entry, settled=False)
                 entry["status"] = "accepted"
                 entry["reason"] = (

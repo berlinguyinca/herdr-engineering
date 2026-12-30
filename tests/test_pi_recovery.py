@@ -41,7 +41,7 @@ class Wire:
             "currentTool": None,
             "sourceRoot": "/release",
             "runtime": {"commit": "a" * 40, "pending": False},
-            "missions": [],
+            "sessionControl": True,
             "failure": "inference",
             "model": "old",
             "requiredContext": 131072,
@@ -105,8 +105,8 @@ def test_plan_is_read_only(tmp_path):
         {"agentStatus": "blocked"},
         {"failure": None},
         {"promptReady": False},
-        {"missions": [{"operatorPaused": True}]},
-        {"missions": [{"status": "DONE"}]},
+        {"operatorPausedUI": True},
+        {"sessionControl": False},
         {"currentTool": "bash"},
     ],
 )
@@ -285,16 +285,6 @@ def test_read_only_default_cli():
     assert args.recovery_command == "plan"
 
 
-def test_mission_without_exact_model_capability_never_changes_model(tmp_path):
-    wire, store, _ = setup(tmp_path)
-    wire.state["missions"] = [
-        {"id": "mission", "status": "BLOCKED", "resumeEligible": True, "operatorPaused": False}
-    ]
-    plan = create_plan(store, [TARGET], transport=wire)
-    apply(wire, store, plan)
-    assert wire.events == []
-
-
 @pytest.mark.parametrize(
     "tool_results",
     [
@@ -356,45 +346,6 @@ def test_forked_transcript_is_not_inferred_from_tail():
         ]
         is None
     )
-
-
-def test_exact_model_mission_resume_uses_typed_fence_without_prompt(tmp_path):
-    wire, store, _ = setup(tmp_path)
-    wire.state["runtime"]["capabilities"] = ["mission.resume.selected-model.v1"]
-    wire.state["runtime"]["interactiveIdle"] = True
-    wire.state["missions"] = [
-        {
-            "id": "mission",
-            "status": "BLOCKED",
-            "resumeEligible": True,
-            "operatorPaused": False,
-            "revision": 12,
-            "resumptionGeneration": 2,
-        }
-    ]
-    requests = []
-
-    def maintenance(target, root, instance, request):
-        requests.append(request)
-        return {
-            "maintenance": {
-                "operationId": request["operationId"],
-                "action": "resume",
-                "status": "succeeded",
-                "result": {
-                    "status": "resumed",
-                    "missionId": "mission",
-                    "selectedModel": request["selectedModel"],
-                },
-            }
-        }
-
-    wire.maintenance = maintenance
-    plan = create_plan(store, [TARGET], transport=wire)
-    assert apply(wire, store, plan)["sessions"][0]["status"] == "accepted"
-    assert not wire.events
-    assert requests[0]["selectedModel"] == {"provider": "metabolomics", "id": "working"}
-    assert requests[0]["expectedRevision"] == 12
 
 
 def test_short_native_model_ack_requires_provider_proof(tmp_path):
@@ -543,24 +494,6 @@ def test_working_ui_does_not_count_as_empty_idle_editor(monkeypatch):
     assert pi_recovery_host.screen("default", "w1:p1")["promptReady"] is False
 
 
-def test_owned_mission_outage_evidence_does_not_need_interactive_error(tmp_path):
-    wire, store, _ = setup(tmp_path)
-    wire.state["failure"] = None
-    wire.state["runtime"]["capabilities"] = ["mission.resume.selected-model.v1"]
-    wire.state["runtime"]["interactiveIdle"] = True
-    wire.state["missions"] = [
-        {
-            "id": "m",
-            "status": "BLOCKED",
-            "resumeEligible": True,
-            "operatorPaused": False,
-            "lastError": "inference provider unavailable",
-        }
-    ]
-    plan = create_plan(store, [TARGET], transport=wire)
-    assert plan["sessions"][0]["status"] == "eligible"
-
-
 def test_read_only_plan_requires_managed_context(tmp_path, monkeypatch):
     monkeypatch.delenv("HERDR_ENV", raising=False)
     with pytest.raises(ValueError, match="Herdr"):
@@ -649,28 +582,18 @@ def test_upgrade_never_overrides_completed_or_paused_evidence(tmp_path):
     wire.state.update(installedCommit="b" * 40, failure=None)
     plan = create_plan(store, [TARGET], transport=wire)
     assert plan["sessions"][0]["reason"] == "no current inference-outage failure evidence"
-    wire.state["missions"] = [{"operatorPaused": True}]
+    wire.state["operatorPausedUI"] = True
     plan = create_plan(store, [TARGET], transport=wire)
-    assert plan["sessions"][0]["reason"] == "operator-paused or terminal mission preserved"
+    assert plan["sessions"][0]["reason"] == "current UI reports an operator pause"
 
 
 @pytest.mark.parametrize("async_reply", [False, True, "gap", "transport_gap"])
-def test_opted_in_upgrade_is_fenced_before_exact_mission_resume(tmp_path, monkeypatch, async_reply):
+def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkeypatch, async_reply):
     from herdr_engineering import pi_recovery
 
     wire, store, _ = setup(tmp_path)
     revision = "b" * 40
     root = "/home/me/.local/share/herdr-engineering/pi/releases/" + revision
-    wire.state["missions"] = [
-        {
-            "id": "mission",
-            "status": "BLOCKED",
-            "resumeEligible": True,
-            "operatorPaused": False,
-            "revision": 12,
-            "resumptionGeneration": 2,
-        }
-    ]
     wire.host = lambda *args, **kwargs: {"root": root}
     requests = []
     receipts = {}
@@ -703,14 +626,12 @@ def test_opted_in_upgrade_is_fenced_before_exact_mission_resume(tmp_path, monkey
         if request["action"] == "reload":
             wire.state["runtime"].update(
                 commit=revision,
-                capabilities=["mission.resume.selected-model.v1"],
+                capabilities=["runtime.describe", "runtime.prepare", "runtime.reload"],
                 interactiveIdle=True,
             )
             wire.state.update(installedCommit=revision, instanceId="reloaded-instance")
             gap_pending = async_reply == "gap"
-        result = {"status": "ready" if request["action"] == "prepare" else "resumed"}
-        if request["action"] == "resume":
-            result.update(missionId="mission", selectedModel=request["selectedModel"])
+        result = {"status": "ready" if request["action"] == "prepare" else "loaded"}
         receipt = {
             "maintenance": {
                 "operationId": request["operationId"],
@@ -720,7 +641,7 @@ def test_opted_in_upgrade_is_fenced_before_exact_mission_resume(tmp_path, monkey
             }
         }
         receipts[request["operationId"]] = receipt
-        if async_reply and request["action"] in ("reload", "resume"):
+        if async_reply and request["action"] == "reload":
             return {
                 "maintenance": {
                     "operationId": request["operationId"],
@@ -739,44 +660,10 @@ def test_opted_in_upgrade_is_fenced_before_exact_mission_resume(tmp_path, monkey
     report = apply(wire, store, plan)
     assert report["sessions"][0]["status"] == "accepted"
     mutations = [r for r in requests if r["action"] != "status"]
-    assert [r["action"] for r in mutations] == ["prepare", "reload", "resume"]
+    assert [r["action"] for r in mutations] == ["prepare", "reload"]
     assert mutations[1]["sourceRoot"] == root
-    assert mutations[2]["expectedInstanceId"] == "reloaded-instance"
-    assert not wire.events
-
-
-def test_new_owned_mission_after_planning_blocks_even_upgrade(tmp_path):
-    wire, store, plan = setup(tmp_path)
-    wire.state["missions"] = [
-        {
-            "id": "new",
-            "status": "BLOCKED",
-            "resumeEligible": True,
-            "operatorPaused": False,
-            "lastError": "inference timeout",
-            "revision": 1,
-            "resumptionGeneration": 0,
-        }
-    ]
-
-    def unexpected(*args):
-        raise AssertionError("new mission must not receive maintenance")
-
-    wire.maintenance = unexpected
-    wire.state["runtime"].update(
-        capabilities=["mission.resume.selected-model.v1"], interactiveIdle=True
-    )
-    apply(wire, store, plan)
-    assert not wire.events
-
-
-@pytest.mark.parametrize("missions", [None, [None], ["not-a-mission"], {}])
-def test_unavailable_or_malformed_mission_inventory_is_excluded(tmp_path, missions):
-    wire, store, _ = setup(tmp_path)
-    wire.state["missions"] = missions
-    plan = create_plan(store, [TARGET], transport=wire)
-    assert plan["sessions"][0]["status"] == "excluded"
-    assert not wire.events
+    assert len(wire.events) == 2
+    assert wire.events[0][1] == "/model metabolomics/working"
 
 
 def test_explicit_run_combines_plan_and_apply(tmp_path, monkeypatch, capsys):
@@ -843,12 +730,12 @@ def test_side_panel_preserves_empty_editor_but_not_draft(monkeypatch):
 
     from herdr_engineering import pi_recovery_host
 
-    text = "────────────│ Mission\n            │ sidebar\n────────────│ status"
+    text = "────────────│ Session\n            │ sidebar\n────────────│ status"
     monkeypatch.setattr(
         subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(args, 0, text, "")
     )
     assert pi_recovery_host.screen("default", "w1:p1")["promptReady"] is True
-    text = "────────────│ Mission\nuser draft  │ sidebar\n────────────│ status"
+    text = "────────────│ Session\nuser draft  │ sidebar\n────────────│ status"
     assert pi_recovery_host.screen("default", "w1:p1")["promptReady"] is False
 
 
@@ -905,9 +792,9 @@ def test_native_observation_refreshes_only_target_control(planning):
             "data": {
                 **descriptor,
                 "currentTool": None,
-                "missionSource": "runtime",
-                "missions": [],
-                "runtime": {},
+                "runtime": {
+                    "capabilities": ["runtime.describe", "runtime.prepare", "runtime.reload"]
+                },
             },
         },
     }
@@ -952,28 +839,6 @@ def test_native_observation_refreshes_only_target_control(planning):
     wire = NativeWire()
     assert wire.observe(TARGET, "w1:p1")["sessionId"] == "session1"
     assert wire.target_reads == 1
-
-
-@pytest.mark.parametrize(
-    ("data", "expected"),
-    [
-        ({}, []),  # a Pi Engineering release without missions
-        ({"missionSource": "runtime", "missions": []}, []),
-        ({"missionSource": "runtime", "missions": [{"id": "M1"}]}, [{"id": "M1"}]),
-        ({"missionSource": "snapshot", "missions": []}, None),
-        ({"missionSource": "runtime"}, None),
-        ({"missions": []}, None),
-        ({"runtime": {"capabilities": ["session.reload"]}}, []),
-        ({"runtime": {"capabilities": None}}, []),
-        # a runtime that supports missions must send its list; a missing one is not "none"
-        ({"runtime": {"capabilities": ["mission.resumeAfterMaintenance"]}}, None),
-        ({"runtime": {"capabilities": ["mission.resume.selected-model.v1"]}}, None),
-    ],
-)
-def test_only_a_runtime_without_mission_support_may_leave_out_the_mission_fields(data, expected):
-    from herdr_engineering.pi_recovery import _reported_missions
-
-    assert _reported_missions(data) == expected
 
 
 def test_native_transcript_path_disambiguates_only_with_matching_header(tmp_path, monkeypatch):
@@ -1085,11 +950,20 @@ def _node_imports_typescript() -> bool:
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "m.ts").write_text("export const x: number = 1;\n")
         probe = "import {pathToFileURL} from 'node:url'; await import(pathToFileURL(process.argv[1]).href);"
-        return subprocess.run(["node", "--input-type=module", "-e", probe, str(Path(d) / "m.ts")],
-                              capture_output=True, timeout=30).returncode == 0
+        return (
+            subprocess.run(
+                ["node", "--input-type=module", "-e", probe, str(Path(d) / "m.ts")],
+                capture_output=True,
+                timeout=30,
+            ).returncode
+            == 0
+        )
 
 
-@pytest.mark.skipif(not _node_imports_typescript(), reason="this host's node cannot import .ts files (needs type stripping)")
+@pytest.mark.skipif(
+    not _node_imports_typescript(),
+    reason="this host's node cannot import .ts files (needs type stripping)",
+)
 def test_target_lookup_preserves_native_default_legacy_root_discovery(tmp_path):
     from herdr_engineering.pi_recovery import RecoveryTransport
 
@@ -1141,7 +1015,7 @@ def test_sidebar_cannot_hide_busy_or_approval_evidence(monkeypatch, sidebar):
 
     from herdr_engineering import pi_recovery_host
 
-    text = "────────────│ Mission\n            │ " + sidebar + "\n────────────│ status"
+    text = "────────────│ Session\n            │ " + sidebar + "\n────────────│ status"
     monkeypatch.setattr(
         subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(args, 0, text, "")
     )
@@ -1185,3 +1059,20 @@ def test_incomplete_stream_termination_is_recoverable_only_without_unreconciled_
     result = transcript_metadata(entries, config)
     assert result["failure"] is None
     assert result["failureEvidence"] == "unreconciled_tool_calls"
+
+
+def test_pre_session_recovery_plan_is_readable_but_cannot_issue_commands(tmp_path):
+    wire, store, plan = setup(tmp_path)
+    plan.pop("recoveryMode", None)
+    store.write(plan)
+    assert store.read(plan["id"])["status"] == "planned"
+    with pytest.raises(ValueError, match="new recovery plan"):
+        apply(wire, store, plan)
+    assert not wire.events
+
+
+def test_runtime_contract_change_after_probe_stops_model_switch(tmp_path):
+    wire, store, plan = setup(tmp_path)
+    wire.change_on_probe = {"sessionControl": False}
+    apply(wire, store, plan)
+    assert not wire.events
