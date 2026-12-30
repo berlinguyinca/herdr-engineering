@@ -1,0 +1,201 @@
+"""Atomic watcher admission on an isolated PostgreSQL database."""
+
+import asyncio
+import time
+from dataclasses import replace
+
+import asyncpg
+import pytest
+
+from herdr_engineering.control_plane import policy_classes as pc
+from herdr_engineering.control_plane.watcher_admission import Action, Envelope, WatcherGate
+from tests.control_plane.test_inspector_write_modes import database as private_database
+
+database = private_database
+
+
+def target(*, limit=3, price=1):
+    start = time.time() - 60
+    policy = pc.PolicyClass(
+        name="restart-local",
+        action_types=("restart_session",),
+        scope=pc.Scope(services=("pi-launcher",)),
+        ceiling=pc.Ceiling(10),
+        window=pc.TimeWindow(3600, start),
+        created_by="operator",
+        created_at=start,
+        state=pc.STATE_ACTIVE,
+        project="agar",
+    )
+    return Envelope(
+        "pi-launcher", "agent-one", "agar", Action.RESTART_SESSION, policy, price, limit, 21600
+    )
+
+
+def test_parallel_cap_survives_new_clients_and_replays(database):
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    dsn = f"postgresql://t@/postgres?host={socket}"
+    rule = target()
+
+    async def attempt(n):
+        client = await asyncpg.connect(dsn)
+        try:
+            return await WatcherGate(client).reserve(rule, f"attempt-{n}")
+        finally:
+            await client.close()
+
+    async def race():
+        return await asyncio.gather(*(attempt(i) for i in range(8)))
+
+    results = run(race())
+    assert sum(r.admitted for r in results) == 3
+    assert {r.reason for r in results if not r.admitted} == {"cap_exhausted"}
+    assert not any(r.admitted for r in run(race()))
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_attempt")) == 3
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == 1
+
+
+def test_stop_revokes_existing_authority_and_release_never_restores_it(database):
+    _, conn, run = database
+    rule = target()
+    gate = WatcherGate(conn)
+    attempt = run(gate.reserve(rule, "before"))
+    assert attempt.admitted and run(gate.current(attempt.attempt_id))
+    assert run(gate.set_stop(True, actor="operator"))["stopped"]
+    assert not run(gate.current(attempt.attempt_id))
+    assert run(gate.reserve(rule, "during")).reason == "emergency_stop"
+    assert not run(gate.set_stop(False, actor="operator", expected_generation=1))["stopped"]
+    assert not run(gate.current(attempt.attempt_id))
+    assert not run(gate.reserve(rule, "before")).admitted
+    assert run(gate.reserve(rule, "after")).admitted
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_stop_audit")) == 2
+
+
+def test_policy_bound_spend_and_repeated_failure_are_not_bypassed(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = target(limit=10, price=4)
+    assert run(gate.reserve(replace(rule, project="other"), "wrong")).reason == "outside_policy"
+    assert (
+        run(gate.reserve(replace(rule, action=Action.REQUEUE_JOB), "wrong-action")).reason
+        == "outside_policy"
+    )
+    first = run(gate.reserve(rule, "one"))
+    second = run(gate.reserve(rule, "two"))
+    assert first.admitted and second.admitted
+    assert run(gate.reserve(rule, "three")).reason == "outside_policy"
+    for row in (first, second):
+        run(gate.finish(row.attempt_id, failure_code="launcher_failed"))
+    assert run(gate.reserve(rule, "four")).reason == "repeated_failure"
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == 1
+    with pytest.raises(ValueError):
+        run(gate.finish(first.attempt_id, failure_code="other"))
+
+
+def test_authenticated_stop_and_owner_only_release(database):
+    import hashlib
+    import json
+    import secrets
+    import threading
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from herdr_engineering.control_plane.api import ControlPlaneServer
+    from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}")
+    repo = ControlPlaneRepo()
+    load_into(repo, source)
+    owner, operator, viewer = (secrets.token_hex(32) for _ in range(3))
+    owner_id = "key:" + hashlib.sha256(owner.encode()).hexdigest()[:12]
+    server = ControlPlaneServer(
+        repo,
+        api_keys={owner: "operator", operator: "operator", viewer: "viewer"},
+        watcher_stop_owner=owner_id,
+        port=0,
+    )
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    server.wait_until_ready()
+
+    def call(key, body=None):
+        request = Request(
+            f"http://127.0.0.1:{server.port}/api/v1/watchers/stop",
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json", "X-API-Key": key},
+        )
+        try:
+            with urlopen(request, timeout=4) as response:
+                return response.status, json.load(response)
+        except HTTPError as error:
+            return error.code, json.load(error)
+
+    try:
+        assert call("invalid")[0] in (401, 403)
+        assert call(viewer)[1]["stopped"] is False
+        assert call(viewer, {"stopped": True})[0] == 403
+        assert call(operator, {"stopped": True})[1]["stopped"] is True
+        assert call(operator, {"stopped": False, "generation": 1})[0] == 403
+        assert call(owner, {"stopped": False, "generation": 0})[0] == 409
+        assert call(owner, {"stopped": False, "generation": 1})[1]["generation"] == 2
+        assert call(owner, {"stopped": True, "actor": "other"})[0] == 400
+        assert not call(viewer)[1]["stopped"]
+        assert run(conn.fetchval("SELECT count(*) FROM watcher_stop_audit")) == 2
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        source.close()
+
+
+def test_repeat_stops_unfinished_work_and_fails_closed_for_actor_changes(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = target(limit=5)
+    rows = [run(gate.reserve(rule, f"incident-{n}")) for n in range(3)]
+    for row in rows[:2]:
+        run(gate.finish(row.attempt_id, failure_code="same"))
+    assert not run(gate.current(rows[2].attempt_id))
+    assert (
+        run(gate.reserve(replace(rule, agent="other"), "different-agent")).reason
+        == "repeated_failure"
+    )
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"limit": 0},
+        {"limit": False},
+        {"window_seconds": 0},
+        {"window_seconds": float("nan")},
+        {"estimated_cost": None},
+        {"estimated_cost": float("inf")},
+        {"action": "restart_session"},
+        {"agent": " "},
+        {"project": "../project"},
+    ],
+)
+def test_invalid_envelope_is_never_an_unbounded_default(patch):
+    with pytest.raises(ValueError):
+        replace(target(), **patch)
+
+
+def test_no_charge_for_replay_and_expired_window_allows_a_new_attempt(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = target(limit=1)
+    first = run(gate.reserve(rule, "same"))
+    assert run(gate.reserve(rule, "same")).reason == "duplicate"
+    run(
+        conn.execute(
+            """UPDATE watcher_attempt SET admitted_at=clock_timestamp()-interval '7 hours',
+                        expires_at=clock_timestamp()-interval '6 hours' WHERE attempt_id=$1""",
+            first.attempt_id,
+        )
+    )
+    assert not run(gate.current(first.attempt_id))
+    assert run(gate.reserve(rule, "after-window")).admitted

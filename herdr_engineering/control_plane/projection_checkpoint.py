@@ -30,6 +30,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
+# NO_STATE_CHANGE: watcher permissions are stored separately and never enter the journal replay.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
