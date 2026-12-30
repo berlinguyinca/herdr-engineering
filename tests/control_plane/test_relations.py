@@ -286,3 +286,17 @@ def test_qualified_project_includes_bare_names_with_verified_origins():
     )
     result = relations.related(repo, "project", "github.com/org/app")
     assert _ids(result, "pr") == {"p"}
+
+
+def test_project_hostname_must_agree_with_bare_record_evidence():
+    repo = ControlPlaneRepo()
+    repo.upsert_review("r", repository="org/app", pull_request_number=7)
+    repo.upsert_pull_request("p", repository="github.com/org/app", number=7)
+    repo.upsert_pull_request("bare", repository="org/app", number=8)
+    assert relations.related(repo, "project", "other.test/org/app") is None
+
+
+def test_review_alone_can_identify_project():
+    repo = ControlPlaneRepo()
+    repo.upsert_review("r", repository="github.com/org/app", pull_request_number=7)
+    assert _ids(relations.related(repo, "project", "github.com/org/app"), "review") == {"r"}

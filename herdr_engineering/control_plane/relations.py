@@ -220,7 +220,15 @@ def related(repo, kind, entity_id, *, now_llm=True):
             return bool(
                 a
                 and b
-                and (a[0] and b[0] or (not partial and len(origins[a[1]]) <= 1))
+                and (
+                    a[0]
+                    and b[0]
+                    or (
+                        not partial
+                        and len(origins[a[1]]) <= 1
+                        and (not (a[0] or b[0]) or (a[0] or b[0]) in origins[a[1]])
+                    )
+                )
                 and review_refs.same_repository(left, right)
             )
 
@@ -359,7 +367,8 @@ def related(repo, kind, entity_id, *, now_llm=True):
 
         rows = [r for r in runs if str(r.get("provider_repo_id")) == entity_id or belongs(r)]
         prs = [p for p in pulls if belongs(p)]
-        if not (mine or rows or prs):
+        project_reviews = [r for r in reviews if belongs(r)]
+        if not (mine or rows or prs or project_reviews):
             return None
         for s in mine:
             c.add("agents", _session_item(s))
@@ -367,9 +376,8 @@ def related(repo, kind, entity_id, *, now_llm=True):
             c.add("ci", _ci_item(row))
         for p in prs:
             c.add("pr", _pr_item(p))
-        for review in reviews:
-            if matches(review.get("repository"), entity_id):
-                c.add("review", _review_item(review))
+        for review in project_reviews:
+            c.add("review", _review_item(review))
 
     out = {
         "kind": kind,
