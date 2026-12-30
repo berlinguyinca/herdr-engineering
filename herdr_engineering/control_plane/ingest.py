@@ -53,9 +53,19 @@ def _git_identity(payload):
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url")
     advertised = [payload[k] for k in fields if payload.get(k) is not None]
     host = _origin(payload.get("forge_host"))
-    identities = {canonical_repository("https://" + value.strip() if _qualified(value, host) else value,
-                                       forge_host=payload.get("forge_host"))
-                  for value in advertised}
+    # An absolute transport URL resolves the case where the first
+    # namespace has exactly the same spelling as the forge itself.
+    anchors = {canonical_repository(value) for value in advertised
+               if isinstance(value, str) and ("://" in value or "@" in value)}
+    identities = set()
+    for value in advertised:
+        if _qualified(value, host):
+            nested = canonical_repository("https://" + host + "/" + value.strip())
+            value = "https://" + value.strip()
+            if nested and nested in anchors:
+                identities.add(nested)
+                continue
+        identities.add(canonical_repository(value, forge_host=payload.get("forge_host")))
     if None in identities or len(identities) > 1:
         raise ValueError("repository identity must identify one explicit forge repository")
     commit_sha = payload.get("commit_sha")

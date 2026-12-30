@@ -273,3 +273,10 @@ def test_internal_origin_also_owner_with_trailing_slash():
     view["repos"][0] = {"id": 1, "repository": "git/app/", "forge_host": "git"}
     view["pipelines"]["1"][0]["repository"] = "git/app/"
     assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id": "s"}]
+
+
+def test_absolute_clone_disambiguates_repeated_internal_forge_namespace():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session", "s", {"forge_host": "git", "repository_id": "git/sub/app",
+                              "clone_url": "https://git/git/sub/app.git", "commit_sha": SHA}))
+    assert repo.get_session("s")["repository_id"] == "git/git/sub/app"
