@@ -1356,3 +1356,16 @@ def test_spend_does_not_include_previous_window():
 
 def test_timestamp_overflow_refuses_execution():
     assert pc.evaluate([cls()], request(), spend=charges(), at=10**400).outcome == pc.FALLBACK
+
+
+@pytest.mark.parametrize("reader", ["spend", "spend_now"])
+def test_all_ledger_readers_require_window_coverage(reader):
+    policy = make(window=pc.TimeWindow(seconds=7200, started_at=T0))
+    ledger = pc.SpendLedger(25, 3600)
+    ledger.record(policy.name, 25, T0)
+    assert (
+        pc.evaluate(
+            [policy], request(estimated_cost=1), spend=getattr(ledger, reader), at=T0 + 4000
+        ).outcome
+        == pc.FALLBACK
+    )

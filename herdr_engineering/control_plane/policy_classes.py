@@ -459,8 +459,8 @@ class SpendLedger:
         window_seconds: float | None = None,
         started_at: float | None = None,
     ) -> None:
-        """``cap`` is the ceiling this ledger enforces against and ``window_seconds`` the rolling length of the
-        window; both are required. A ledger with neither is a free-for-all, and a free-for-all is not a control."""
+        """Record spend over a rolling window. The cap is metadata.
+        Pass any lower authoritative ceiling to evaluate through spend_caps."""
         if cap is None:
             raise PolicyClassError("cap is required: an unknown ceiling is not an unlimited one")
         if window_seconds is None:
@@ -507,6 +507,14 @@ class SpendLedger:
         if at is None:
             return 0.0
         now = _instant(at, "at")
+        if since is not None:
+            since = _instant(since, "since")
+            if (
+                since > now
+                or since < now - self.window_seconds
+                or (self.started_at is not None and since < self.started_at)
+            ):
+                raise PolicyClassError("spend history does not cover this policy window")
         total = sum(
             (
                 Fraction(str(v))
@@ -526,10 +534,6 @@ class SpendLedger:
 
     def spend_now(self, class_name: str, *, at: float, since: float) -> float:
         """The shape ``evaluate`` calls: spend for one class at one instant."""
-        if since < at - self.window_seconds or (
-            self.started_at is not None and since < self.started_at
-        ):
-            raise PolicyClassError("spend history does not cover this policy window")
         return self.spend(class_name, at, since=since)
 
 
