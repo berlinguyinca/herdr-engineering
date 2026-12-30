@@ -14,7 +14,7 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo  # noqa: E402
 
 RECORDS = [{"memory_id": f"mock-{i:02}", "bank_id": "herdr-engineering-facts", "revision": 1 + i % 3, "kind": "fact",
             "status": "verified" if i % 2 else "candidate", "text": f"MOCK memory {i}: example fact for the UI test",
-            "provenance": {"session_id": "mock-session", "mission_id": "mock-mission", "host_id": "mock-host", "harness_id": "claude",
+            "provenance": {"session_id": "mock-session", "host_id": "mock-host", "harness_id": "claude",
                            "evidence_refs": ["handoff:mock-handoff"]}} for i in range(25)]
 
 
