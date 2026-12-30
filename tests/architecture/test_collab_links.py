@@ -228,3 +228,20 @@ def test_status_only_primary_cannot_read_or_create_annotations(w):
     w.s.set_workspace_grants(w.alice,w.room,w.workspace["link_id"],{"grants":["status"]})
     assert code(link,w,w.alice) == 404
     assert not w.s.architecture_links(w.bob,w.room)["links"]
+
+
+def test_host_aliases_are_consistent_for_grant_session_and_snapshot(w):
+    w.crepo._host_aliases = {"h1":"h1.example.test"}
+    assert link(w,w.alice)["link_id"]
+    assert w.s.architecture_links(w.bob,w.room)["links"]
+
+
+def test_architecture_grant_needs_verified_primary_and_tracks_demotion(w):
+    for body in ({"host":"h1","workspace_id":"other"},{"host":"unknown","workspace_id":"unknown","is_primary":True}):
+        assert code(w.s.link_workspace,w.alice,w.room,{**body,"grants":["architecture"]})==403
+    lid = w.workspace["link_id"]
+    assert w.s.authorize_workspace(w.bob,w.room,lid,"architecture")
+    w.s.set_workspace_primary(w.alice,w.room,lid,{"primary":False})
+    assert code(w.s.authorize_workspace,w.bob,w.room,lid,"architecture") == 403
+    assert code(w.s.set_workspace_grants,w.alice,w.room,lid,{"grants":["architecture"]}) == 403
+    assert code(link,w,w.bob)==404
