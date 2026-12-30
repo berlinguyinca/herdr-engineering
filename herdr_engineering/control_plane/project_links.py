@@ -166,7 +166,9 @@ def _identities(record, *, inventory=None):
                 and raw.startswith(record["forge_host"] + "/") and canonical_repository("https://" + raw)):
             # A normalized ID may contain an actual .git suffix, percent
             # escapes or a port that was nondefault on its original transport.
-            absolute = raw
+            absolute = raw.strip("/")
+            if absolute.startswith("github.com/"):
+                absolute = absolute.lower()
         if absolute:
             if "://" in raw or raw.startswith("//") or "@" in raw:
                 transports.add(absolute)

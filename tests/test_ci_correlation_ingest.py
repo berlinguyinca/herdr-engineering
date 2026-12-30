@@ -457,3 +457,12 @@ def test_repeated_annotation_does_not_collapse_an_inventory_only_id(source):
     for _ in range(3):
         view = annotate_ci(view,repo)
         assert not view["pipelines"]["1"][0]["related_sessions"]
+
+
+@pytest.mark.parametrize("slug",["github.com/Owner/App","github.com/owner/app/"])
+def test_qualified_inventory_with_host_still_normalizes_github_owner(slug):
+    repo=ControlPlaneRepo()
+    repo.upsert_session("s",repository_id="github.com/owner/app",commit_sha=SHA)
+    view=ci_view()
+    view["repos"][0]={"id":1,"forge_host":"github.com","repository_id":slug}
+    assert annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
