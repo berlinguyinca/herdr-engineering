@@ -12,10 +12,10 @@ const ROUTES=appRoutes();
 
 const service={service_id:'svc-1',name:'web',host_id:'h-1',status:'running',kind:'service',observed_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'};
 // One body that satisfies every view's response validator (lists empty, objects well-formed).
-const OK={projects:[],folders:[],assistants:[],items:[],groups:[],snapshots:[],analyses:[],artifacts:[],versions:[],publications:[],nodes:[],edges:[],workspaces:[],missions:[],sessions:[],services:[service],hosts:[],activities:[],events:[],timeline:[],available:true,reviews:[],
+const OK={projects:[],folders:[],assistants:[],items:[],groups:[],snapshots:[],analyses:[],artifacts:[],versions:[],publications:[],nodes:[],edges:[],workspaces:[],sessions:[],services:[service],hosts:[],activities:[],events:[],timeline:[],available:true,reviews:[],
  repositories:[],issues:[],counts:{},pagination:{},status:'ready',components:[],summary:{},reports:[],pipelines:[],samples:[],
  total:0,completed:0,completion_rate:0,by_stage:{},models:{},total_sessions:0,healthy:0,unavailable:0,
- mission_id:'m-1',session_id:'s-1',host_id:'h-1',title:'Mission',display_name:'Agent'};
+ session_id:'s-1',host_id:'h-1',title:'Agent',display_name:'Agent'};
 
 const chips=page=>page.evaluate(()=>[...document.querySelectorAll('#view herdr-freshness')].map(c=>({state:c.dataset.state,text:c.textContent,last:c._last})));
 
@@ -33,7 +33,7 @@ test('every route shows exactly one chip that turns red when the API fails',asyn
 
 test('every route touches its chip fresh when the API answers',async()=>{
  for(const hash of ROUTES)await withPage(async(page,base)=>{
-  await boot(page,base,hash,p=>decodeURIComponent(p)==='/api/v1/missions/pi:msn-1'?{__status:404,json:{error:'not found'}}:OK);
+  await boot(page,base,hash,p=>OK);
   await until(async()=>(await chips(page)).some(c=>c.last!=null),`fresh chip on ${hash}`,25000);
   const all=await chips(page);
   assert.equal(all.length,1,`${hash}: one chip, got ${all.length}`);
@@ -43,12 +43,10 @@ test('every route touches its chip fresh when the API answers',async()=>{
 });
 
 test('a multi-source page stays red while one source fails, and recovers when it answers',async()=>{
- for(const [hash,failing] of [['/overview','/api/v1/hosts'],['/topology','/api/v1/hosts'],['/ci','/api/v1/ci'],['/herd','/api/v1/missions'],['/missions','/api/v1/missions']])
+ for(const [hash,failing] of [['/overview','/api/v1/hosts'],['/topology','/api/v1/hosts'],['/ci','/api/v1/ci'],['/herd','/api/v1/sessions']])
   await withPage(async(page,base)=>{
    let broken=true;
-   // Only a session with a historical reference needs the second source.
-   const ok=hash==='/herd'?{...OK,sessions:[{session_id:'legacy',mission_key:'pi:msn-1',status:'active'}]}:OK;
-   await boot(page,base,hash,p=>p===failing&&broken?{__status:500,json:{error:'one source down'}}:ok);
+   await boot(page,base,hash,p=>p===failing&&broken?{__status:500,json:{error:'one source down'}}:OK);
    await until(async()=>(await chips(page))[0]?.state==='error',`red chip on ${hash}`,25000);
    // Healthy sources keep answering on their own polls; the failing one must keep the chip red.
    for(let i=0;i<3;i++){await page.clock.runFor(6000);await sleep(80);assert.equal((await chips(page))[0].state,'error',`${hash} stays red`);}
@@ -58,13 +56,6 @@ test('a multi-source page stays red while one source fails, and recovers when it
    await until(async()=>(await chips(page))[0]?.state==='fresh',`${hash} recovers`,25000);
   });
 });
-
-test('a Pi mission whose live activity fails turns red',async()=>withPage(async(page,base)=>{
- await boot(page,base,'/missions/pi%3Amsn-1',p=>decodeURIComponent(p)==='/api/v1/missions/pi:msn-1'?{__status:404,json:{error:'not found'}}:p.includes('activity')?{__status:500,json:{error:'telemetry down'}}:OK);
- await until(async()=>(await chips(page))[0]?.state==='error','red chip',25000);
- assert.equal((await chips(page)).length,1);
- assert.match((await chips(page))[0].text,/telemetry down/);
-}));
 
 test('the GitHub chip shows sync status, stale, partial and deferred repositories',async()=>withPage(async(page,base)=>{
  let snapshot={status:'partial',stale:true,partial:true,deferred_repos:['acme/a','acme/b']};

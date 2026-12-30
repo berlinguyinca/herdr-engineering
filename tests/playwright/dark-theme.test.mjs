@@ -14,25 +14,21 @@ import {appRoutes} from './helpers/routes.mjs';
 const ROUTES=appRoutes();
 const MIN_CONTRAST=4.5;
 
-const session=i=>({session_id:`s-${i}`,display_name:`Agent ${i}`,agent_role:`Role ${i}`,host_id:'h-1',status:i%2?'running':'blocked',cwd:'/work/app',updated_at:T0,last_activity:T0,mission_id:'m-1'});
+const session=i=>({session_id:`s-${i}`,display_name:`Agent ${i}`,agent_role:`Role ${i}`,host_id:'h-1',status:i%2?'running':'blocked',cwd:'/work/app',updated_at:T0,last_activity:T0});
 const service=i=>({service_id:`svc-${i}`,service_name:`Service ${i}`,name:`svc-${i}`,host_id:'h-1',status:['healthy','degraded','down'][i%3],kind:'service',updated_at:T0,observed_at:T0,catalog:{scope:'herdr'}});
 const host=i=>({host_id:`h-${i}`,host_name:`h-${i}`,status:i%2?'healthy':'degraded',last_seen:T0,updated_at:T0,drift:i%2===0});
-const mission=i=>({mission_id:`m-${i}`,title:`Mission ${i}`,status:['EXECUTING','BLOCKED','DONE'][i%3],stage:'review',updated_at:T0,created_at:T0});
-const event=i=>({event_id:`e${i}`,sequence:i,event_type:['MissionStageChanged','SessionStatusChanged','ServiceHealthChanged'][i%3],entity_type:'mission',entity_id:'m-1',source_timestamp:T0,payload:{title:'Mission 1',status:'failed'}});
+const event=i=>({event_id:`e${i}`,sequence:i,event_type:['SessionUpdated','SessionStatusChanged','ServiceHealthChanged'][i%3],entity_type:'session',entity_id:'s-1',source_timestamp:T0,payload:{title:'Agent 1',status:'failed'}});
 const ago=ms=>new Date(Date.parse(T0)-ms).toISOString();
 const run=(n,state)=>({provider_repo_id:7,provider_url:'https://ci.example',repository:'org/app',run_number:n,state,branch:n%2?'main':'dev',created_at:ago(3600000+n*60000),started_at:ago(3500000+n*60000),finished_at:state==='running'||state==='queued'?null:ago(3000000+n*60000),updated_at:ago(1000)});
 const RUNS=[run(1,'success'),run(2,'failure'),run(3,'running'),run(4,'queued'),run(5,'success')];
-const projection=n=>({contract_version:1,mission_key:`pi:M${n}`,host_id:'h-1',observed_at:T0,snapshot_at:T0,activity_snapshot_at:T0,connection:'connected',
- mission:{id:`M${n}`,title:`Pi mission ${n}`,status:'EXECUTING'},freshness:{state:'live',age_seconds:1,stale_after_seconds:3600,disconnect_after_seconds:7200},
- activity:{health:'active',currentActivity:{summary:`Working ${n}`}}});
 const ids=k=>Array.from({length:k},(_,i)=>i+1);
 
-const BASE={mission_id:'m-1',session_id:'s-1',host_id:'h-1',host_name:'h-1',title:'Mission 1',display_name:'Agent 1',updated_at:T0,created_at:T0,stage:'review',status:'ready'};
+const BASE={session_id:'s-1',host_id:'h-1',host_name:'h-1',title:'Agent 1',display_name:'Agent 1',updated_at:T0,created_at:T0,stage:'review',status:'ready'};
 // One body every view accepts with lists empty (the "empty" state).
-const EMPTY={projects:[],assistants:[],items:[],groups:[],snapshots:[],analyses:[],artifacts:[],versions:[],publications:[],nodes:[],edges:[],...BASE,missions:[],sessions:[],services:[],hosts:[],activities:[],events:[],timeline:[],available:true,reviews:[],repositories:[],issues:[],
+const EMPTY={projects:[],assistants:[],items:[],groups:[],snapshots:[],analyses:[],artifacts:[],versions:[],publications:[],nodes:[],edges:[],...BASE,sessions:[],services:[],hosts:[],activities:[],events:[],timeline:[],available:true,reviews:[],repositories:[],issues:[],
  counts:{},pagination:{},components:[],summary:{},reports:[],pipelines:[],samples:[],total:0,completed:0,completion_rate:0,by_stage:{},models:{},
  total_sessions:0,healthy:0,unavailable:0,sessions_detail:[]};
-const FULL={...EMPTY,assistants:[{assistant_id:'assistant-1',name:'Helper',status:'ready',enabled:true,model_policy:'auto',persona:'helpful',instructions:'Help with current work.'}],missions:ids(4).map(mission),sessions:ids(4).map(session),services:ids(4).map(service),hosts:ids(3).map(host),
+const FULL={...EMPTY,assistants:[{assistant_id:'assistant-1',name:'Helper',status:'ready',enabled:true,model_policy:'auto',persona:'helpful',instructions:'Help with current work.'}],sessions:ids(4).map(session),services:ids(4).map(service),hosts:ids(3).map(host),
  events:ids(6).map(event),total:12,completed:5,completion_rate:42,by_stage:{review:2,done:5,blocked:1},total_sessions:4,healthy:3,unavailable:1,
  models:{'qwen-27b':{requests:12,tokens:3400}}};
 
@@ -44,8 +40,6 @@ function populated(p){
    return snap({revision:1,projects_sync:{status:'ready'},projects:[project],project,
     items:[{item_id:'item-1',project_id:'PVT_1',type:'ISSUE',status_option:'todo',status:'Todo',title:'Improve dashboard',position:0}]});
   }
-  case '/api/v1/mission-activity':return {activities:[projection(1),projection(2)]};
-  case '/api/v1/missions/pi:msn-1':return {__status:404,json:{error:'not found'}};
   case '/api/v1/ci':return {available:true,status:'connected',pipelines:{'org/app':RUNS}};
   case '/api/v1/ci/history':return {available:true,status:'ready',repos:[{id:7,provider_url:'https://ci.example',repository:'org/app',default_branch:'main'}],pipelines:RUNS,coverage:{}};
   case '/api/v1/ci/pipeline':return {provider_url:'https://ci.example',pipeline:{...run(3,'running'),commit:'a'.repeat(40),can_retry:true,can_cancel:false,
@@ -71,7 +65,7 @@ function populated(p){
 const STATES={
  loading:()=>({__hang:true}),
  error:()=>({__status:500,json:{error:'backend down'}}),
- empty:p=>p==='/api/v1/missions/pi:msn-1'?{__status:404,json:{error:'not found'}}:p.startsWith('/api/v1/collab/')?(p==='/api/v1/collab/rooms'?{rooms:[]}:{}):EMPTY,
+ empty:p=>p.startsWith('/api/v1/collab/')?(p==='/api/v1/collab/rooms'?{rooms:[]}:{}):EMPTY,
  populated,
 };
 

@@ -124,8 +124,6 @@ test('hosts: the fleet matrix header is sticky and a cell that starts to differ 
 function overviewApi(s){
  return p=>{
   if(p==='/api/v1/sessions')return {sessions:structuredClone(s.sessions)};
-  if(p==='/api/v1/mission-activity')return {activities:[]};
-  if(p==='/api/v1/missions')return {missions:[]};
   if(p==='/api/v1/services')return {services:[]};
   if(p==='/api/v1/hosts')return {hosts:[]};
   if(p==='/api/v1/fleet/inventory')return {hosts:[],components:[],summary:{drifted:0,missing:0}};

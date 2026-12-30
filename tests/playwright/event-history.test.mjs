@@ -10,8 +10,8 @@ test('recorded history pages independently and preserves an older page through l
       document.body.innerHTML = '<div id="events"></div><input aria-label="Other input">';
       window.newEvents = false;
       const event = index => ({event_id: `e${index}`, sequence: index,
-        entity_type: 'mission', entity_id: 'pi:mission', event_type: 'MissionCreated',
-        payload: {title: index === 6 ? '<img src=x onerror=alert(1)>' : `Event ${index}`}});
+        entity_type: 'session', entity_id: 'pi:session', event_type: 'SessionStarted',
+        payload: {agent_role: index === 6 ? '<img src=x onerror=alert(1)>' : `Event ${index}`}});
       window.requests = [];
       const client = {request: async (url, options) => {
         window.requests.push({url, signal: Boolean(options.signal)});
@@ -20,7 +20,7 @@ test('recorded history pages independently and preserves an older page through l
         if (query.get('limit') === '1') return {events: [event(window.newEvents ? 7 : 6)]};
         return {events: (window.newEvents ? [5, 6, 7] : [4, 5, 6]).map(event), has_more: true, next_cursor: 'older'};
       }};
-      window.historyView = mountEventHistory(document.querySelector('#events'), client, 'mission', 'pi:mission');
+      window.historyView = mountEventHistory(document.querySelector('#events'), client, 'session', 'pi:session');
       await window.historyView.ready;
     });
     assert.equal(await page.locator('[data-event-history-rows] .hd-card').count(), 3);
@@ -31,7 +31,7 @@ test('recorded history pages independently and preserves an older page through l
     assert.match(await page.locator('[data-event-history-rows]').innerText(), /Event 1/);
     await page.getByRole('button', {name: 'Return to latest recorded events'}).click();
     await page.waitForFunction(() => document.querySelector('[data-event-history-rows]')?.textContent.includes('Event 7'));
-    assert.ok(await page.evaluate(() => window.requests.every(r => r.signal && new URL(r.url, location.origin).searchParams.get('entity_id') === 'pi:mission')));
+    assert.ok(await page.evaluate(() => window.requests.every(r => r.signal && new URL(r.url, location.origin).searchParams.get('entity_id') === 'pi:session')));
   });
 });
 
@@ -64,10 +64,10 @@ test('a failed refresh retains recorded events and an explicit retry recovers', 
       window.historyView = mountEventHistory(document.querySelector('#events'), {
         request: async () => {
           if (window.historyFailure) throw Object.assign(new Error('backend offline'), {status: 503, requestId: 'history-request'});
-          return {events: [{event_id: 'kept', sequence: 4, event_type: 'MissionCreated',
-            entity_type: 'mission', entity_id: 'm', payload: {title: 'Retained event'}}]};
+          return {events: [{event_id: 'kept', sequence: 4, event_type: 'SessionStarted',
+            entity_type: 'session', entity_id: 'm', payload: {agent_role: 'Retained event'}}]};
         },
-      }, 'mission', 'm');
+      }, 'session', 'm');
       await window.historyView.ready;
       window.historyFailure = true;
       await window.historyView.refresh();

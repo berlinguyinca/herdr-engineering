@@ -27,7 +27,6 @@ function api(state){
   const detail=p.match(/^\/api\/v1\/hosts\/([^/]+)$/);
   if(detail)return structuredClone(state.hosts.find(h=>h.host_id===decodeURIComponent(detail[1]))||{__status:404});
   if(/\/telemetry$/.test(p))return {samples:state.samples||[]};
-  if(p==='/api/v1/missions')return {missions:[]};
   return {};
  };
 }
@@ -150,7 +149,7 @@ test('any live event refreshes the Hosts page, not only host event types',async(
  await boot(page,base,'/hosts',api(state));
  await until(()=>page.locator('[data-host-card]').count().then(n=>n===3),'host cards');
  state.hosts[1].latest.cpu=66;
- await liveRefresh(page,{event_id:'x1',event_type:'MissionUpdated'});
+ await liveRefresh(page,{event_id:'x1',event_type:'SessionUpdated'});
  assert.equal(await page.locator('[data-host-id="zapp"][data-host-card] [data-meter=cpu] [role=meter]').getAttribute('aria-valuenow'),'66');
 }));
 

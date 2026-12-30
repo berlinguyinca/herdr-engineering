@@ -20,13 +20,12 @@ const payload=n=>{
  const session=i=>({session_id:`s-${i}`,display_name:`Agent ${i}`,agent_role:`Role ${i}`,host_id:'h-1',status:'running',cwd:'/work/app',updated_at:T0,last_activity:T0});
  const service=i=>({service_id:`svc-${i}`,service_name:`Service ${i}`,name:`svc-${i}`,host_id:'h-1',status:'healthy',kind:'service',updated_at:T0,observed_at:T0,catalog:{scope:'herdr'}});
  const host=i=>({host_id:`h-${i}`,host_name:`h-${i}`,status:'healthy',last_seen:T0,updated_at:T0});
- const mission=i=>({mission_id:`m-${i}`,title:`Mission ${i}`,status:'EXECUTING',updated_at:T0});
- const event=i=>({event_id:`e${i}`,sequence:i,event_type:'MissionStageChanged',entity_type:'mission',entity_id:'m-1',source_timestamp:T0,payload:{title:'Mission'}});
+ const event=i=>({event_id:`e${i}`,sequence:i,event_type:'SessionUpdated',entity_type:'session',entity_id:'s-1',source_timestamp:T0,payload:{title:'Agent'}});
  const k=n+1;
- return {items:[],groups:[],snapshots:[],analyses:[],artifacts:[],versions:[],publications:[],nodes:[],edges:[],missions:ids(k).map(mission),sessions:ids(k).map(session),services:ids(k).map(service),hosts:ids(k).map(host),activities:[],
+ return {items:[],groups:[],snapshots:[],analyses:[],artifacts:[],versions:[],publications:[],nodes:[],edges:[],sessions:ids(k).map(session),services:ids(k).map(service),hosts:ids(k).map(host),activities:[],
   events:ids(k*2).map(event),timeline:[],available:true,reviews:[],repositories:[],issues:[],counts:{},pagination:{},status:'ready',
   components:[],summary:{},reports:[],pipelines:[],samples:[],total:k*10,completed:k*3,completion_rate:k*15,by_stage:{review:k,done:k*2},
-  models:{},total_sessions:k,healthy:k,unavailable:n,mission_id:'m-1',session_id:'s-1',host_id:'h-1',host_name:'h-1',title:'Mission 1',
+  models:{},total_sessions:k,healthy:k,unavailable:n,session_id:'s-1',host_id:'h-1',host_name:'h-1',title:'Agent 1',
   display_name:'Agent 1',updated_at:T0,created_at:T0,stage:'review',sessions:[]};
 };
 
@@ -44,7 +43,7 @@ const animations=page=>page.evaluate(()=>document.getAnimations().map(a=>`${loca
 // The view's text without its clocks (relative ages tick as the fake clock runs).
 const viewText=page=>page.evaluate(()=>{
  const view=document.getElementById('view').cloneNode(true);
- for(const el of view.querySelectorAll('herdr-freshness,herdr-mission-activity,time'))el.remove();
+ for(const el of view.querySelectorAll('herdr-freshness,time'))el.remove();
  return view.innerText.replace(/\d+(\.\d+)?\s?(ms|s|m|h|d|sec|min|hr)\b/g,'#');
 });
 
@@ -55,7 +54,7 @@ async function tour(page,base,init){
  let round=0;
  await page.addInitScript(RECORD);
  await init(page);
- await boot(page,base,ROUTES[0],p=>decodeURIComponent(p)==='/api/v1/missions/pi:msn-1'?{__status:404,json:{error:'not found'}}:payload(round));
+ await boot(page,base,ROUTES[0],p=>payload(round));
  const seen={motion:[],animations:[],settling:[]};
  for(const hash of ROUTES){
   round=0;
@@ -66,7 +65,7 @@ async function tour(page,base,init){
   seen.animations.push(...await animations(page));
   for(const n of [1,2]){
    round=n;
-   await page.evaluate(i=>window.__emit({event_id:`live-${i}-${Math.random()}`,event_type:'MissionStageChanged'}),n);
+   await page.evaluate(i=>window.__emit({event_id:`live-${i}-${Math.random()}`,event_type:'SessionUpdated'}),n);
    // Past the bus throttle (event-driven views), then past the slowest poll (30 s, services). After
    // each, the text must already be final: a count-up would still be moving under the fake clock.
    for(const wait of [5100,31000]){

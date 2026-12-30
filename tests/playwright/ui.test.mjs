@@ -34,7 +34,6 @@ const ROUTES = [
   ['/overview', 'Overview'],
   ['/activity', 'Activity'],
   ['/analytics', 'Analytics'],
-  ['/missions', 'Finished'],
   ['/herd', 'Agents'],
   ['/hosts', 'beast'],
   ['/services', 'web service on beast'],
@@ -172,13 +171,13 @@ test('activity uses compact expandable rows without hiding event detail', async 
 test('activity uses wide space for filters, repetition summary, and keyboard-selected detail', async () => {
   await withApp(async ({page,base}) => {
     const longType='ExceptionallyLongUnbrokenActivityEventTypeThatMustWrapAtMobileWidth';
-    const types=['MissionStarted','HostHeartbeat','MissionStarted','ServiceRegistered','MissionStarted','HostHeartbeat',longType,longType];
+    const types=['SessionStarted','HostHeartbeat','SessionStarted','ServiceRegistered','SessionStarted','HostHeartbeat',longType,longType];
     const events=types.map((event_type,index)=>({
       event_id:`wide-event-${index}`,
       event_type,
       source_timestamp:new Date(Date.UTC(2026,9,22,12,0,index)).toISOString(),
       entity_id:`entity-${index}`,
-      payload:{title:`Mission ${index}`,host_name:`host-${index}`,service_name:`service-${index}`,description:`Selected payload ${index}`,...(event_type===longType?{revision:`revision-${'x'.repeat(180)}`}:{})},
+      payload:{title:`Agent ${index}`,host_name:`host-${index}`,service_name:`service-${index}`,description:`Selected payload ${index}`,...(event_type===longType?{revision:`revision-${'x'.repeat(180)}`}:{})},
     }));
     await page.route('**/api/v1/activity?limit=50',route=>route.fulfill({json:{events}}));
     await page.setViewportSize({width:3840,height:2160});
@@ -191,12 +190,12 @@ test('activity uses wide space for filters, repetition summary, and keyboard-sel
     }));
     assert.equal(desktop.columns,2,'activity should use a summary/detail rail beside its chronological stream');
     assert.ok(desktop.width>3200,`activity workspace should use the 4K canvas, got ${desktop.width}`);
-    assert.match(await page.locator('[data-event-filter="MissionStarted"]').innerText(),/3/);
-    assert.match(await page.locator('[data-repeat-type="MissionStarted"]').innerText(),/3/);
+    assert.match(await page.locator('[data-event-filter="SessionStarted"]').innerText(),/3/);
+    assert.match(await page.locator('[data-repeat-type="SessionStarted"]').innerText(),/3/);
     assert.match(await page.locator(`[data-repeat-type="${longType}"]`).innerText(),/2/);
     assert.deepEqual(await page.locator('.ac-row').evaluateAll(rows=>rows.map(row=>row.dataset.eventId)),events.map(event=>event.event_id),'filtering must not reorder the chronological source stream');
 
-    await page.locator('[data-event-filter="MissionStarted"]').focus();
+    await page.locator('[data-event-filter="SessionStarted"]').focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('.ac-row:visible').count(),3);
     await page.locator('[data-event-filter="all"]').click();
@@ -208,8 +207,8 @@ test('activity uses wide space for filters, repetition summary, and keyboard-sel
     assert.doesNotMatch(await page.locator('[data-activity-selection-status]').textContent(),/wide-event-1|Selected payload|\{/,'live announcements should identify the selection without reading its payload');
     assert.equal(await page.locator('[data-activity-selected]').getAttribute('aria-live'),null,'the full selected payload must not be a live region');
 
-    await page.locator('[data-event-filter="MissionStarted"]').click();
-    assert.match(await page.locator('[data-activity-selected]').innerText(),/Mission started/);
+    await page.locator('[data-event-filter="SessionStarted"]').click();
+    assert.match(await page.locator('[data-activity-selected]').innerText(),/agent started/);
     assert.match(await page.locator('[data-activity-selected]').innerText(),/wide-event-0/);
     assert.equal(await page.locator('.ac-row[data-event-id="wide-event-0"]').isVisible(),true,'selected detail should reconcile to an event that remains visible');
     await page.locator('[data-event-filter="all"]').click();
@@ -320,76 +319,6 @@ test('4K operational views use the canvas while prose and catalog groups stay re
   },{BURST:'0'});
 });
 
-test('pi-sourced mission detail renders by mission_key', async () => {
-  await withApp(async ({ page, base }) => {
-    await page.goto(`${base}/#/missions`);
-    await page.locator('[data-filter=recorded]').click();
-    // Recorded missions remain available through their history group.
-    // The href encodes the complete namespace; the hash router decodes it once.
-    await page.waitForSelector('a[href="#/missions/pi%3AMSN-PI1"]', { timeout: scaled(15000) });
-    await page.click('a:has-text("Pi mission")');
-    // Detail route uses the mission_key, not the bare mission_id (UI-005).
-    await page.waitForFunction(
-      () => (location.hash === `#/missions/${encodeURIComponent('pi:MSN-PI1')}`
-        || location.hash === '#/missions/pi:MSN-PI1'),
-      null, { timeout: scaled(15000) });
-    // The mission resolves by key: title renders, not a "Mission not found" card.
-    await page.waitForFunction(
-      () => document.querySelector('#view h1')?.textContent === 'Pi mission',
-      null, { timeout: scaled(15000) });
-    assert.ok(!(await bodyText(page)).includes('Mission not found'));
-    // The event stream is queried by mission_key, so the seeded stage event
-    // (recorded under 'pi:MSN-PI1') must render — not the empty state.
-    await page.waitForFunction(() => {
-      const el = document.getElementById('mission-stream');
-      return el && !el.innerHTML.includes('No events for this entity yet');
-    }, null, { timeout: scaled(15000) });
-    await page.locator('[data-history-panel=events] > summary').click();
-    const streamText = await page.locator('#mission-stream').innerText();
-    assert.ok(streamText.includes('MissionStageChanged'),
-      `stage event missing from stream:\n${streamText.slice(0, 400)}`);
-  }, { BURST: '0' });
-});
-
-test('mission detail renders the timeline', async () => {
-  await withApp(async ({ page, base }) => {
-    // Legacy plain-colon bookmarks remain valid; the app encodes the API path.
-    await page.goto(`${base}/#/missions/pi:MSN-PI1`);
-    await page.locator('[data-history-panel=timeline] > summary').click();
-    // Merged timeline (UI-009): stage events + test run + merged PR.
-    await page.waitForSelector('herdr-timeline .hd-timeline__item', { timeout: scaled(15000) });
-    const kinds = await page.evaluate(() =>
-      Array.from(document.querySelectorAll('herdr-timeline .hd-timeline__item'))
-        .map((el) => el.getAttribute('data-kind')));
-    for (const kind of ['stage', 'test', 'pr', 'merge']) {
-      assert.ok(kinds.includes(kind), `timeline item with data-kind="${kind}" missing (got ${kinds.join(', ')})`);
-    }
-    // Screenshot for the convergence-program review (kept untracked when no
-    // other screenshots are committed to the repo).
-    fs.mkdirSync(path.join(import.meta.dirname, 'screenshots'), { recursive: true });
-    await page.screenshot({
-      path: path.join(import.meta.dirname, 'screenshots', 'mission-timeline.png'),
-      fullPage: true,
-    });
-  }, { BURST: '0' });
-});
-
-test('mission detail surfaces telemetry state and stall age (issue #31)', async () => {
-  await withApp(async ({ page, base }) => {
-    // pi:MSN-PI1 has no live collector, so its telemetry_state is UNKNOWN.
-    await page.goto(`${base}/#/missions/pi:MSN-PI1`);
-    await page.waitForSelector('[data-telemetry-state]', { timeout: scaled(15000) });
-    const badge = await page.locator('[data-telemetry-state]').innerText();
-    assert.match(badge, /Telemetry unknown/, `telemetry badge should say unknown (got "${badge}")`);
-    // A Stall age metric is rendered and, for a no-collector mission, is unknown.
-    const metric = page.locator('herdr-metric[label="Stall age"]');
-    await metric.waitFor({ state: 'visible', timeout: scaled(15000) });
-    const value = await metric.locator('.hd-metric__value').innerText();
-    assert.match(value, /Unknown/, `stall age should be unknown for a no-collector mission (got "${value}")`);
-  });
-});
-
-// ---------------------------------------------------------------- agent inspector (spec 0200)
 async function sessionHash(base) {
   const r = await fetch(`${base}/api/v1/sessions`);
   const { sessions } = await r.json();
@@ -531,187 +460,6 @@ test('inspector: a slow response for the previous tab never overwrites the curre
   }, { BURST: '0' });
 });
 
-test('recorded mission history remains inspectable with advancing report ages and no writes', async () => {
-  await withApp(async ({ page, base }) => {
-    const writes = [];
-    page.on('request', req => { if (req.method() !== 'GET') writes.push(req.url()); });
-    await page.clock.install();
-    await page.goto(`${base}/#/missions`);
-    await page.locator('[data-filter="recorded"]').click();
-    const record = page.locator('.mc-row[data-mission-key="pi:MSN-PI1"]');
-    await record.waitFor();
-    assert.match(await record.innerText(), /Recorded/);
-    assert.doesNotMatch(await record.innerText(), /Live telemetry/);
-    const before = await record.locator('[data-recorded-age]').innerText();
-    await page.clock.runFor(3000);
-    assert.notEqual(await record.locator('[data-recorded-age]').innerText(), before);
-    await record.locator('.mc-title').click();
-    await page.locator('#mission-history').waitFor();
-    assert.deepEqual(writes, []);
-  }, { BURST: '0' });
-});
-
-function liveProjection(overrides = {}) {
-  const now = new Date().toISOString();
-  return {
-    contract_version: 1, mission_key: 'pi:MSN-live', host_id: 'beast', instance_id: 'pi-instance', session_id: 'native-pi-session',
-    observed_at: now, snapshot_at: now, connection: 'connected',
-    mission: { id: 'MSN-live', title: 'Live Pi mission', status: 'EXECUTING' },
-    freshness: { state: 'live', age_seconds: 2, stale_after_seconds: 30, disconnect_after_seconds: 120 },
-    activity: { health: 'active', currentActivity: { summary: 'Running authentication tests' }, currentActivityStartedAt: now,
-      acceptanceCoverage: { completed: 1, total: 4 }, lastOutputAt: now, lastHeartbeatAt: now,
-      workerDetails: [{ workerId: 'reviewer', health: 'stalled', state: 'running', route: 'flash', model: 'metabolomics/qwen3.8', currentActivity: 'Waiting for model', lastOutputPreview: '<script>window.outputExecuted=true</script>\n4 tests passed' }],
-      changes: { changedFiles: ['src/auth.ts'] }, tests: { passed: 4, failed: 0, completed: 4, total: 6, running: true },
-      activity: [{ at: now, summary: 'Started authentication suite' }],
-    }, ...overrides,
-  };
-}
-
-test('current mission groups lead the list and details inspect workers without guessing session links', async () => {
-  await withApp(async ({page, base}) => {
-    let bulk = 0, detail = 0;
-    await page.clock.install();
-    await page.route('**/api/v1/mission-activity', r => { bulk++; return r.fulfill({json: {activities: [liveProjection()], server_time: new Date().toISOString()}}); });
-    await page.route('**/api/v1/missions/pi%3AMSN-live/activity', r => { detail++; return r.fulfill({json: {activity: liveProjection()}}); });
-    await page.goto(`${base}/#/missions`);
-    await page.waitForSelector('[data-mission-key="pi:MSN-live"]');
-    assert.match(await bodyText(page), /Live telemetry · stalled/);
-    assert.match(await bodyText(page), /1 current/);
-    assert.equal(await page.locator('[data-group=attention]').evaluate(el => el.open), true);
-    assert.equal(await page.locator('#mc-tab-finished').getAttribute('aria-selected'), 'false');
-    await page.getByRole('link', {name: 'Live Pi mission', exact: true}).click();
-    await page.waitForSelector('[data-worker="reviewer"]');
-    await page.locator('[data-worker="reviewer"] summary').click();
-    assert.match(await bodyText(page), /4 tests passed/);
-    assert.equal(await page.evaluate(() => window.outputExecuted), undefined);
-    assert.equal(await page.locator('#view a[href*="/herd/session/"]').count(), 0);
-    await page.locator('[data-disclosure=changes] > summary').click();
-    assert.match(await bodyText(page), /src\/auth.ts/);
-    assert.equal(bulk, 1); assert.equal(detail, 1);
-    await page.clock.runFor(5500);
-    await page.waitForTimeout(40);
-    assert.equal(detail, 2);
-    await page.waitForFunction(() => document.querySelector('[data-worker]')?.open);
-    assert.equal(await page.locator('[data-worker="reviewer"]').evaluate(el => el.open), true);
-  }, {BURST: '0'});
-});
-
-test('live activity clocks advance without requests, polls pause hidden and clean up on navigation', async () => {
-  await withApp(async ({page, base}) => {
-    let calls = 0, writes = 0;
-    page.on('request', req => { if (req.method() !== 'GET') writes++; });
-    await page.route('**/api/v1/mission-activity', async r => {
-      calls++;
-      // Browser time advances while hidden; model a newly collected snapshot on resume.
-      const stamp = await page.evaluate(() => new Date().toISOString());
-      return r.fulfill({json: {activities: [liveProjection({snapshot_at: stamp, observed_at: stamp})], server_time: stamp}});
-    });
-    await page.clock.install();
-    await page.goto(`${base}/#/missions`);
-    await page.waitForSelector('[data-report-age]');
-    await page.clock.runFor(3000);
-    assert.ok(parseInt(await page.locator('[data-report-age]').textContent(), 10) >= 4);
-    assert.equal(calls, 1);
-    await page.evaluate(() => { Object.defineProperty(document, 'hidden', {configurable: true, value: true}); document.dispatchEvent(new Event('visibilitychange')); });
-    await page.clock.runFor(40000); assert.equal(calls, 1);
-    await page.evaluate(() => { Object.defineProperty(document, 'hidden', {configurable: true, value: false}); document.dispatchEvent(new Event('visibilitychange')); });
-    await page.waitForFunction(() => document.querySelector('[data-freshness]')?.textContent.includes('Live telemetry'));
-    await page.waitForTimeout(30); assert.equal(calls, 2);
-    await page.evaluate(() => { location.hash = '#/hosts'; });
-    await page.waitForFunction(() => document.querySelector('#view h1')?.textContent === 'Hosts');
-    await page.clock.runFor(20000); assert.equal(calls, 2); assert.equal(writes, 0);
-  }, {BURST: '0'});
-});
-
-test('telemetry failures retain last known activity and age to disconnected without false crash', async () => {
-  await withApp(async ({page, base}) => {
-    let calls = 0;
-    await page.route('**/api/v1/mission-activity', r => ++calls === 1
-      ? r.fulfill({json: {activities: [liveProjection()], server_time: new Date().toISOString()}})
-      : r.fulfill({status: 503, json: {error: 'unavailable'}}));
-    await page.clock.install(); await page.goto(`${base}/#/missions`);
-    await page.waitForSelector('[data-report-age]');
-    await page.clock.runFor(6000);
-    await page.waitForFunction(() => document.querySelector('.ml-connection')?.textContent.includes('interrupted'));
-    await page.clock.runFor(130000);
-    await page.locator('#mc-tab-unconfirmed').click();
-    assert.match(await bodyText(page), /Disconnected telemetry · current state unknown/);
-    assert.match(await bodyText(page), /Running authentication tests/);
-    assert.doesNotMatch(await page.locator('#live-missions').innerText(), /crashed/i);
-    assert.ok(calls < 12, `backoff bounds requests: ${calls}`);
-  }, {BURST: '0'});
-});
-
-test('mission polling is single flight and late responses cannot replace a new route', async () => {
-  await withApp(async ({page, base}) => {
-    let calls = 0, held;
-    await page.route('**/api/v1/mission-activity', r => { calls++; held = r; });
-    await page.clock.install(); await page.goto(`${base}/#/missions`);
-    await page.waitForFunction(() => document.querySelector('#live-missions'));
-    await page.waitForTimeout(50);
-    await page.clock.runFor(10000); assert.equal(calls, 1);
-    await page.evaluate(() => { location.hash = '#/hosts'; });
-    await page.waitForFunction(() => document.querySelector('#view h1')?.textContent === 'Hosts');
-    await held.fulfill({json: {activities: [liveProjection()]}}).catch(() => {});
-    await page.clock.runFor(30000);
-    assert.equal(calls, 1);
-    assert.equal(await page.locator('#view h1').textContent(), 'Hosts');
-    assert.equal(await page.locator('[data-mission-key]').count(), 0);
-  }, {BURST: '0'});
-});
-
-test('updating revisions retain labeled last-known evidence and freeze elapsed work', async () => {
-  await withApp(async ({page, base}) => {
-    let calls = 0;
-    const p = liveProjection({mission_revision: 1, activity_revision: 1});
-    p.activity_snapshot_at = p.snapshot_at;
-    await page.route('**/api/v1/missions/pi%3AMSN-live/activity', r => {
-      calls++;
-      return r.fulfill({json: {activity: calls === 1 ? p : {...p, connection: 'updating', mission_revision: 2,
-        freshness: {...p.freshness, state: 'updating', age_seconds: 0}}}});
-    });
-    await page.clock.install(); await page.goto(`${base}/#/missions/pi%3AMSN-live`);
-    await page.waitForSelector('[data-worker]');
-    await page.clock.runFor(6000);
-    await page.waitForFunction(() => document.querySelector('[data-freshness]')?.dataset.state === 'updating');
-    assert.match(await bodyText(page), /Updating telemetry · current details unavailable/);
-    assert.match(await bodyText(page), /Last recorded measurements/);
-    await page.locator('[data-disclosure=diagnostics] > summary').click();
-    const elapsed = page.locator('[data-disclosure=diagnostics] [data-clock]').first();
-    const value = await elapsed.textContent();
-    await page.clock.runFor(6000);
-    assert.equal(await elapsed.textContent(), value);
-    assert.match(await bodyText(page), /Activity elapsed at last snapshot/);
-    assert.doesNotMatch(await bodyText(page), /Live telemetry/);
-  }, {BURST: '0'});
-});
-
-test('Pi detail lifecycle history refreshes on real SSE without replacing live inspection', async () => {
-  await withApp(async ({page, base}) => {
-    const p = liveProjection({mission_key: 'pi:MSN-PI1', mission: {id: 'MSN-PI1', title: 'Pi mission', status: 'EXECUTING'}});
-    await page.route('**/api/v1/missions/pi%3AMSN-PI1/activity', r => r.fulfill({json: {activity: p}}));
-    await page.goto(`${base}/#/missions/pi%3AMSN-PI1`);
-    await page.waitForSelector('[data-worker="reviewer"]');
-    await page.locator('[data-worker="reviewer"] summary').click();
-    await page.locator('[data-history-panel=events] > summary').click();
-    await page.locator('[data-history-panel=timeline] > summary').click();
-    await page.evaluate(() => { window.livePaneBefore = document.querySelector('#live-mission-detail'); });
-    const response = await fetch(`${base}/api/v1/ingest`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
-      source: 'pi', entity_type: 'mission', entity_id: 'MSN-PI1', event_type: 'MissionStopped', payload: {title: 'Pi mission', stage: 'complete'},
-    })});
-    assert.equal(response.status, 200);
-    await page.waitForFunction(() => document.querySelector('#mission-history herdr-status')?.getAttribute('stage') === 'complete', null, {timeout: scaled(12000)});
-    assert.equal(await page.evaluate(() => window.livePaneBefore === document.querySelector('#live-mission-detail')), true);
-    assert.equal(await page.locator('[data-worker="reviewer"]').evaluate(el => el.open), true);
-    assert.equal(await page.locator('[data-history-panel=events]').evaluate(el=>el.open),true);
-    assert.equal(await page.locator('[data-history-panel=timeline]').evaluate(el=>el.open),true);
-    assert.match(await page.locator('#mission-stream').innerText(), /complete|stopped/i);
-    await page.waitForFunction(() => /complete|stopped/i.test(document.querySelector('#mission-timeline')?.innerText || ''), null, {timeout: scaled(5000)});
-    assert.match(await page.locator('#mission-timeline').innerText(), /complete|stopped/i);
-  }, {BURST: '0'});
-});
-
-
 test('service catalog filters, archive inspection and groups survive live refresh on mobile', async () => {
   await withApp(async ({page,base}) => {
     const errors=[];
@@ -765,131 +513,6 @@ test('service catalog filters, archive inspection and groups survive live refres
 });
 
 
-test('mission catalog stays compact, searchable and keyboard stable across changed live snapshots', async () => {
- await withApp(async ({page,base})=>{
-  let calls=0;
-  const current=liveProjection();current.mission.title='Repair the parser '+ 'long objective '.repeat(100)+'SEARCH_TAIL';
-  current.activity.workerDetails=Array.from({length:40},(_,i)=>({workerId:'private-worker-'+i,state:'running',health:'active'}));
-  const stale=Array.from({length:35},(_,i)=>liveProjection({mission_key:'pi:old-'+i,mission:{id:'old-'+i,title:'Disconnected mission '+i,status:'EXECUTING'},connection:'disconnected',freshness:{state:'disconnected',age_seconds:200}}));
-  await page.route('**/api/v1/mission-activity',r=>{calls++;return r.fulfill({json:{activities:[{...current,activity:{...current.activity,currentActivity:{summary:'Running parser tests '+calls}}},...stale]}});});
-  await page.clock.install();await page.goto(`${base}/#/missions`);
-  await page.locator('.mc-row[data-mission-key="pi:MSN-live"]').waitFor();
-  assert.equal(await page.locator('[data-group=lastknown]').count(),0);
-  assert.match(await page.locator('#mc-tab-unconfirmed').innerText(),/35/);
-  assert.equal(await page.locator('#mc-tab-finished').getAttribute('aria-selected'),'false');
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollHeight)<1500);
-  // The independent history response may replace this row while it is measured.
-  await page.waitForFunction(()=>{
-    const row=document.querySelector('.mc-row[data-mission-key="pi:MSN-live"]');
-    const height=row?.getBoundingClientRect().height;
-    return height>0&&height<230;
-  });
-  assert.doesNotMatch(await bodyText(page),/private-worker-/);
-  await page.locator('#mc-search').fill('SEARCH_TAIL');
-  assert.equal(await page.locator('.mc-row').count(),1);
-  await page.evaluate(()=>{window.catalogSearch=document.querySelector('#mc-search');});
-  await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.locator('#mc-search').inputValue(),'SEARCH_TAIL');
-  assert.equal(await page.evaluate(()=>document.activeElement===window.catalogSearch),true);
-  await page.locator('.mc-title').focus();
-  await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.evaluate(()=>document.activeElement.classList.contains('mc-title')),true);
-  await page.locator('#mc-search').fill('');
-  await page.locator('#mc-tab-unconfirmed').click();
-  await page.locator('[data-group=lastknown][open]').waitFor();
-  await page.locator('[data-more=lastknown]').focus();
-  await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.evaluate(()=>document.activeElement.dataset.more),'lastknown');
-  await page.locator('[data-more=lastknown]').click();
-  assert.equal(await page.locator('[data-group=lastknown] .mc-row').count(),20);
-  await page.locator('[data-group=lastknown] > summary').click();
-  await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.locator('[data-group=lastknown]').evaluate(e=>e.open),false);
-  assert.equal(await page.evaluate(()=>document.activeElement.tagName),'SUMMARY');
-  await page.setViewportSize({width:390,height:844});
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-  assert.ok(calls>=5);
- },{BURST:'0'});
-});
-
-test('same-group freshness transitions relabel activity and freeze waiting clocks', async()=>{
- await withApp(async({page,base})=>{
-  const p=liveProjection();p.activity={health:'unknown',currentActivity:{summary:'Waiting for a report'},waitingReason:'gateway_busy',waitingSince:new Date(Date.now()-10000).toISOString()};
-  let calls=0;
-  await page.route('**/api/v1/mission-activity',r=>++calls===1?r.fulfill({json:{activities:[p]}}):r.fulfill({status:503,json:{error:'offline'}}));
-  await page.clock.install();await page.goto(`${base}/#/missions`);
-  await page.locator('#mc-tab-unconfirmed').click();
-  await page.locator('.mc-row').waitFor();
-  assert.match(await page.locator('.mc-activity').innerText(),/^Activity:/);
-  await page.clock.runFor(32000);await page.waitForTimeout(50);
-  assert.match(await page.locator('.mc-activity').innerText(),/^Last known activity:/);
-  assert.match(await page.locator('.mc-wait').innerText(),/at last snapshot/);
-  const age=await page.locator('[data-wait-age]').innerText();
-  await page.clock.runFor(10000);assert.equal(await page.locator('[data-wait-age]').innerText(),age);
- },{BURST:'0'});
-});
-
-test('recorded history requests time out and retry without blocking live missions or late navigation', async()=>{
- await withApp(async({page,base})=>{
-  let records=0, held, releaseRetries;
-  const retriesAllowed = new Promise(resolve => { releaseRetries = resolve; });
-  await page.route('**/api/v1/missions', async r=>{
-   records++;
-   if(records===1){held=r;return;}
-   // Initial SSE replay can retry immediately after the 15s abort. Keep that
-   // successful response from clearing the error before we observe it.
-   await retriesAllowed;
-   return r.continue();
-  });
-  await page.route('**/api/v1/mission-activity',r=>r.fulfill({json:{activities:[liveProjection()]}}));
-  try {
-   await page.clock.install();await page.goto(`${base}/#/missions`);
-   await page.locator('.mc-row').first().waitFor();
-   await page.clock.runFor(16000);await page.waitForFunction(()=>document.querySelector('.ml-connection').textContent.includes('Recorded history could not refresh'));
-   releaseRetries();
-   await page.clock.runFor(15000);
-   await page.locator('[data-filter=recorded]').click();
-   await page.locator('.mc-title').filter({hasText:'Alpha'}).waitFor();
-   assert.ok(records>=2);
-   await page.evaluate(()=>{location.hash='#/hosts';});await page.waitForFunction(()=>document.querySelector('#view h1')?.textContent==='Hosts');
-   await held.fulfill({json:{missions:[]}}).catch(()=>{});
-   assert.equal(await page.locator('#view h1').innerText(),'Hosts');
-  } finally { releaseRetries(); }
- },{BURST:'0'});
-});
-
-test('mission detail preserves explicit disclosure state and an inspected worker moving into history',async()=>{
- await withApp(async({page,base})=>{
-  let phase=0;
-  const p=liveProjection();
-  await page.route('**/api/v1/missions/pi%3AMSN-live/activity',r=>{
-   const value=structuredClone(p);value.activity.currentActivity.summary='phase '+phase;
-   if(phase>=2){value.activity.workerDetails[0].state='completed';value.activity.workerDetails[0].endedAt=new Date().toISOString();}
-   return r.fulfill({json:{activity:value}});
-  });
-  await page.clock.install();await page.goto(`${base}/#/missions/pi%3AMSN-live`);
-  await page.locator('[data-worker=reviewer]').waitFor();
-  await page.locator('[data-disclosure=brief] > summary').click();
-  await page.locator('[data-disclosure=diagnostics] > summary').click();
-  await page.locator('[data-worker=reviewer] > summary').click();
-  await page.evaluate(()=>{window.stableWorker=document.querySelector('[data-worker=reviewer]');});
-  await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.evaluate(()=>window.stableWorker===document.querySelector('[data-worker=reviewer]')),true);
-  phase=1;await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.locator('[data-disclosure=brief]').evaluate(e=>e.open),true);
-  assert.equal(await page.locator('[data-disclosure=diagnostics]').evaluate(e=>e.open),true);
-  await page.locator('[data-disclosure=brief] > summary').click();
-  phase=2;await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.locator('[data-disclosure=brief]').evaluate(e=>e.open),false);
-  assert.equal(await page.locator('[data-disclosure=worker-history]').evaluate(e=>e.open),true);
-  assert.equal(await page.locator('[data-worker=reviewer]').isVisible(),true);
-  assert.equal(await page.locator('[data-worker=reviewer]').evaluate(e=>e.open),true);
-  await page.locator('[data-disclosure=worker-history] > summary').click();
-  phase=3;await page.clock.runFor(5500);await page.waitForTimeout(50);
-  assert.equal(await page.locator('[data-disclosure=worker-history]').evaluate(e=>e.open),false);
- },{BURST:'0'});
-});
-
 test('leaving session detail cancels its initial read and cannot overwrite the next page',async()=>{
  await withApp(async({page,base})=>{
   let held, started;
@@ -905,65 +528,6 @@ test('leaving session detail cancels its initial read and cannot overwrite the n
  },{BURST:'0'});
 });
 
-test('mission outcome tabs isolate terminal records and query links survive real SSE refresh',async()=>{
- await withApp(async({page,base})=>{
-  const records=[{mission_id:'open-record',title:'Recorded open',status:'active',stage:'planning',updated_at:new Date().toISOString()},
-   {mission_id:'closed-record',title:'Recorded closed',status:'active',stage:'closed'},
-   {mission_id:'unknown-record',title:'Unconfirmed record',status:'active'}];
-  const projections=[liveProjection({mission_key:'pi:running',mission:{id:'running',title:'Running mission',status:'EXECUTING'},activity:{health:'active'}}),
-   liveProjection({mission_key:'pi:failure',mission:{id:'failure',title:'Failed mission',status:'FAILED'}}),
-   liveProjection({mission_key:'pi:done',mission:{id:'done',title:'Finished mission',status:'COMPLETE'},freshness:{state:'disconnected',age_seconds:400}}),
-   liveProjection({mission_key:'pi:closed',mission:{id:'closed',title:'Closed mission',status:'CLOSED'}})];
-  let reads=0, refreshed;const nextRead=new Promise(resolve=>{refreshed=resolve;});
-  await page.route('**/api/v1/missions',r=>{reads++;if(refreshed){const done=refreshed;refreshed=null;done();}return r.fulfill({json:{missions:records}});});
-  await page.route('**/api/v1/mission-activity',r=>r.fulfill({json:{activities:projections}}));
-  await page.clock.install();await page.goto(`${base}/#/missions`);
-  await page.waitForFunction(()=>document.querySelector('#mc-tab-current')?.innerText.includes('2'));
-  assert.match(await page.locator('#mc-tab-failed').innerText(),/1/);assert.match(await page.locator('#mc-tab-finished').innerText(),/3/);
-  assert.equal(await page.locator('[data-mission-key="pi:failure"]').count(),0);
-  assert.equal(await page.locator('[data-mission-key="pi:done"]').count(),0);
-  await page.locator('#mc-tab-current').focus();await page.keyboard.press('ArrowRight');
-  assert.equal(await page.locator('#mc-tab-unconfirmed').getAttribute('aria-selected'),'true');
-  assert.match(await page.locator('.mc-row').innerText(),/Unconfirmed record/);
-  await page.keyboard.press('ArrowRight');
-  assert.equal(await page.locator('#mc-tab-failed').getAttribute('aria-selected'),'true');
-  assert.equal(await page.locator('.mc-row').count(),1);
-  await page.keyboard.press('End');assert.equal(await page.locator('#mc-tab-finished').getAttribute('aria-selected'),'true');
-  assert.equal(await page.locator('.mc-row').count(),3);assert.match(await page.locator('[data-mission-key="closed-record"]').innerText(),/Closed/);
-  await page.goto(`${base}/#/missions?tab=failed&status=attention`);
-  await page.locator('[data-mission-key="pi:failure"]').waitFor();
-  await page.locator('#mc-search').fill('Failed mission');
-  await page.evaluate(()=>{window.missionCatalogBefore=document.getElementById('live-missions');});
-  const countBefore=reads;const afterEvent=new Promise(resolve=>{refreshed=resolve;});
-  const response=await fetch(`${base}/api/v1/ingest`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({entity_type:'mission',entity_id:'MSN-PI1',event_type:'MissionUpdated',source:'pi',payload:{title:'Pi mission',stage:'implementation'}})});
-  assert.equal(response.status,200);
-  await page.clock.runFor(6000);await afterEvent;
-  await page.waitForFunction(()=>document.querySelector('.mc-row'));
-  assert.ok(reads>countBefore);
-  assert.equal(await page.evaluate(()=>window.missionCatalogBefore===document.getElementById('live-missions')),true);
-  assert.equal(await page.locator('#mc-search').inputValue(),'Failed mission');
-  assert.equal(await page.locator('#mc-tab-failed').getAttribute('aria-selected'),'true');
-  await page.setViewportSize({width:390,height:844});
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
- },{BURST:'0'});
-});
-
-test('empty mission sources finish loading and mission query filters stay selected',async()=>{
- await withApp(async({page,base})=>{
-  let empty=true;
-  await page.route('**/api/v1/missions',r=>r.fulfill({json:{missions:[]}}));
-  await page.route('**/api/v1/mission-activity',r=>r.fulfill({json:{activities:empty?[]:[liveProjection()]}}));
-  await page.goto(`${base}/#/missions`);
-  await page.waitForFunction(()=>document.querySelector('#mc-tab-current')?.innerText.trim()==='Current 0');
-  assert.match(await page.locator('#mc-tab-failed').innerText(),/0/);assert.match(await page.locator('#mc-tab-finished').innerText(),/0/);
-  assert.doesNotMatch(await page.locator('#view').innerText(),/Loading|0\+/);
-  empty=false;await page.goto(`${base}/#/missions?tab=current&status=attention`);
-  await page.locator('.mc-row').waitFor();
-  assert.equal(await page.locator('#mc-status').inputValue(),'attention');
-  await page.locator('#mc-search').fill('Live');assert.equal(await page.locator('#mc-status').inputValue(),'attention');
- },{BURST:'0'});
-});
-
 test('sessions tabs keep closed records separate, retain filters and encode exact detail IDs',async()=>{
  await withApp(async({page,base})=>{
   const id='herdr:beast:%2Frepo:w1:p3';const now=new Date().toISOString();
@@ -974,7 +538,6 @@ test('sessions tabs keep closed records separate, retain filters and encode exac
    ...['stopped','closed','completed'].map(status=>({session_id:status,agent_role:status,status,updated_at:now}))];
   let reads=0,next;const refreshed=new Promise(resolve=>{next=resolve;});
   await page.route('**/api/v1/sessions',r=>{reads++;if(reads>1)next();return r.fulfill({json:{sessions:sessions.map(s=>({...s,summary:`Report ${reads}`}))}});});
-  await page.route('**/api/v1/missions',r=>r.fulfill({json:{missions:[]}}));
   await page.route(`**/api/v1/sessions/${encodeURIComponent(id)}`,r=>r.fulfill({json:closed}));
   let eventId,eventsSeen;const eventRead=new Promise(resolve=>{eventsSeen=resolve;});
   await page.route('**/api/v1/events?*',r=>{eventId=new URL(r.request().url()).searchParams.get('entity_id');eventsSeen();return r.fulfill({json:{events:[]}});});
@@ -1014,20 +577,19 @@ test('overview keeps healthy panels through partial errors and links to the exac
   const sessions=[{session_id:'open',agent_role:'Parser',status:'active',updated_at:new Date().toISOString()},
    {session_id:'failed',agent_role:'Broken parser',status:'failed'},{session_id:'closed',status:'stopped'}];
   await page.route('**/api/v1/sessions',r=>r.fulfill({json:{sessions}}));
-  await page.route('**/api/v1/missions',r=>r.fulfill({json:{missions:[{mission_id:'closed',status:'closed',title:'Closed mission'}]}}));
-  await page.route('**/api/v1/mission-activity',r=>++liveReads===1?r.fulfill({status:503,json:{error:'temporarily unavailable'}}):r.fulfill({json:{activities:[liveProjection({activity:{health:'active'}})]}}));
-  await page.route('**/api/v1/health',r=>r.fulfill({status:503,json:{error:'health unavailable'}}));
+  await page.route('**/api/v1/attention*', r=>r.fulfill({status:404,json:{error:'absent'}}));
+  await page.route('**/api/v1/health*',r=>{liveReads++;return r.fulfill({status:503,json:{error:'health unavailable'}});});
   await page.clock.install();await page.goto(`${base}/#/overview`);
   await page.waitForFunction(()=>document.querySelector('[data-overview=sessions]')?.textContent.includes('1Recently reported agents'));
   await page.waitForFunction(()=>document.querySelector('[data-overview=attention]')?.textContent.includes('Partial coverage'));
   assert.equal(await page.locator('#view h1').innerText(),'Overview');
-  assert.equal(await page.locator('[data-overview=missions]').count(),0);assert.match(await page.locator('[data-overview=sessions]').innerText(),/Parser/);
+  assert.match(await page.locator('[data-overview=sessions]').innerText(),/Parser/);
   assert.doesNotMatch(await page.locator('[data-overview=sessions] .ov-list').innerText(),/Broken parser/);
   await page.clock.runFor(5500);
   assert.ok(liveReads>1, 'the attention source retries after failure');
   await page.locator('a[href="#/herd?tab=failed"]').click();await page.locator('#ss-tab-failed[aria-selected=true]').waitFor();await page.locator('.ss-row').waitFor();assert.equal(await page.locator('.ss-row').count(),1);
-  await page.goto(`${base}/#/missions?tab=finished`);
-  await page.locator('#mc-tab-finished[aria-selected=true]').waitFor();await page.locator('.mc-row').waitFor();assert.match(await page.locator('.mc-row').innerText(),/Closed mission/);
+  await page.goto(`${base}/#/herd?tab=finished`);
+  await page.locator('#ss-tab-finished[aria-selected=true]').waitFor();await page.locator('[data-session-id="closed"]').waitFor();
   await page.goto(`${base}/#/overview`);await page.locator('a[href="#/services?status=unavailable"]').waitFor();await page.locator('a[href="#/services?status=unavailable"]').click();
   await page.locator('#sc-status').waitFor();assert.equal(await page.locator('#sc-status').inputValue(),'unavailable');
   await page.setViewportSize({width:1920,height:1080});await page.goto(`${base}/#/overview`);await page.locator('[data-overview=sessions] .ov-row').waitFor();
@@ -1052,7 +614,7 @@ test('overview keeps healthy panels through partial errors and links to the exac
   await page.locator('herdr-app-shell .hd-shell__link[data-path="/hosts"]').click();
   await page.waitForFunction(()=>location.hash==='#/hosts'&&document.querySelector('herdr-app-shell').shadowRoot.querySelector('.hd-shell__menu').getAttribute('aria-expanded')==='false');
   assert.equal(await menu.getAttribute('aria-expanded'),'false');
-  assert.equal(await menu.evaluate(button=>button===button.getRootNode().activeElement),true);
+  await page.waitForFunction(()=>document.activeElement===document.querySelector("#view h1"),null,{timeout:4000});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  },{BURST:'0',SERVICE_CATALOG:'1'});
 });
@@ -1063,7 +625,6 @@ test('sessions retain keyboard focus when refreshed records leave the filter and
   await page.route('**/api/v1/sessions',r=>{reads++;return r.fulfill({json:{sessions:[
    {session_id:'first',agent_role:'agent',status:'active',updated_at:new Date().toISOString(),summary:reads===1?'needlecontext':'removed'},
    {session_id:'second',agent_role:'agent',status:'active',updated_at:new Date().toISOString(),summary:reads<=2?'needlecontext':'removed'}]}});});
-  await page.route('**/api/v1/missions',r=>r.fulfill({json:{missions:[]}}));
   await page.clock.install();await page.goto(`${base}/#/herd`);await page.locator('.ss-row').first().waitFor();
   await page.locator('#ss-search').fill('needlecontext');await page.locator('[data-session-id=first] [data-session-link]').focus();
   await page.clock.runFor(5500);await page.waitForFunction(()=>document.querySelectorAll('.ss-row').length===1);
@@ -1080,23 +641,6 @@ test('sessions retain keyboard focus when refreshed records leave the filter and
  },{BURST:'0'});
 });
 
-test('session inspection renders before optional mission context and cancels that context on navigation',async()=>{
- await withApp(async({page,base})=>{
-  let held,ready;const requested=new Promise(resolve=>{ready=resolve;});
-  await page.route('**/api/v1/sessions/context-session',r=>r.fulfill({json:{session_id:'context-session',agent_role:'Context agent',status:'active',mission_id:'some-mission'}}));
-  await page.route('**/api/v1/missions',r=>{held=r;ready();});
-  await page.goto(`${base}/#/herd/session/context-session`);await requested;
-  await page.locator('#session-details').waitFor();assert.match(await page.locator('#view h1').innerText(),/Context agent/);
-  assert.match(await page.locator('#session-mission').innerText(),/not resolved/);
-  const canceled=page.waitForEvent('requestfailed',{predicate:r=>r.url().endsWith('/api/v1/missions'),timeout:scaled(5000)});
-  await page.evaluate(()=>{location.hash='#/hosts';});await canceled;await page.locator('#view h1').filter({hasText:'Hosts'}).waitFor();
-  await held.fulfill({json:{missions:[{mission_id:'some-mission',title:'Late mission',sessions:[{session_id:'context-session'}]}]}}).catch(()=>{});
-  assert.equal(await page.locator('#view h1').innerText(),'Hosts');
- },{BURST:'0'});
-});
-
-// These timing tests isolate the advanced inspector from the independently
-// streamed session workspace, while using the real client and backend.
 async function inspectorHarness(page,base,sid) {
   await page.route('**/inspector-harness**',r=>r.fulfill({contentType:'text/html',body:`<!doctype html><div id="inspector-host"></div><script type="module">
     import {mountInspector} from '/inspector-view.js';
@@ -1224,7 +768,7 @@ test('Reviews groups decisions and preserves plan inspection with safe upstream 
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     let reads=0,detailReads=0;
     const reviews=[
-      {review_id:'plan-1',title:'Improve parser',kind:'plan',status:'awaiting_review',project_id:'spectra',repository:'lab/api',updated_at:'2026-10-20T12:00:00Z',review_url:'https://review.example/one',mission_id:'pi:mission'},
+      {review_id:'plan-1',title:'Improve parser',kind:'plan',status:'awaiting_review',project_id:'spectra',repository:'lab/api',updated_at:'2026-10-20T12:00:00Z',review_url:'https://review.example/one',},
       {review_id:'code-1',title:'Revise decoder',kind:'code',status:'changes_requested',project_id:'spectra',repository:'lab/web',feedback:'Add empty-input validation',review_url:'javascript:alert(1)'},
       {review_id:'old-1',title:'Approved parser',kind:'plan',status:'approved',repository:'lab/api'},
     ];
@@ -1430,11 +974,11 @@ test('overview attention and saved layout stay keyboard usable through refresh a
  await withApp(async({page,base})=>{
   let blocked=true;
   await page.route('**/api/v1/attention*',r=>r.fulfill({status:404,json:{error:'not found'}}));   // these tests drive the browser projection
-  await page.route('**/api/v1/mission-activity',r=>r.fulfill({json:{activities:[liveProjection({activity:{health:blocked?'blocked':'active'}})]}}));
+  await page.route('**/api/v1/sessions',r=>r.fulfill({json:{sessions:[{session_id:'s1',status:blocked?'failed':'active',updated_at:new Date().toISOString()}]}}));
   await page.addInitScript(()=>{if(!localStorage.getItem('herdr.overview.layout.v1'))localStorage.setItem('herdr.overview.layout.v1',JSON.stringify({order:['ci','attention','ci','health','unknown'],hidden:['attention','health','ci']}));});
   await page.clock.install();await page.goto(`${base}/#/overview`);
   const attention=page.locator('[data-overview=attention]');
-  await attention.locator('a[href*="missions/"]').waitFor();
+  await attention.locator('a[href*="herd/session/"]').waitFor();
   assert.equal(await attention.isVisible(),true);
   assert.equal(await page.locator('[data-overview=ci]').isVisible(),false);
   await page.locator('.ov-customize summary').focus();await page.keyboard.press('Enter');
@@ -1448,11 +992,11 @@ test('overview attention and saved layout stay keyboard usable through refresh a
   // Reload with the saved preferences rather than reconstructing the layout.
   await page.goto(`${base}/#/activity`);await page.getByRole('heading',{name:'Activity',exact:true}).waitFor();await page.goto(`${base}/#/overview`);await page.getByRole('heading',{name:'Overview',exact:true}).waitFor();
   assert.equal(await page.locator('.ov-layout > section').first().getAttribute('data-overview'),'sessions');
-  const target=attention.locator('a[href*="missions/"]');await target.focus();
+  const target=attention.locator('a[href*="herd/session/"]');await target.focus();
   await page.clock.runFor(5500);
   assert.equal(await target.evaluate(el=>el===document.activeElement),true,await page.evaluate(()=>document.activeElement.outerHTML));
   blocked=false;await page.clock.runFor(5500);
-  await page.waitForFunction(()=>!document.querySelector('[data-overview=attention] a[href*="missions/"]'));
+  await page.waitForFunction(()=>!document.querySelector('[data-overview=attention] a[href*="herd/session/"]'));
   assert.equal(await page.evaluate(()=>document.querySelector('[data-overview=attention] h2')===document.activeElement),true,await page.locator('#view').innerText());
   await page.locator('.ov-customize summary').click();
   await page.getByRole('button',{name:'Reset layout',exact:true}).click();
@@ -1493,11 +1037,10 @@ test('large Overview attention queues keep cards close and expand within a keybo
   let refreshed=false,releaseOtherPanels;
   await page.route('**/api/v1/attention*',r=>r.fulfill({status:404,json:{error:'not found'}}));   // these tests drive the browser projection
   const otherPanelsReady=new Promise(resolve=>{releaseOtherPanels=resolve;});
-  const missions=Array.from({length:196},(_,index)=>({mission_id:`failure-${index}`,title:`Failure ${index}`,status:'failed',updated_at:new Date(Date.now()-index*1000).toISOString()}));
-  await page.route('**/api/v1/missions',route=>route.fulfill({json:{missions:missions.map(record=>({...record,title:refreshed?`${record.title} refreshed`:record.title}))}}));
-  await page.route('**/api/v1/mission-activity',route=>route.fulfill({json:{activities:[]}}));
+  const sessions=Array.from({length:196},(_,index)=>({session_id:`failure-${index}`,title:`Failure ${index}`,status:'failed',updated_at:new Date(Date.now()-index*1000).toISOString()}));
+  await page.route('**/api/v1/sessions',route=>route.fulfill({json:{sessions:sessions.map(record=>({...record,title:refreshed?`${record.title} refreshed`:record.title}))}}));
   const hosts=Array.from({length:5},(_,index)=>({host_id:`host-${index}`,host_name:`Host ${index}`,status:'healthy',last_seen:new Date().toISOString()}));
-  const events=Array.from({length:8},(_,index)=>({event_type:'MissionStarted',source_timestamp:new Date().toISOString(),payload:{title:`Activity ${index}: ${'observed lifecycle change '.repeat(6)}`}}));
+  const events=Array.from({length:8},(_,index)=>({event_type:'SessionStarted',source_timestamp:new Date().toISOString(),payload:{title:`Activity ${index}: ${'observed lifecycle change '.repeat(6)}`}}));
   // Independent sources finish after the mobile collapsed measurement.
   await page.route('**/api/v1/hosts',async route=>{await otherPanelsReady;await route.fulfill({json:{hosts}});});
   await page.route('**/api/v1/activity**',async route=>{await otherPanelsReady;await route.fulfill({json:{events}});});
@@ -1507,7 +1050,7 @@ test('large Overview attention queues keep cards close and expand within a keybo
   const attention=page.locator('[data-overview=attention]'),toggle=attention.locator('[data-attention-toggle]');
   await page.waitForFunction(()=>document.querySelectorAll('[data-attention-key]').length===3);
   await attention.getByText('Showing 3 of 196 observed items',{exact:true}).waitFor();
-  assert.equal(await attention.locator('[data-attention-key] a').first().getAttribute('href'),'#/missions/failure-0');
+  assert.equal(await attention.locator('[data-attention-key] a').first().getAttribute('href'),'#/herd/session/failure-0');
   for(const width of [3840,2560,1920,768,390]) {
    await page.setViewportSize({width,height:1080});
    const collapsed=await page.evaluate(()=>({page:document.documentElement.scrollHeight,attention:document.querySelector('[data-overview=attention]').getBoundingClientRect().height,cards:document.querySelector('.ov-layout').getBoundingClientRect().top+scrollY,overflow:document.documentElement.scrollWidth>innerWidth}));
@@ -1558,159 +1101,6 @@ test('large Overview attention queues keep cards close and expand within a keybo
   assert.equal(await page.locator('.ov-layout > section').first().getAttribute('data-overview'),'ci');
   assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('herdr.overview.layout.v1'))),{order:['ci'],hidden:['sessions']});
  },{BURST:'0',CI_OFFLINE:'1'});
-});
-
-// Mission delivery sections (#34, #35): the /missions/<id>/tests and
-// /missions/<id>/reviews pages render seeded builds, test runs, reviews and
-// pull requests for a herdr mission, read-only, with honest empty/error states.
-async function alphaMissionKey(page, base) {
-  await page.goto(`${base}/#/missions`);
-  // Recorded herdr missions sit in a collapsed 'recorded' group, so the row
-  // link may be hidden; read its href directly (works whether or not visible).
-  await page.waitForFunction(
-    () => [...document.querySelectorAll('a.mc-title')].some((a) => a.textContent.includes('Alpha')),
-    null, { timeout: scaled(20000) });
-  return await page.evaluate(() => {
-    const link = [...document.querySelectorAll('a.mc-title')].find((a) => a.textContent.includes('Alpha'));
-    const hash = link.getAttribute('href'); // href is #/missions/<encoded key>
-    return decodeURIComponent(hash.replace(/^#\/missions\//, ''));
-  });
-}
-
-test('mission tests page lists builds and test runs read-only', async () => {
-  await withApp(async ({ page, base }) => {
-    const key = await alphaMissionKey(page, base);
-    await page.goto(`${base}/#/missions/${encodeURIComponent(key)}/tests`);
-    // Seeded failing test run and its '1 failed' count.
-    await page.waitForFunction(
-      () => (document.body ? document.body.innerText : '').includes('failed 1'),
-      null, { timeout: scaled(15000) });
-    const text = await bodyText(page);
-    assert.ok(text.includes('failed 1'), 'failed run count missing');
-    assert.ok(text.includes('passed 2'), 'passed run count missing');
-    assert.ok(text.includes('Build'), 'build row missing');
-    assert.ok(text.includes('unknown'), 'build without counts must report unknown');
-    assert.ok(text.includes('42s'), 'duration missing');
-    // A build with no recorded counts renders an explicit unknown, never 0.
-    assert.ok(text.includes('Counts unknown'), 'missing counts must show unknown');
-    assert.ok(!text.includes('Failed to fetch') && !text.includes('too many requests'),
-      'delivery page must not error');
-    // No mutation affordances on a read-only page.
-    assert.ok(!/merge|approve|create pull/i.test(text), 'read-only page must not offer mutations');
-  }, { BURST: '0' });
-});
-
-test('mission delivery pages escape hostile text and keep UNKNOWN verdict unknown', async () => {
-  await withApp(async ({ page, base }) => {
-    const key = await alphaMissionKey(page, base);
-    const missionUrl = new RegExp(`/api/v1/missions/${encodeURIComponent(key).replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}$`);
-    await page.route(missionUrl, async (route) => {
-      const response = await route.fetch();
-      const mission = await response.json();
-      mission.title = '<img src=x onerror=alert(1)> & hostile';
-      await route.fulfill({ response, json: mission });
-    });
-    await page.goto(`${base}/#/missions/${encodeURIComponent(key)}/reviews`);
-    await page.waitForFunction(
-      () => (document.body ? document.body.innerText : '').includes('Changes requested'),
-      null, { timeout: scaled(15000) });
-    const text = await bodyText(page);
-    assert.ok(text.includes('<img src=x onerror=alert(1)> & hostile'), 'hostile title should remain text');
-    assert.equal(await page.locator('img[src="x"]').count(), 0, 'hostile title must not create an image');
-    assert.ok(text.includes('Unknown'), 'UNKNOWN verdict should be shown as unknown');
-    assert.ok(!text.includes('Approved'), 'UNKNOWN verdict must never be shown as approved');
-  }, { BURST: '0' });
-});
-
-test('mission delivery navigation ignores stale delayed responses', async () => {
-  await withApp(async ({ page, base }) => {
-    const key = await alphaMissionKey(page, base);
-    await page.route('**/api/v1/missions/*/tests', async (route) => {
-      await sleep(500);
-      await route.continue();
-    });
-    await page.route('**/api/v1/missions/*/builds', async (route) => {
-      await sleep(500);
-      await route.continue();
-    });
-    await page.goto(`${base}/#/missions/${encodeURIComponent(key)}/tests`);
-    await page.locator('[data-skeleton][aria-busy="true"]').first().waitFor({ state: 'attached' });
-    await page.goto(`${base}/#/overview`);
-    await page.waitForFunction(
-      () => (document.body ? document.body.innerText : '').includes('Overview'),
-      null, { timeout: scaled(15000) });
-    await page.waitForTimeout(700);
-    assert.ok((await bodyText(page)).includes('Overview'), 'stale delivery response replaced the current route');
-  }, { BURST: '0' });
-});
-
-test('mission reviews page lists verdict, findings and PR merge status', async () => {
-  await withApp(async ({ page, base }) => {
-    const key = await alphaMissionKey(page, base);
-    await page.goto(`${base}/#/missions/${encodeURIComponent(key)}/reviews`);
-    // Seeded review verdict and blocking finding.
-    await page.waitForFunction(
-      () => (document.body ? document.body.innerText : '').includes('Changes requested'),
-      null, { timeout: scaled(15000) });
-    const text = await bodyText(page);
-    assert.ok(text.includes('blocker'), 'blocking finding missing');
-    assert.ok(text.includes('Parser crashes on empty input'), 'finding summary missing');
-    assert.ok(text.includes('PR #7'), 'open PR number missing');
-    assert.ok(text.includes('PR #99'), 'unsafe-url PR should still be visible as text');
-    assert.equal(await page.locator('a[href^="javascript:"]').count(), 0, 'unsafe PR URL must not become a link');
-    assert.ok(text.includes('Unknown'), 'UNKNOWN verdict should be shown as unknown');
-    assert.ok(!text.includes('Approved'), 'UNKNOWN verdict must never be shown as approved');
-    assert.ok(text.includes('PR #99'), 'unsafe-url PR should still be visible as text');
-    assert.equal(await page.locator('a[href^="javascript:"]').count(), 0, 'unsafe PR URL must not become a link');
-    assert.ok(text.includes('Open'), 'PR status missing');
-    assert.ok(text.includes('ws/alpha → main'), 'branch → base missing');
-    assert.ok(!text.includes('Failed to fetch') && !text.includes('too many requests'),
-      'delivery page must not error');
-    // No merge/approve control: Pi Engineering stays the merge authority (#35).
-    assert.ok(!/merge|approve/i.test(text), 'reviews page must not offer merge/approve controls');
-  }, { BURST: '0' });
-});
-
-test('mission delivery pages escape hostile text and ignore stale delayed responses', async () => {
-  await withApp(async ({ page, base }) => {
-    const key = await alphaMissionKey(page, base);
-    const missionUrl = new RegExp(`/api/v1/missions/${encodeURIComponent(key).replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}$`);
-    await page.route(missionUrl, async (route) => {
-      const response = await route.fetch();
-      const mission = await response.json();
-      mission.title = '<img src=x onerror=alert(1)> & hostile';
-      await route.fulfill({ response, json: mission });
-    });
-    await page.goto(`${base}/#/missions/${encodeURIComponent(key)}/reviews`);
-    await page.waitForFunction(() => document.body?.innerText.includes('Changes requested'), null, { timeout: scaled(15000) });
-    assert.ok((await bodyText(page)).includes('<img src=x onerror=alert(1)> & hostile'));
-    assert.equal(await page.locator('img[src="x"]').count(), 0);
-
-    await page.route('**/api/v1/missions/*/tests', async (route) => { await sleep(500); await route.continue(); });
-    await page.route('**/api/v1/missions/*/builds', async (route) => { await sleep(500); await route.continue(); });
-    await page.goto(`${base}/#/missions/${encodeURIComponent(key)}/tests`);
-    await page.locator('[data-skeleton][aria-busy="true"]').first().waitFor({ state: 'attached' });
-    await page.goto(`${base}/#/overview`);
-    await page.waitForFunction(() => document.body?.innerText.includes('Overview'), null, { timeout: scaled(15000) });
-    await page.waitForTimeout(700);
-    assert.ok((await bodyText(page)).includes('Overview'));
-  }, { BURST: '0' });
-});
-
-test('mission detail links to the delivery section pages', async () => {
-  await withApp(async ({ page, base }) => {
-    const key = await alphaMissionKey(page, base);
-    // The mission detail page now carries the section nav (issue #34/#35).
-    await page.goto(`${base}/#/missions/${encodeURIComponent(key)}`);
-    await page.locator('a:has-text("Tests & builds")').first().waitFor({ timeout: scaled(15000) });
-    await page.locator('a:has-text("Reviews & PRs")').first().click();
-    // The detail page's own story grid also says "Pull requests", so wait for
-    // the reviews route and for its PR card, not for that shared heading.
-    await page.waitForFunction(
-      () => (document.getElementById('mission-reviews')?.innerText || '').includes('PR #7'),
-      null, { timeout: scaled(15000) });
-    assert.ok((await bodyText(page)).includes('PR #7'), 'review section must render via detail nav');
-  }, { BURST: '0' });
 });
 
 test('analytics stages and usage pages render seeded data', async () => {

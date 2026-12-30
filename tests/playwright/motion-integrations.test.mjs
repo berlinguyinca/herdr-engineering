@@ -66,8 +66,6 @@ test('topology: metric tiles count up and a row whose status changes flashes; cu
   if(p==='/api/v1/sessions')return {sessions:structuredClone(s.sessions)};
   if(p==='/api/v1/hosts')return {hosts:[{host_id:'beast',host_name:'beast',status:'healthy',last_seen:T0}]};
   if(p==='/api/v1/services')return {services:[]};
-  if(p==='/api/v1/missions')return {missions:[]};
-  if(p==='/api/v1/mission-activity')return {activities:[]};
   if(p==='/api/v1/ci')return {available:true,pipelines:{}};
   return {};
  });

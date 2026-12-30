@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 test("agent section navigation fits a phone viewport", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto("/#/missions");
+  await page.goto("/#/herd");
   await expect(
     page.locator("#subnav").getByRole("link", { name: "Communications" }),
   ).toBeVisible();

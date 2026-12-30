@@ -126,7 +126,7 @@ function header(host, latest, stage, range, now) {
     `<herdr-ident kind="host" id="${show(host.host_id, '')}"></herdr-ident>`,
   ].filter(Boolean).join('');
   const picker = RANGES.map((r) => `<a href="#/hosts/${esc(id)}?range=${r}"${r === range ? ' aria-current="true"' : ''}>${r}</a>`).join('');
-  return `<div class="hv-head"><h1>${show(host.host_name ?? host.host_id, 'Unnamed host')}</h1>
+  return `<div class="hv-head"><h1 tabindex="-1">${show(host.host_name ?? host.host_id, 'Unnamed host')}</h1>
     <herdr-status stage="${esc(stage)}"></herdr-status>
     ${latest ? '' : NO_TELEMETRY}
     ${host.maintenance === true ? '<span class="hv-badge hv-badge--warn">Maintenance</span>' : ''}</div>

@@ -41,7 +41,7 @@ export async function boot(page,base,hash,handler){
 // Records DOM mutations under #view (ignoring self-ticking clocks) and inserted loaders (spinner or skeleton).
 export const observe=page=>page.evaluate(()=>{
  window.__view=document.getElementById('view');window.__muts=[];window.__spinners=0;
- const ticking=n=>{const el=n.nodeType===1?n:n.parentElement;return !!el?.closest('herdr-freshness,herdr-mission-activity');};
+ const ticking=n=>{const el=n.nodeType===1?n:n.parentElement;return !!el?.closest('herdr-freshness');};
  window.__obs?.disconnect();
  window.__obs=new MutationObserver(records=>{for(const r of records){
   for(const n of r.addedNodes)if(n.nodeType===1&&(n.matches('herdr-spinner,[data-skeleton]')||n.querySelector('herdr-spinner,[data-skeleton]')))window.__spinners++;

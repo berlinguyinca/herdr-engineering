@@ -78,8 +78,8 @@ test('Overview caps active resources at four and shows slow progress and useful 
     window.reads = [];
     const read = (key, signal) => new Promise((resolve, reject) => window.reads.push({ key, signal, resolve, reject }));
     const client = {
-      attention: (_, { signal }) => read('attention', signal), listMissionActivity: ({ signal }) => read('live', signal),
-      listMissions: (_, { signal }) => read('missions', signal), listSessions: (_, { signal }) => read('sessions', signal),
+      attention: (_, { signal }) => read('attention', signal),
+      listSessions: (_, { signal }) => read('sessions', signal),
       listServices: ({ signal }) => read('services', signal), listHosts: ({ signal }) => read('hosts', signal),
       request: (_, { signal }) => read('fleet', signal), activity: (_, { signal }) => read('activity', signal),
       health: ({ signal }) => read('health', signal), getCi: ({ signal }) => read('ci', signal), listReviews: ({ signal }) => read('reviews', signal),
