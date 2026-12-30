@@ -59,7 +59,7 @@ def populate_inspector(store):
         {'kind': 'test', 'phase': 'start', 'run_id': 'r'},
         {'kind': 'usage', 'input_tokens': 12, 'output_tokens': 3},
         {'kind': 'model', 'model': 'x'},
-        {'kind': 'association', 'mission_id': 'm1'},
+        {'kind': 'association', 'handoff_id': 'h1'},
     ]
     result = store.ingest('w1:p1', {'events': events}, persist=False)
     assert result['accepted'] == len(events), result

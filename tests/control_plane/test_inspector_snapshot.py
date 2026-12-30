@@ -43,7 +43,7 @@ def stream(n=900, seed=7):
             rid = f"r{rnd.randint(0, 4)}"
             kind, body = "test", {"run_id": rid, "command": "pytest", "phase": rnd.choice(["start", "end"]), "passed": i % 9, "failed": i % 2}
         elif roll < 0.87:
-            kind, body = "association", {"mission_id": f"m{i % 3}"}
+            kind, body = "association", {"handoff_id": f"h{i % 3}"}
         elif roll < 0.91:
             kind, body = "model", {"model": f"model-{i % 4}"}
         elif roll < 0.96:
