@@ -133,12 +133,17 @@ def _identities(record, *, inventory=None):
                 fallback.add(absolute)
     if not anchors and not host:
         anchors = fallback
+    path = record.get("repository")
+    if host and not anchors and isinstance(path,str) and "://" not in path and not path.startswith("//"):
+        relative = canonical_repository("https://" + host + "/" + path.lstrip("/"))
+        if relative:
+            anchors.add(relative)
     anchor = inventory or (next(iter(anchors)) if len(anchors) == 1 else None)
     if anchor and not host:
         host = anchor.split("/",1)[0]
     for field in fields:
         value = record.get(field)
-        if isinstance(value,str) and value.strip().startswith("//"):
+        if isinstance(value,str) and value.strip().startswith("/"):
             value = _forge_link(value,host,anchor)
         elif field.endswith("_url"):
             value = _forge_link(value, host, anchor)

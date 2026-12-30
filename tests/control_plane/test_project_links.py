@@ -425,3 +425,17 @@ def test_inventory_conflict_survives_reannotation():
     first=annotate_ci(view,records())
     assert first["repos"][0]["repository_id"] is None
     assert annotate_ci(first,records())["repos"][0]["repository_id"] is None
+
+
+def test_root_relative_identity_fields_are_checked_against_inventory():
+    for field in ("repository","repository_id"):
+        view=snapshot()
+        view["repos"][0][field]="/someone/else"
+        assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
+
+
+def test_explicit_host_with_matching_dotted_relative_web_link():
+    view=snapshot()
+    path="team.dev/sub/frontend"
+    view["repos"][0].update(forge_host="gitlab.com",repository=path,forge_url=path,clone_url=None)
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path
