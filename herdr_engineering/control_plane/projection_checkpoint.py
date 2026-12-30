@@ -34,6 +34,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
+# NO_STATE_CHANGE: forge identity checks run on admission and CI evidence on view. Replay copies stored repository IDs.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
 # NO_STATE_CHANGE: watcher permissions are stored separately and never enter the journal replay.
@@ -46,7 +47,6 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
-# NO_STATE_CHANGE: CI session evidence is computed when serving a view, after recovery.
 # NO_STATE_CHANGE: planning reads separate tables and never enters the capsule.
 # NO_STATE_CHANGE: session hints and names leave replay unchanged. Demo events use the existing session format and reducer.
 # NO_STATE_CHANGE: optional inspector mirror writes leave the journal and restored state unchanged.
