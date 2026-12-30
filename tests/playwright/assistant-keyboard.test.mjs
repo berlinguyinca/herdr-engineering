@@ -349,9 +349,9 @@ test('a create that lands after switching assistant does not redraw the new assi
   await page.locator('[data-atab="asst_1"]').click();                        // switch while the create runs
   // The create lands __createDelay ms after the press. The marker must be set well before that or the test
   // measures nothing: the earlier version waited out the delay first and so could never fail.
-  await page.evaluate(() => { document.querySelector('#pa-strip').setAttribute('data-marker', 'live'); });
+  await page.evaluate(() => { document.querySelector('[data-pa-chat]').setAttribute('data-marker', 'live'); });
   await page.waitForTimeout(1200);
-  const marker = await page.evaluate(() => document.querySelector('#pa-strip')?.getAttribute('data-marker'));
+  const marker = await page.evaluate(() => document.querySelector('[data-pa-chat]')?.getAttribute('data-marker'));
   assert.equal(marker, 'live', 'the view was rebuilt for an assistant the create does not concern');
 }));
 
@@ -393,4 +393,14 @@ test('a successful create preserves unsaved configuration on the current assista
   await page.locator('[data-newthread]').click();
   await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_')));
   assert.equal(await name.inputValue(),'Unsaved local name');
+}));
+
+test('a delayed conversation creation preserves a focused draft and cursor',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__createDelay=600;});
+  await page.locator('[data-newthread]').click();
+  const input=page.locator('[data-msg]');
+  await input.fill('unfinished notes');
+  await input.evaluate(el=>el.setSelectionRange(3,7));
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_')));
+  assert.deepEqual(await input.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,document.activeElement===el]),['unfinished notes',3,7,true]);
 }));
