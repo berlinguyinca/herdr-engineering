@@ -1204,7 +1204,9 @@ def audit_digest(
             r.class_name,
             {"class": r.class_name, "spend": Fraction(0), "currency": currency, "executions": 0},
         )
-        if r.outcome == ALLOW and (policy is None or policy.window.covers(r.at)):
+        if r.outcome == ALLOW and (
+            policy is None or (r.at >= policy.created_at and policy.window.covers(r.at))
+        ):
             if total["currency"] is not None and total["currency"] != r.currency:
                 raise PolicyClassError("currency mismatch for class")
             total["currency"] = r.currency

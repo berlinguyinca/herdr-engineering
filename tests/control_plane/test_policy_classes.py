@@ -1504,3 +1504,12 @@ def test_never_effective_grants_do_not_generate_recommendations():
     assert not pc.audit_digest([], classes=[make(created_at=T0 + DAY)], now=T0 + DAY)[
         "recommendations"
     ]
+
+
+def test_earlier_grants_cannot_contribute_to_current_class_total():
+    policy = make(created_at=T0 + 10)
+    action = request(estimated_cost=24)
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    report = pc.audit_digest([row], classes=[policy], now=T0 + 20)
+    assert report["totals"][0]["spend"] == 0
+    assert not any(r["direction"] == "widen" for r in report["recommendations"])
