@@ -434,3 +434,14 @@ def test_internal_qualified_id_preserves_explicit_port_across_ingest_and_invento
     view = ci_view()
     view["repos"][0].update(fields,forge_url=None)
     assert annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
+
+
+def test_dotted_ssh_namespace_with_nondefault_port_matches_inventory():
+    repo = ControlPlaneRepo()
+    fields = {"clone_url":"ssh://git@git.example:443/team.dev/sub/app.git","forge_host":"git.example:443",
+              "repository_id":"team.dev/sub/app"}
+    IngestService(repo).ingest(event("session","s",{**fields,"commit_sha":SHA}))
+    view = ci_view()
+    view["repos"][0] = {"id":1,**fields}
+    view["pipelines"]["1"][0]["repository"] = "team.dev/sub/app"
+    assert annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
