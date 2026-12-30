@@ -8,7 +8,10 @@ import urllib.request
 from herdr_engineering.control_plane.artifact_acl import ArtifactAcl
 from herdr_engineering.control_plane.artifact_jobs import ArtifactJobManager
 from herdr_engineering.control_plane.artifact_reviews import ArtifactReviewManager
-from herdr_engineering.control_plane.publication import PrivateOnlyExposureProvider, PublicationController
+from herdr_engineering.control_plane.publication import (
+    PrivateOnlyExposureProvider,
+    PublicationController,
+)
 from tests.control_plane import registry_pg as _registry_pg_module
 from tests.control_plane.test_artifact_delete_api import CREATOR, api
 from tests.control_plane.test_artifact_delete_round2 import status_of
@@ -65,7 +68,7 @@ def test_reviews_list_of_an_event_projection_only_upload_works_when_the_acl_auth
     ctx = api(registry_pg, extra={"artifact_acl": ArtifactAcl(), "artifact_review_manager": reviews})
     with ctx as env:
         aid = "legacy-projection-only"
-        env.server.repo.register_artifact(session_id=None, artifact_id=aid, created_by=CREATOR, mission_id=None,
+        env.server.repo.register_artifact(session_id=None, artifact_id=aid, created_by=CREATOR,
                                           original_filename="old.txt", mime_type="text/plain", size_bytes=3,
                                           sha256="", storage_key="", data=b"old")
         env.server.artifact_acl.grant(aid, CREATOR, {"read", "admin"})

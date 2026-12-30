@@ -25,6 +25,7 @@ from .stream_policy import CORE_TYPES
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
+# NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
