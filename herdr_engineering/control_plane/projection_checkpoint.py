@@ -27,6 +27,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: board summaries are read-only and use existing session and host records.
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
+# NO_STATE_CHANGE: architecture reads check workspace grants at request time. Link storage and replay are unchanged.
 # NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.
 # v4 preserves native workspace identity and label on session replay.
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
