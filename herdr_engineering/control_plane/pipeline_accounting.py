@@ -6,7 +6,7 @@ Records what already happened. Nothing here launches, cancels, merges or reverts
 from __future__ import annotations
 
 import re
-from dataclasses import astuple, dataclass, fields
+from dataclasses import astuple, dataclass, fields, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -43,6 +43,7 @@ _FORMATS = {
     "artifact_ref": _REF,
     "cause": _NAME,
 }
+_ADDRESS = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?![0-9.])|::")
 _OPTIONAL = {"cluster", "job_id", "room_ref", "herdr_session", "worktree_ref", "branch", "task_ref"}
 
 
@@ -121,6 +122,7 @@ def _text(name: str, value: Any) -> None:
     if (
         not isinstance(value, str)
         or not re.fullmatch(_FORMATS[name], value)
+        or _ADDRESS.search(value)
         or redact_text(value) != value
     ):
         raise ValueError(f"invalid {name}")
@@ -185,6 +187,8 @@ async def _insert_event(conn: asyncpg.Connection, session_id: str, event: Event)
 async def start(conn: asyncpg.Connection, session: Session) -> bool:
     """Record a session and its spawn. True once; an identical replay is False, a different one is a Conflict."""
     _check_session(session)
+    # PostgreSQL answers in UTC, and Python never equates a local time in a repeated hour with its UTC instant.
+    session = replace(session, started_at=session.started_at.astimezone(UTC))
     _independent(conn)
     marks = ",".join(f"${n}" for n in range(1, len(_SESSION_COLUMNS) + 2))
     async with conn.transaction(isolation="read_committed"):
@@ -213,6 +217,7 @@ async def record(conn: asyncpg.Connection, session_id: str, event: Event) -> boo
     """Record one receipt. True once; an identical replay is False, a contradiction is a Conflict."""
     _text("session_id", session_id)
     _check_event(event)
+    event = replace(event, at=event.at.astimezone(UTC))
     _independent(conn)
     async with conn.transaction(isolation="read_committed"):
         # The row lock serializes every writer of this session.

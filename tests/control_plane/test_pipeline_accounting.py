@@ -223,3 +223,28 @@ def test_only_operators_read_the_aggregates(decisions):  # noqa: F811
     assert get("operator", body=b"{}")[0] in (400, 404)
     run(conn.execute("ALTER TABLE pipeline_sessions RENAME TO unavailable"))
     assert get("operator")[0] == 503
+
+
+def test_a_replay_in_the_repeated_hour_is_the_same_receipt(database):
+    from zoneinfo import ZoneInfo
+
+    _, conn, run = database
+    # 01:30 happens twice on 1 November; fold=1 is the second one, 09:30 UTC.
+    pacific = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/Los_Angeles"), fold=1)
+    session = replace(worker(), started_at=pacific)
+    claim = ledger.Event("c", ledger.Kind.CLAIM, pacific)
+    assert run(ledger.start(conn, session)) and not run(ledger.start(conn, session))
+    assert run(ledger.record(conn, "worker-1", claim))
+    assert not run(ledger.record(conn, "worker-1", claim))
+    assert run(ledger.history(conn, "worker-1"))["session"]["started_at"] == datetime(
+        2026, 11, 1, 9, 30, tzinfo=UTC
+    )
+
+
+@pytest.mark.parametrize("field", ["room_ref", "host", "worktree_ref"])
+def test_network_addresses_are_not_references(field):
+    for address in ("10.0.0.1", "ssh:10.0.0.1:22", "fe80::1"):
+        if field == "host" and ":" in address:
+            continue
+        with pytest.raises(ValueError):
+            ledger._check_session(replace(worker(), **{field: address}))
