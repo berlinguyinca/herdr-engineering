@@ -24,6 +24,7 @@ from .stream_policy import CORE_TYPES
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 # NO_STATE_CHANGE: weekly history reads journal columns without changing replay or checkpoint state.
+# NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.

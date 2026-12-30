@@ -771,9 +771,10 @@ class ControlPlaneRepo:
                 if receipt.get("operation_id") == operation_id:
                     if receipt.get("fingerprint") != fingerprint:
                         raise ValueError("operation_id already used for a different message")
-                    return _deep_copy(receipt)
+                    from .communications import command_receipt
+                    return command_receipt(_deep_copy(receipt))
             result = {"operation_id": operation_id, "fingerprint": fingerprint,
-                      "status": "queued", "mission_progress_verified": False,
+                      "status": "queued", "progress_verified": False,
                       "durable": self._sink is not None,
                       "text": redact_payload(message), "artifact_ids": list(artifact_ids)}
             if dispatcher is not None and not callable(getattr(self._sink, "record_required", None)):

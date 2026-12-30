@@ -54,7 +54,7 @@ def test_dispatch_contains_bounded_full_revision_and_truthful_delivery(acknowled
     result = debug_ci(SimpleNamespace(_factory=lambda: provider), repo, dispatch,
                       "17", 12, "session", "operation")
     assert result["ok"] is True and result["status"] == "delivered"
-    assert result["mission_progress_verified"] is False
+    assert result["progress_verified"] is False
     assert SHA in observed[0][1]
     assert "https://ci.example/repos/17/pipeline/12" in observed[0][1]
     context = json.loads(observed[0][1].split("CI_CONTEXT_JSON:\n", 1)[1])

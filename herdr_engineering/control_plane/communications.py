@@ -301,7 +301,7 @@ def communication_page(
                         part.split("=", 1)[0] in {"--machine", "--remote"} for part in route
                     ),
                 ),
-                "mission_progress_verified": False,
+                "progress_verified": False,
             }
         )
     cursor = None
@@ -315,3 +315,32 @@ def communication_page(
             .rstrip("=")
         )
     return {"communications": rows, "has_more": len(candidates) > limit, "next_cursor": cursor}
+
+
+def command_receipt(stored: dict) -> dict:
+    """Project previous submissions onto the current receipt without replaying the command."""
+    fields = {
+        "operation_id",
+        "fingerprint",
+        "status",
+        "durable",
+        "text",
+        "artifact_ids",
+        "error",
+        "detail",
+        "delivery",
+    }
+    result = {k: v for k, v in stored.items() if k in fields}
+    delivery = result.get("delivery")
+    if (
+        isinstance(delivery, dict)
+        and {"receipt", "target", "session", "machine"} <= delivery.keys()
+        and "progress_verified" not in stored
+    ):
+        result["delivery"] = {
+            key: delivery[key]
+            for key in ("status", "target", "machine", "session", "receipt")
+            if key in delivery
+        }
+        result["delivery"]["progress_verified"] = False
+    return {**result, "progress_verified": False}

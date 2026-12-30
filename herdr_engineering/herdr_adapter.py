@@ -307,7 +307,7 @@ class NativeHerdrAdapter:
     # -- input ---------------------------------------------------------------
     def send_input(self, target: str, text: str, machine: str | None = None,
                    session: str | None = None, operation_id: str | None = None) -> dict[str, Any]:
-        """Submit a native prompt; delivery does not establish mission progress.
+        """Submit a native prompt; delivery does not establish execution progress.
 
         ``session`` selects the named HerdR server, ``target`` selects an agent
         within it. Neither is inferred from a control-plane record ID.
@@ -327,7 +327,7 @@ class NativeHerdrAdapter:
             raise InvalidError("native prompt refused delivery")
         result = json.loads(raw)
         return {"status": "delivered", "target": target, "machine": machine,
-                "session": session, "mission_progress_verified": False,
+                "session": session, "progress_verified": False,
                 "receipt": result}
 
 
