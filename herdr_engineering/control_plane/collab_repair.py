@@ -44,7 +44,7 @@ def _payload(row: dict) -> Any:
 
 
 class SchemaTooOldError(RuntimeError):
-    """``fabric_events`` predates the v2 envelope columns (migration 0003)."""
+    """The journal predates v2 envelopes or quarantine cannot preserve its columns."""
 
 
 class LogInUseError(RuntimeError):
@@ -274,20 +274,23 @@ _PG_COLUMNS = ("ctid::text AS tid, event_id, entity_id, sequence, event_type, pa
 
 async def _archive_columns(conn) -> str:
     """Copy every live column by name under the repair transaction's table locks."""
-    columns = await conn.fetchval("""
-        SELECT CASE WHEN bool_and(dst.attnum IS NOT NULL AND src.atttypid = dst.atttypid
-                                  AND src.atttypmod = dst.atttypmod AND dst.attgenerated = ''
-                                  AND dst.attidentity <> 'a')
-                    THEN string_agg(quote_ident(src.attname), ', ' ORDER BY src.attnum) END
+    record = await conn.fetchrow("""
+        SELECT string_agg(quote_ident(src.attname), ', ' ORDER BY src.attnum) AS columns,
+               string_agg(quote_ident(src.attname), ', ' ORDER BY src.attnum)
+                   FILTER (WHERE dst.attnum IS NULL OR src.atttypid <> dst.atttypid
+                           OR src.atttypmod <> dst.atttypmod OR dst.attgenerated <> ''
+                           OR dst.attidentity = 'a') AS incompatible
         FROM pg_catalog.pg_attribute src
         LEFT JOIN pg_catalog.pg_attribute dst
           ON dst.attrelid='fabric_events_quarantine'::regclass
          AND dst.attname=src.attname AND NOT dst.attisdropped AND dst.attnum>0
         WHERE src.attrelid='fabric_events'::regclass AND NOT src.attisdropped AND src.attnum>0
     """)
-    if not columns:
-        raise SchemaTooOldError("quarantine cannot preserve every journal column; update its schema before repair")
-    return columns
+    if not record or not record["columns"]:
+        raise SchemaTooOldError("cannot read journal columns")
+    if record["incompatible"]:
+        raise SchemaTooOldError(f"update incompatible quarantine columns before repair: {record['incompatible']}")
+    return record["columns"]
 
 
 def _tid(text: str) -> tuple[int, int]:

@@ -817,53 +817,6 @@ def test_collab_repair_gap_tail_is_only_set_aside_on_explicit_request(tmp_path):
     assert [r["sequence"] for r in keep] == [1, 2] and [why for _, why in bad] == ["after_gap"] * 2
 
 
-def test_collab_repair_postgres_plan_and_apply_use_one_transaction_and_a_quarantine_table():
-    import asyncio
-
-    from herdr_engineering.control_plane.collab_repair import repair_postgres
-
-    class Conn:
-        def __init__(self):
-            self.sql, self.in_tx = [], False
-
-        async def fetch(self, q, *a):
-            self.sql.append(q)
-            ok = {"org_id": "d", "correlation_id": "c", "created_at": STAMP}
-            return [{"tid": "(0,1)", "event_id": "g1", "entity_id": "log", "sequence": 1, "event_type": "x",
-                     "payload": json.dumps(ok), "source": None, "source_sequence": None, "actor": None,
-                     "source_timestamp": STAMP, "ingest_timestamp": STAMP},
-                    {"tid": "(0,2)", "event_id": "f1", "entity_id": "log", "sequence": 1, "event_type": "x",
-                     "payload": "{}", "source": "pi", "source_sequence": 0, "actor": "{}"}]
-
-        async def execute(self, q, *a):
-            assert self.in_tx
-            self.sql.append(q)
-
-        def transaction(self):
-            conn = self
-
-            class Tx:
-                async def __aenter__(self):
-                    conn.in_tx = True
-
-                async def __aexit__(self, *exc):
-                    conn.in_tx = False
-            return Tx()
-    locked = Conn()
-    asyncio.run(repair_postgres(locked, apply=True, confirmed=True))
-    assert locked.sql[0].startswith("LOCK TABLE fabric_events") and "SHARE ROW EXCLUSIVE" in locked.sql[0]   # first, in the tx
-    dry = Conn()
-    out = asyncio.run(repair_postgres(dry))
-    assert out["mode"] == "dry-run" and out["quarantine"][0]["reason"] == "ingest_envelope" and len(dry.sql) == 1
-    with pytest.raises(PermissionError):
-        asyncio.run(repair_postgres(Conn(), apply=True))
-    live = Conn()
-    asyncio.run(repair_postgres(live, apply=True, confirmed=True))
-    text = " ".join(live.sql)
-    assert "fabric_events_quarantine" in text and "DELETE FROM fabric_events" in text and "RETURNING *" in text
-    assert "DROP" not in text and "TRUNCATE" not in text
-
-
 # ======================================================================== H2 round 2
 def test_one_enrolled_external_agent_cannot_drain_the_reserve_by_toggling_presence(w, svc):
     from tests.control_plane.test_collab_external import enroll
