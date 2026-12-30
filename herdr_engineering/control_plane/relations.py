@@ -110,7 +110,31 @@ def _run_context(row):
     elif numbers:
         run["pull_request_number"] = next(iter(numbers))
     advertised = project_links._identity({**row, "forge_url": None})
-    host = row.get("forge_host") or (advertised.split("/", 1)[0] if advertised else None)
+    explicit = {
+        identity.split("/", 1)[0]
+        for field in (
+            "forge_url",
+            "clone_url",
+            "repo_url",
+            "repository_url",
+            "repository_id",
+            "repository",
+        )
+        if isinstance((value := row.get(field)), str)
+        and ("://" in value or "@" in value or value.startswith("//"))
+        and (
+            identity := project_links.canonical_repository(
+                "https:" + value if value.startswith("//") else value
+            )
+        )
+    }
+    if len(explicit) > 1:
+        run["repository_identity_conflict"] = True
+    host = (
+        row.get("forge_host")
+        or next(iter(explicit), None)
+        or (advertised.split("/", 1)[0] if advertised else None)
+    )
     if host is not None and (
         not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", host)
     ):
@@ -442,7 +466,21 @@ def related(repo, kind, entity_id, *, now_llm=True):
                 record.get("repository_id") or record.get("repository"), entity_id
             )
 
-        rows = [r for r in runs if str(r.get("provider_repo_id")) == entity_id or belongs(r)]
+        numbered = [
+            r
+            for r in runs
+            if r.get("provider_repo_id") is not None and str(r["provider_repo_id"]) == entity_id
+        ]
+        unique = {
+            (r.get("provider_url"), r.get("repository_id") or r.get("repository")) for r in numbered
+        }
+        if numbered and (
+            len(unique) != 1
+            or "ci" in partial
+            or any(r.get("repository_identity_conflict") for r in numbered)
+        ):
+            return None
+        rows = numbered or [r for r in runs if belongs(r)]
         prs = [p for p in pulls if belongs(p)]
         project_reviews = [r for r in reviews if belongs(r)]
         if not (mine or rows or prs or project_reviews):

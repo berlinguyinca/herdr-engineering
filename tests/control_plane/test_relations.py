@@ -455,3 +455,32 @@ def test_internal_forge_label_also_names_a_subgroup():
     assert not _ids(relations.related(repo, "ci", "17:2"), "pr")
     assert _ids(relations.related(repo, "pr", "right"), "ci") == {"17:1"}
     assert not _ids(relations.related(repo, "pr", "wrong"), "ci")
+
+
+def test_dotted_namespace_does_not_override_explicit_forge():
+    repo = ControlPlaneRepo()
+    repo.observe_ci_pipeline(
+        {
+            "repository": "team.dev/sub/app",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "forge_url": "https://gitlab.com/team.dev/sub/app/-/merge_requests/7",
+        }
+    )
+    repo.upsert_pull_request("p", repository="gitlab.com/team.dev/sub/app", number=7)
+    assert _ids(relations.related(repo, "pr", "p"), "ci") == {"7:1"}
+    assert _ids(relations.related(repo, "ci", "7:1"), "pr") == {"p"}
+
+
+def test_numeric_provider_project_does_not_merge_unrelated_histories():
+    repo = ControlPlaneRepo()
+    for index in (1, 2):
+        repo.observe_ci_pipeline(
+            {
+                "repository": f"github.com/org/app{index}",
+                "provider_repo_id": 7,
+                "run_number": index,
+                "provider_url": f"https://ci{index}.test",
+            }
+        )
+    assert relations.related(repo, "project", "7") is None
