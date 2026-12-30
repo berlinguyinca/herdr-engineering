@@ -1112,3 +1112,14 @@ def test_malformed_runtime_is_excluded_at_planning(tmp_path):
     wire, store, _ = setup(tmp_path)
     wire.state.update(runtime=["bad"], sessionControl=False)
     assert create_plan(store, [TARGET], transport=wire)["sessions"][0]["status"] == "excluded"
+
+
+def test_unready_current_pin_does_not_consume_attempt(tmp_path):
+    wire, store, _ = setup(tmp_path)
+    plan = create_plan(
+        store, [TARGET], transport=wire, revision="a" * 40, inventory=tmp_path / "fleet"
+    )
+    report = apply(wire, store, plan)
+    assert not wire.events
+    assert not store.journal()["attempts"]
+    assert report["sessions"][0]["status"] == "blocked"

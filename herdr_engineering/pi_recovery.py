@@ -654,6 +654,11 @@ def apply_recovery(
                 current = _fresh(transport, target, entry)
                 if exclusion(current, allow_upgrade=bool(plan.get("desiredRevision"))):
                     raise ValueError("recovery eligibility changed after model probe")
+                if (
+                    not plan.get("desiredRevision")
+                    or current["runtime"].get("commit") == plan["desiredRevision"]
+                ):
+                    _confirm_recovery(plan, current, model)
                 journal["attempts"][key] = {"runId": run_id, "status": "attempted", "at": now()}
                 journal["inFlight"] = key
                 journal["nextEligibleAt"] = now() + 60
