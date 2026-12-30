@@ -493,3 +493,34 @@ def test_dispatch_source_id_cannot_double_as_a_receipt(decisions):  # noqa: F811
         run(router.record(key, "dispatch", "accepted", stamp, actor=key.recipient))
     assert run(router.read(key, allowed=True))["state"] == "unknown"
     assert call("/count")[1]["count"] == 0
+
+
+def test_new_attempt_can_reuse_old_source_identity(decisions):  # noqa: F811
+    _, _, conn, run = decisions
+    router = Router(conn)
+    now = int(time.time() * 1000)
+    assert run(router.send(attempt(), "counter1", now - 120000))
+    assert run(router.send(attempt(number=2), "counter1", now))
+
+
+def test_long_dispatches_share_no_display_identity(decisions):  # noqa: F811
+    from dataclasses import replace
+
+    _, call, conn, run = decisions
+    router = Router(conn)
+    now = int(time.time() * 1000)
+    for suffix in ("abc", "def"):
+        key = replace(attempt(), dispatch="x" * 125 + suffix)
+        run(router.send(key, "counter1", now - 120000))
+        run(router.refresh(key, allowed=True, as_of_ms=now))
+    assert len({r["title"] for r in call()[1]["items"]}) == 2
+    assert len({r["short_title"] for r in call("/voice")[1]["items"]}) == 2
+
+
+def test_autospec_threshold_uses_the_half_hour_contract():
+    assert (
+        Attempt(
+            "autospec", "dispatch", 1, "task", "sender", "worker", "agar", "router"
+        ).threshold_seconds
+        == 1800
+    )

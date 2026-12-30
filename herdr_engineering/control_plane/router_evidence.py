@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from contextlib import asynccontextmanager
@@ -52,9 +53,11 @@ class Attempt:
     recipient: str
     project: str
     milestone: str
-    threshold_seconds: int = 900
+    threshold_seconds: int | None = None
 
     def __post_init__(self):
+        if self.threshold_seconds is None:
+            object.__setattr__(self, "threshold_seconds", 1800 if self.path == "autospec" else 900)
         for value in (
             self.dispatch,
             self.task_ref,
@@ -295,11 +298,7 @@ class Router:
                     await self.conn.execute(
                         "UPDATE console_router_attempt SET conflicted=true" + WHERE, *key.key
                     )
-                elif (
-                    key.attempt != head["attempt"] + 1
-                    or sent_ms < head["sent_ms"]
-                    or source_event == head["source_event"]
-                ):
+                elif key.attempt != head["attempt"] + 1 or sent_ms < head["sent_ms"]:
                     raise ValueError("invalid dispatch sequence")
                 await self._visibility(head["decision_id"], None)
             elif key.attempt != 1:
@@ -418,9 +417,10 @@ class Router:
         decision = row["decision_id"]
         pending = state == "sent" and as_of_ms >= due
         if pending and not decision:
+            badge = hashlib.sha256(key.dispatch.encode()).hexdigest()[:12]
             draft = DecisionDraft(
                 ItemKind.ESCALATION,
-                f"Review unaccepted {key.path} dispatch {key.dispatch[:92]} (attempt {key.attempt})",
+                f"Review {key.path} {badge} attempt {key.attempt} · unaccepted dispatch {key.dispatch[:72]}",
                 "Decide whether the coordinator should follow up with the assigned worker.",
                 key.project,
                 key.milestone,
