@@ -110,6 +110,11 @@ def _forge_link(value, host, identity=None):
     return value
 
 
+def _qualified(value,host):
+    return (isinstance(value,str) and host is not None and value.strip().count("/")>=2
+            and _origin(value.strip().split("/",1)[0])==host)
+
+
 def _identities(record, *, inventory=None):
     result = set()
     if record.get("repository_identity_conflict"):
@@ -134,7 +139,7 @@ def _identities(record, *, inventory=None):
     if not anchors and not host:
         anchors = fallback
     path = record.get("repository")
-    if host and not anchors and isinstance(path,str) and "://" not in path and not path.startswith(("//",host+"/")):
+    if host and not anchors and isinstance(path,str) and "://" not in path and not path.startswith("//") and not _qualified(path,host):
         relative = canonical_repository("https://" + host + "/" + path.lstrip("/"))
         if relative:
             anchors.add(relative)
@@ -151,13 +156,12 @@ def _identities(record, *, inventory=None):
             # Inventory repository is the relative forge path, including
             # subgroups. Only a transport URL or explicit repo ID sets origin.
             if ("://" not in value and "@" not in value
-                    and (not value.startswith(host+"/") or anchor == host+"/"+value)):
+                    and (not _qualified(value,host) or anchor == host+"/"+value)):
                 value = "https://" + host + "/" + value
         # A previously normalized ID already includes the forge origin.
         # Other fields may legitimately be relative paths starting with the host label.
-        if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)
-                and value.startswith(host + "/") and value.count("/") >= 2):
-            value = "https://" + value
+        if _qualified(value,host):
+            value = "https://" + value.strip()
         if host and isinstance(value, str) and re.fullmatch("[^/@:]+/[^/]+", value):
             value = "https://" + host + "/" + value
         identity = canonical_repository(value, forge_host=host)

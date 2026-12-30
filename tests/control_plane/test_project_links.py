@@ -458,3 +458,10 @@ def test_matching_explicit_forge_does_not_duplicate_qualified_repository():
     view=snapshot()
     view["repos"][0].update(forge_host="github.com",repository="github.com/org/frontend",clone_url=None,forge_url=None)
     assert annotate_ci(view,records())["repos"][0]["repository_id"]=="github.com/org/frontend"
+
+
+def test_host_case_and_default_port_do_not_turn_an_origin_into_a_namespace():
+    for origin in ("GITHUB.COM","github.com:443","GitHub.com.:443"):
+        view=snapshot()
+        view["repos"][0].update(forge_host="github.com",repository=origin+"/org/frontend",clone_url=None,forge_url=None)
+        assert annotate_ci(view,records())["repos"][0]["repository_id"]=="github.com/org/frontend"
