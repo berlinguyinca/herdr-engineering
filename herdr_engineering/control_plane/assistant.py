@@ -3593,16 +3593,19 @@ class AssistantService:
                 correlation={**(x.correlation or {}), "proposal_id": x.proposal_id})
             durable = (self.store.supports_required_persistence or self.delegation_adapter is not None
                        or self.delegation_adapter_resolver is not None)
-            if durable:
-                self.store.reserve_delegation(d, require_durable=True)
-            else:
-                self.store.put_delegation(d)
             try:
-                self.store.audit_record(tenant_id=x.tenant_id, user_id=x.user_id, actor=actor,
-                                        action="assistant.delegation.created", subject_id=d.delegation_id)
-            except Exception:
-                self.store.release_delegation(d, require_durable=durable)
-                raise
+                if durable:
+                    self.store.reserve_delegation(d, require_durable=True)
+                else:
+                    self.store.put_delegation(d)
+                try:
+                    self.store.audit_record(tenant_id=x.tenant_id, user_id=x.user_id, actor=actor,
+                                            action="assistant.delegation.created", subject_id=d.delegation_id)
+                except Exception:
+                    self.store.release_delegation(d, require_durable=durable)
+                    raise
+            except Exception as exc:
+                raise DelegationPersistenceError("delegation persistence unavailable") from exc
         except Exception as exc:  # noqa: BLE001 - recorded; not retried automatically
             x.execution = "failed"
             x.execution_error = (redact_secrets(f"{type(exc).__name__}: {exc}") or "")[:300]

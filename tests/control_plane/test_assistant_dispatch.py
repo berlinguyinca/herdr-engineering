@@ -448,6 +448,7 @@ def test_handoff_is_never_submitted_to_the_general_task_adapter(world,tmp_path,d
     done = svc.execute_approved_proposal(x.proposal_id,tenant_id="acme",user_id=pid("alice"),actor=pid("boss"))
     if not durable:
         assert done.execution == "failed" and not svc.store.delegations
+        assert done.execution_error == "DelegationPersistenceError: delegation persistence unavailable"
         return
     d = svc.store.delegations[done.result_ref]
     assert d.delegation_id in svc.store._durable_delegations
