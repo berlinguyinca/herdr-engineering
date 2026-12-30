@@ -13,7 +13,7 @@ import asyncpg
 
 from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
 from .decision_routes import DecisionService, _snapshot
-from .handoffs import _TRANSITIONS, HandoffRegistry
+from .handoffs import _HARNESS, _ID, _TRANSITIONS, HandoffRegistry
 from .project_planning import TENANT
 from .redact import redact_text
 
@@ -147,6 +147,18 @@ class Router:
             or actor.get("authenticated_by") != "api_key"
         ):
             raise PermissionError("authenticated sender and bound recipient required")
+        if (
+            not isinstance(request, dict)
+            or not _ID.fullmatch(name)
+            or any(
+                not isinstance(request.get(field), str) or request[field] not in _HARNESS
+                for field in ("source_harness", "target_harness")
+            )
+            or not isinstance(request.get("goal"), str)
+            or not request["goal"].strip()
+            or len(request["goal"]) > 12000
+        ):
+            raise ValueError("expected a valid handoff name, supported harnesses and bounded goal")
         sender, recipient = principals[key.sender], principals[key.recipient]
         body = {
             **request,
@@ -328,6 +340,12 @@ class Router:
                 or event.get("entity_id") != name
                 or event.get("entity_type") != "handoff"
             ):
+                return False
+            try:
+                stamp = datetime.fromisoformat(event.get("source_timestamp"))
+                if stamp.utcoffset() is None:
+                    return False
+            except (TypeError, ValueError, OverflowError):
                 return False
             payload = event.get("payload")
             if not isinstance(payload, dict):

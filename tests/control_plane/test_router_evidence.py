@@ -681,7 +681,19 @@ def test_registry_replay_requires_complete_history(decisions, fault):  # noqa: F
     )
 
 
-@pytest.mark.parametrize("fault", ["naive", "missing", "garbage", "absent_map", "rebound", "actor"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "naive",
+        "missing",
+        "garbage",
+        "absent_map",
+        "rebound",
+        "actor",
+        "queued_time",
+        "claimed_time",
+    ],
+)
 def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, fault):  # noqa: F811
     _, call, conn, run = decisions
     key = attempt("muse")
@@ -716,6 +728,8 @@ def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, faul
         del last["source_timestamp"]
     elif fault in ("naive", "garbage"):
         last["source_timestamp"] = "2026-01-01T12:00:00" if fault == "naive" else "bad"
+    elif fault in ("queued_time", "claimed_time"):
+        saved["events"]["handoff|" + name][int(fault == "claimed_time")]["source_timestamp"] = "bad"
     elif fault == "actor":
         last["payload"]["actor"] = "incorrect"
     elif fault == "absent_map":
@@ -734,3 +748,31 @@ def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, faul
     assert result["state"] == "unknown"
     assert call("/count")[1]["count"] == 0
     assert not call("/dispatches")[1]["items"]
+
+
+def test_invalid_muse_registration_never_supersedes_pending_work(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    router = Router(conn)
+    registry = PrivateMuseRegistry()
+    actor = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    principals = {"sender": "sender", "worker": "worker"}
+    request = {"source_harness": "pi", "target_harness": "codex", "goal": "work"}
+    now = int(time.time() * 1000)
+    key = attempt("muse")
+    run(router.dispatch_muse(key, "first", now - 120000, registry, request, actor, principals))
+    run(router.sync_muse(key, registry, allowed=True, authorized_ms=now, principals=principals))
+    for bad in (
+        {"source_harness": "pi", "goal": "work"},
+        {**request, "target_harness": "invalid"},
+        {**request, "goal": ""},
+    ):
+        with pytest.raises(ValueError):
+            run(
+                router.dispatch_muse(
+                    attempt("muse", 2), "next", now, registry, bad, actor, principals
+                )
+            )
+        assert call("/count")[1]["count"] == 1
+    assert run(
+        router.dispatch_muse(attempt("muse", 2), "next", now, registry, request, actor, principals)
+    )
