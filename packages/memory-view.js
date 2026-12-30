@@ -177,7 +177,7 @@ export function mountMemory(root, client, { query, setQuery = () => {}, freshnes
     const mine = ++detailToken, controller = new AbortController();
     detailController = controller;
     const options = { signal: controller.signal, kind: row.kind === 'summary' ? 'summary' : 'fact', scope: row.scope };
-    if (row.scope === 'project' || row.scope?.includes(':')) options.project = row.project;
+    if (row.scope === 'project') options.project = row.project;
     drawer = { phase: 'loading' }; paintDrawer();
     $('#mem-drawer-title')?.focus();
     try {
