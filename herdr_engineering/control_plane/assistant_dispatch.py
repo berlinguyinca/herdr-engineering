@@ -1,11 +1,11 @@
-"""Consumer for queued assistant delegations (kind ``mission`` / ``branch``).
+"""Consumer for queued assistant delegations (kind ``handoff`` / ``branch``).
 
-An approved ``request_mission`` / ``propose_branch`` ends as a ``queued`` DelegationRequest (see
+An approved ``propose_handoff`` / ``propose_branch`` ends as a ``queued`` DelegationRequest (see
 ``AssistantService.execute_approved_proposal``). This module turns such a record into a *handoff* in the existing
 ``HandoffRegistry`` (the control plane's durable Pi/Claude/Codex work queue: ``/api/v1/handoffs`` with its
 claim/accept/start/complete transitions). It adds no scheduler and no store.
 
-Honest scope: the handoff is the request. Nothing here writes code, opens a branch or starts a mission: a Pi-side
+Honest scope: the handoff is the request. Nothing here writes code, opens a branch or starts a worker: a Pi-side
 executor claims the handoff (``POST /api/v1/handoffs/<id>/claim``) and does the work. Until it does, the delegation
 is ``running`` only in the sense of "handed to the queue"; ``reconcile`` mirrors the handoff's state back.
 
@@ -34,7 +34,7 @@ from .assistant import (
 )
 
 _log = logging.getLogger(__name__)
-KINDS = ("mission", "branch")
+KINDS = ("handoff", "branch")
 HARNESSES = ("pi", "claude", "codex", "opencode")
 SYSTEM_ACTOR = "system:delegation-consumer"
 STALE_CLAIM = timedelta(minutes=5)
@@ -53,7 +53,7 @@ def handoff_id_for(delegation_id: str) -> str:
 
 def adapter_owned(d: DelegationRequest) -> bool:
     """Records the scoped runtime adapter owns (a role binding or an external task) never enter the engineering
-    handoff queue: that path is for approved mission/branch proposals only."""
+    handoff queue: that path is for approved handoff/branch proposals only."""
     return bool(d.role_ref or d.external_id)
 
 
@@ -88,7 +88,7 @@ class DelegationConsumer:
         x = self._store.proposals.get(pid) if pid else None
         if x is None or x.tenant_id != d.tenant_id or x.user_id != d.user_id:
             return None, "no approved proposal behind this delegation"
-        if x.kind not in ("propose_branch", "request_mission") or x.status != "approved" or not x.decided_by:
+        if x.kind not in ("propose_branch", "propose_handoff") or x.status != "approved" or not x.decided_by:
             return None, "the proposal behind this delegation is not approved"
         if hashlib.sha256(canonical_json([x.kind, x.payload]).encode()).hexdigest() != x.payload_sha256:
             return None, "the proposal payload changed after approval"
@@ -239,7 +239,7 @@ class DelegationConsumer:
 
     # -- background ----------------------------------------------------------------------------------------
     def sweep(self, *, limit: int = 50) -> dict[str, int]:
-        """Dispatch queued mission/branch delegations for EVERY tenant (each stays in its own tenant: the handoff
+        """Dispatch queued handoff/branch delegations for EVERY tenant (each stays in its own tenant: the handoff
         carries the tenant in provenance and the audit entry lands in that tenant's chain), then mirror handoff
         state back. One bad delegation never stops the others; the start rotates so none is starved."""
         out = {"dispatched": 0, "failed": 0, "deferred": 0, "errors": 0, "reconciled": 0}

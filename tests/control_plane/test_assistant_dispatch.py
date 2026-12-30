@@ -40,7 +40,7 @@ def world(acknowledged_sink):
     svr.shutdown()
 
 
-def approved_delegation(h, svc, tool="request_mission", args=None, who="alice"):
+def approved_delegation(h, svc, tool="propose_handoff", args=None, who="alice"):
     aid, run = setup_assistant(h, who)
     grant_via_service(svc, who, aid, tool)
     svc._execute_gated(svc.store.runs[run], tool, args or {"title": "T", "task": "do the thing",
@@ -103,7 +103,7 @@ def test_fails_closed_without_an_approved_executed_unmodified_proposal(world):
     h, svc, svr = world
     forged = svc.delegate(tenant_id="acme", user_id=pid("alice"),
                           assistant_id=approved_delegation(h, svc).assistant_id, task="sneak", actor="x")
-    forged.kind = "mission"                                                 # a mission delegation with no proposal
+    forged.kind = "handoff"                                                 # a handoff delegation with no proposal
     st, out = h.call("alice", "POST", f"/api/v1/assistant-delegations/{forged.delegation_id}/dispatch", {})
     assert st == 403 and forged.status == "failed"
     d = approved_delegation(h, svc, args={"title": "U", "task": "another", "target_system": "pi"})
@@ -169,7 +169,7 @@ def test_disabled_by_default_in_yaml(world):
 
 # ---- review findings ------------------------------------------------------------------------------------------
 
-def _approve(h, svc, args, tool="request_mission", who="alice"):
+def _approve(h, svc, args, tool="propose_handoff", who="alice"):
     """Approve a proposal (auto-execute off) and return it, so a test controls when it executes."""
     aid, run = setup_assistant(h, who)
     grant_via_service(svc, who, aid, tool)
@@ -188,7 +188,7 @@ def test_a_sweep_fired_while_the_proposal_is_still_executing_defers_instead_of_f
 
     def put(d):
         real_put(d)
-        if d.kind == "mission" and x.execution == "executing":
+        if d.kind == "handoff" and x.execution == "executing":
             seen.append(svr.delegation_consumer.sweep())                   # the window the review reproduced
     svc.store.put_delegation = put
     done = svc.execute_approved_proposal(x.proposal_id, tenant_id="acme", user_id=pid("alice"), actor="a")
@@ -342,3 +342,17 @@ def test_reconcile_and_cancel_leave_adapter_owned_records_alone(world):
     d.status = "cancelled"
     con.on_cancel(d, "alice")
     assert cancelled == []
+
+
+def test_unrecognized_saved_proposals_are_not_actionable_or_reinterpreted(world):
+    from herdr_engineering.control_plane.assistant import proposal_delegation_fields
+
+    h, svc, _ = world
+    x = _approve(h, svc, {"title": "Test", "task": "review"}, tool="propose_handoff")
+    x.kind = "retired"
+    svc.store.put_proposal(x)
+    with pytest.raises(AssistantError):
+        proposal_delegation_fields(x.kind, x.payload)
+    assert x not in svc.list_proposals(tenant_id=x.tenant_id, user_id=x.user_id)
+    assert h.call("alice", "GET", f"/api/v1/assistant-proposals/{x.proposal_id}/preview")[0] == 404
+    assert not handoffs(h)

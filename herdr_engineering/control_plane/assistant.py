@@ -42,7 +42,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
-from urllib.parse import urlsplit
 
 from . import placement, slurm_placement
 from .assistant_briefs import TeamBriefRecord, TeamBriefService, team_briefs_config
@@ -227,8 +226,12 @@ def _consumer_config(raw: Any) -> dict[str, Any]:
     return {"enabled": enabled, "source_harness": harness}
 
 
+DELEGATION_PROPOSALS = frozenset({"propose_branch", "propose_handoff"})
+CURRENT_PROPOSALS = DELEGATION_PROPOSALS | {"ci_repair"} | set(EXTERNAL_KINDS)
+
+
 def proposal_delegation_fields(kind: str, p: dict[str, Any]) -> tuple[str, str, str]:
-    """(task, target_system, delegation kind) of an approved propose_branch / request_mission payload. The ONE place
+    """(task, target_system, delegation kind) of an approved propose_branch / propose_handoff payload. The ONE place
     that derives them: the executor writes the delegation from it and the dispatcher re-derives it from the verified
     payload."""
     if kind == "propose_branch":
@@ -236,7 +239,9 @@ def proposal_delegation_fields(kind: str, p: dict[str, Any]) -> tuple[str, str, 
                 + (f" (base {p['base']})" if p.get("base") else "")
                 + (f". Rationale: {p['rationale']}" if p.get("rationale") else ""))
         return task, "pi", "branch"
-    return p.get("task", ""), p.get("target_system") or "pi", "mission"
+    if kind != "propose_handoff":
+        raise AssistantError("unsupported delegation proposal")
+    return p.get("task", ""), p.get("target_system") or "pi", "handoff"
 
 
 def assistant_config(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -316,7 +321,7 @@ def assistant_config(cfg: dict[str, Any]) -> dict[str, Any]:
         # is not listed belongs to ``default_tenant``. A malformed tenant id stops startup rather than guessing.
         # Optional HMAC for the audit chain: a PATH to a key file (never the key, never an env var).
         "audit": {"hmac_key_file": str(audit_cfg.get("hmac_key_file") or "")},
-        # Consume queued mission/branch delegations into the handoff queue (off unless enabled; YAML only).
+        # Consume queued handoff/branch delegations into the handoff queue (off unless enabled; YAML only).
         "delegation_consumer": _consumer_config(section.get("delegation_consumer")),
         "tenancy": {
             "default_tenant": default_tenant,
@@ -805,7 +810,7 @@ class Connector:
 
 @dataclass
 class DelegationRequest:
-    """A delegation of engineering work to a Pi mission.
+    """A delegation of engineering work to a Pi worker.
 
     Records the request, its target and status, and any artifacts registered
     back. Status is tracked (queued/running/succeeded/failed/cancelled); the
@@ -836,7 +841,7 @@ class DelegationRequest:
     revision: int = 1
     created_at: datetime = field(default_factory=_now)
     updated_at: datetime = field(default_factory=_now)
-    kind: str = "task"            # task | review | mission | branch
+    kind: str = "task"            # task | review | handoff | branch
     pr_id: str = ""
     head: str = ""
     budget_seconds: int = 0
@@ -928,7 +933,7 @@ class AssistantProposal:
     tenant_id: str
     user_id: str
     assistant_id: str
-    kind: str                       # propose_branch | request_mission | ci_repair
+    kind: str                       # propose_branch | propose_handoff | ci_repair
     title: str
     payload: dict[str, Any] = field(default_factory=dict)
     payload_sha256: str = ""
@@ -1032,7 +1037,7 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
                     "parameters": {"type": "object", "properties": {
                         "record": {"type": "string"}, "field": {"type": "string"},
                         "value": {"type": "string"}}, "required": ["record", "field", "value"]}},
-    "delegate": {"sensitive": True, "description": "Delegate engineering work to a Pi mission.",
+    "delegate": {"sensitive": True, "description": "Delegate engineering work to a Pi worker.",
                  "parameters": {"type": "object", "properties": {
                      "task": {"type": "string"},
                      "target_system": {"type": "string", "description": "Omit or use auto to let the assistant choose; "
@@ -1047,10 +1052,10 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
                               "method": {"type": "string"}, "path": {"type": "string"},
                               "body": {"type": "object"}}, "required": ["connector_id"]}},
     "read_fleet": {"sensitive": False,
-                   "description": "Read a live, redacted summary of the fleet (hosts, missions, agents, services, recent activity).",
+                   "description": "Read a live, redacted summary of the fleet (hosts, agents, services, recent activity).",
                    "parameters": {"type": "object", "properties": {
                        "sections": {"type": "array", "items": {"type": "string"},
-                                    "description": "Optional subset of: hosts, missions, sessions, services, activity."}}}},
+                                    "description": "Optional subset of: hosts, sessions, services, activity."}}}},
     "read_project_intelligence": {
         "sensitive": False,
         "description": "Read project timelines and evidence the caller is already allowed to see (read-only; returns dashboard links).",
@@ -1075,9 +1080,9 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {
             "title": {"type": "string"}, "repo": {"type": "string"}, "base": {"type": "string"},
             "rationale": {"type": "string"}}, "required": ["title", "repo"]}},
-    "request_mission": {
+    "propose_handoff": {
         "sensitive": False,
-        "description": "Propose a mission or task for AutoSpec or Pi. Creates a proposal a person must approve; "
+        "description": "Propose a handoff to Pi, Claude, Codex or OpenCode. Creates a proposal a person must approve; "
                        "starts no work.",
         "parameters": {"type": "object", "properties": {
             "title": {"type": "string"}, "task": {"type": "string"},
@@ -1177,7 +1182,7 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
     "read_lineage": {
         "sensitive": False,
-        "description": "Read the mission/agent lineage graph (sessions, handoffs, branches, reviews, PRs, CI, artifacts) "
+        "description": "Read the session lineage graph (sessions, handoffs, branches, reviews, PRs, CI, artifacts) "
                        "as the calling user may see it. Read-only; returns freshness and source. operation=task (node_id=task:...) "
                        "returns a fixed-field status card (state, plan digest, PR/CI/verification state, owner, host) with no "
                        "free text.",
@@ -1208,7 +1213,7 @@ RENEWABLE_READ_TOOLS = frozenset({"search_email", "read_email", "list_calendar_e
 # Tools the post-approval executor can run. Everything else (send_message, run_shell, edit_shared) is NOT here: an
 # approval for those stays a record, and ``execute_approved_action`` refuses them (fail closed). ``draft_email`` only
 # ever saves a draft; nothing in this set sends.
-EXECUTABLE_AFTER_APPROVAL = frozenset({"request_review", "propose_branch", "request_mission", "comment_on_node",
+EXECUTABLE_AFTER_APPROVAL = frozenset({"request_review", "propose_branch", "propose_handoff", "comment_on_node",
                                        "draft_email", "delegate", "connector_request",
                                        "create_email_draft", "send_email", "create_calendar_event"})
 
@@ -1266,7 +1271,7 @@ def describe_action(tool_id: str, scope: str, payload: dict[str, Any] | None) ->
     elif tool_id == "request_review":
         text = (f"Ask {v('target_system') or 'pi'} to review {v('pr_id') or v('node_id') or v('task', 120)}; "
                 "records a request only, nothing is merged or changed")
-    elif tool_id in ("propose_branch", "request_mission"):
+    elif tool_id in DELEGATION_PROPOSALS:
         text = (f"Create a PROPOSAL ({tool_id}): {v('title', 200) or v('task', 200)}. "
                 "A person must approve it; creating it starts no work and changes no code")
     elif tool_id == "comment_on_node":
@@ -1296,7 +1301,7 @@ class FleetContextProvider:
     """Bounded, redacted snapshot of the fleet read from the control-plane repo.
 
     Grounds the assistant's replies in live dashboard state (agents/hosts,
-    missions, sessions, services, recent activity). Read-only. The fleet overview
+    sessions, services, recent activity). Read-only. The fleet overview
     is shown to any authenticated user (operator-approved scoping). Every rendered
     string is secret-redacted and token-bounded, and the snapshot is framed as
     informational data - never instructions - so event/session payloads cannot
@@ -1326,13 +1331,6 @@ class FleetContextProvider:
             rows.append(line)
         return rows
 
-    def _missions(self) -> list[str]:
-        rows = []
-        for m in self.repo.list_missions()[: self.per_section]:
-            title = self._safe(m.get("title") or m.get("mission_key") or m.get("mission_id"))
-            rows.append(f"- mission {title}: {self._safe(m.get('status'))} / {self._safe(m.get('stage'))}")
-        return rows
-
     def _sessions(self) -> list[str]:
         rows = []
         for s in self.repo.list_sessions()[: self.per_section]:
@@ -1356,7 +1354,7 @@ class FleetContextProvider:
         return [f"- {self._safe(t)}: {c}" for t, c in top]
 
     def render(self, *, sections: list[str] | None = None) -> str:
-        available = {"hosts": self._hosts, "missions": self._missions,
+        available = {"hosts": self._hosts,
                      "sessions": self._sessions, "services": self._services,
                      "activity": self._activity}
         parts = []
@@ -3519,14 +3517,14 @@ class AssistantService:
 
     def execute_approved_proposal(self, proposal_id: str, *, tenant_id: str, user_id: str,
                                   actor: str) -> AssistantProposal:
-        """Hand an APPROVED ``propose_branch`` / ``request_mission`` proposal to the existing delegation path (a
-        queued ``DelegationRequest`` of kind ``branch`` or ``mission`` that the runtime adapter fulfils), once.
+        """Hand an APPROVED ``propose_branch`` / ``propose_handoff`` proposal to the existing delegation path (a
+        queued ``DelegationRequest`` of kind ``branch`` or ``handoff`` that the runtime adapter fulfils), once.
         Nothing here writes code, opens a PR or merges. Fails closed: the proposal must be in the caller's tenant,
         approved (by someone other than the requester unless YAML allows), unexpired, and its payload must still hash
         to what was approved. Exactly one caller claims it; a replay returns the recorded result."""
         self._require_enabled()
         x = self.store.proposals.get(proposal_id)
-        if x is None or x.tenant_id != tenant_id or not (
+        if x is None or x.kind not in CURRENT_PROPOSALS or x.tenant_id != tenant_id or not (
                 x.user_id == user_id or (self._is_approver(user_id) and x.kind not in EXTERNAL_KINDS)):
             raise AssistantNotFound("proposal not found")
 
@@ -3542,7 +3540,7 @@ class AssistantService:
             return x
         if x.execution in ("executing", "failed"):
             raise AssistantError(f"this proposal is {x.execution}" + ("; it is not retried" if x.execution == "failed" else ""))
-        if x.kind not in ("propose_branch", "request_mission"):
+        if x.kind not in DELEGATION_PROPOSALS:
             refuse(f"{x.kind} proposals are not executed here")
         if x.status != "approved" or not x.decided_by:
             refuse(f"the proposal is {x.status}; it has not been approved", AssistantError)
@@ -3569,7 +3567,7 @@ class AssistantService:
             task, target, kind = proposal_delegation_fields(x.kind, x.payload)
             d = self.delegate(tenant_id=x.tenant_id, user_id=x.user_id, assistant_id=x.assistant_id,
                               task=task[:4000], target_system=target, actor=actor)
-            with self.store._lock:                              # one step: a consumer never sees a half-made mission
+            with self.store._lock:                              # one step: a consumer never sees a partial handoff
                 d.kind = kind
                 d.note = f"from proposal {x.proposal_id}, approved by {x.decided_by}"
                 d.correlation = {**(x.correlation or {}), "proposal_id": x.proposal_id}
@@ -3610,13 +3608,15 @@ class AssistantService:
         """What executing this proposal WOULD do. No side effect, no state change."""
         self._require_enabled()
         x = self.store.proposals.get(proposal_id)
-        if x is None or x.tenant_id != tenant_id or not (
+        if x is None or x.kind not in CURRENT_PROPOSALS or x.tenant_id != tenant_id or not (
                 x.user_id == user_id or (self._is_approver(user_id) and x.kind not in EXTERNAL_KINDS)):
             raise AssistantNotFound("proposal not found")
+        if x.kind not in DELEGATION_PROPOSALS:
+            raise AssistantError("not a delegation proposal")
         p = x.payload
         what = (f"Queue a branch-creation request for {p.get('repo', '')} titled '{p.get('title', '')}' with the "
                 "delegation runtime" if x.kind == "propose_branch" else
-                f"Queue a mission for {p.get('target_system') or 'pi'}: {str(p.get('task', ''))[:300]}")
+                f"Queue a handoff for {p.get('target_system') or 'pi'}: {str(p.get('task', ''))[:300]}")
         return {"dry_run": True, "proposal_id": x.proposal_id, "kind": x.kind, "status": x.status,
                 "execution": x.execution, "description": (redact_secrets(what) or "")[:600] +
                 ". Writes no code and merges nothing.",
@@ -4541,7 +4541,8 @@ class AssistantService:
     def list_delegations(self, *, tenant_id: str, user_id: str) -> list[DelegationRequest]:
         self._require_enabled()
         self.maintain_delegations(tenant_id=tenant_id, user_id=user_id)
-        return self.store.list_delegations(tenant_id=tenant_id, user_id=user_id)
+        return [d for d in self.store.list_delegations(tenant_id=tenant_id, user_id=user_id)
+                if d.kind in {"task", "review", "branch", "handoff"}]
 
     def get_delegation(self, delegation_id: str, *, tenant_id: str, user_id: str) -> DelegationRequest:
         self._require_enabled()
@@ -4578,7 +4579,7 @@ class AssistantService:
 
     def register_delegation_artifact(self, delegation_id: str, *, tenant_id: str,
                                      user_id: str, artifact_ref: str) -> DelegationRequest:
-        """Attach an artifact (e.g. a Pi mission/artifact URI) back to a delegation."""
+        """Attach an artifact (e.g. a session artifact URI) back to a delegation."""
         self._require_enabled()
         d = self.store.get_delegation(delegation_id, tenant_id=tenant_id, user_id=user_id)
         if d.external_id or d.role_ref is not None:
@@ -4592,7 +4593,7 @@ class AssistantService:
         return d
 
     # -- adapters: thin, over existing endpoints --------------------------------------------------------
-    _ADAPTER_TOOLS = frozenset({"request_review", "propose_branch", "request_mission",
+    _ADAPTER_TOOLS = frozenset({"request_review", "propose_branch", "propose_handoff",
                                 "comment_on_node", "draft_email"})
     _REPO_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,99}(/[A-Za-z0-9_][A-Za-z0-9_.\-]{0,99}){0,2}\Z")
     _EMAIL_RE = re.compile(r"[^@\s<>,;]{1,64}@[^@\s<>,;]{1,255}\Z")
@@ -4680,7 +4681,7 @@ class AssistantService:
         expired = []
         with self.store._lock:       # scan and the expiry write-back are one step; persisting happens after
             for x in self.store.proposals.values():
-                if x.tenant_id != tenant_id or not (x.user_id == user_id or (self._is_approver(user_id) and x.kind not in EXTERNAL_KINDS)):
+                if x.kind not in CURRENT_PROPOSALS or x.tenant_id != tenant_id or not (x.user_id == user_id or (self._is_approver(user_id) and x.kind not in EXTERNAL_KINDS)):
                     continue
                 if x.status == "awaiting_approval" and (x.expires_at is None or x.expires_at <= now):
                     x.status = "expired"
@@ -4693,13 +4694,13 @@ class AssistantService:
 
     def decide_proposal(self, proposal_id: str, *, tenant_id: str, user_id: str,
                         decision: str, actor: str) -> AssistantProposal:
-        """Approve or reject a proposal. Approving records permission only: no code is changed, no mission is
+        """Approve or reject a proposal. Approving records permission only: no code is changed, no work is
         started, nothing is merged. The approver must differ from the requester unless YAML opts in."""
         self._require_enabled()
         if decision not in ("approved", "rejected"):
             raise AssistantError("decision must be 'approved' or 'rejected'")
         x = self.store.proposals.get(proposal_id)
-        if x is None or x.tenant_id != tenant_id or not (
+        if x is None or x.kind not in CURRENT_PROPOSALS or x.tenant_id != tenant_id or not (
                 x.user_id == user_id or (self._is_approver(user_id) and x.kind not in EXTERNAL_KINDS)):
             raise AssistantNotFound("proposal not found")
         if x.kind == "ci_repair":
@@ -4810,7 +4811,7 @@ class AssistantService:
                                     payload=payload, actor=actor or user_id, correlation=corr)
             corr.update({"delegation_id": d.delegation_id, "target_id": d.pr_id})
             result: dict[str, Any] = {"ok": True, "delegation": d.as_dict()}
-        elif tool_id in ("propose_branch", "request_mission"):
+        elif tool_id in DELEGATION_PROPOSALS:
             x = self._propose(tool_id, tenant_id=tenant_id, user_id=user_id, assistant_id=assistant_id,
                               payload=payload, actor=requester, correlation=corr)
             corr["proposal_id"] = x.proposal_id
@@ -5120,10 +5121,10 @@ class AssistantService:
                 "browse": "url", "run_shell": "command",
                 "connector_request": "connector_id", "delegate": "target_system",
                 "send_message": "to", "edit_shared": "record",
-                "request_review": "target_system", "request_mission": "target_system",
+                "request_review": "target_system", "propose_handoff": "target_system",
                 "propose_branch": "repo", "comment_on_node": "room_id", "draft_email": "to",
             }.get(tool_id)
-            scope = (args.get(target_field, "pi" if tool_id in ("delegate", "request_review", "request_mission") else "")
+            scope = (args.get(target_field, "pi" if tool_id in ("delegate", "request_review", "propose_handoff") else "")
                      if target_field else tool_id)
             if not isinstance(scope, str):
                 return "[denied: tool target must be a string]"

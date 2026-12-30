@@ -5436,7 +5436,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                             decision=body.get("decision", ""), actor=user_id)
                     out, run_error = None, None
                     if (x.status == "approved" and svc.config["actions"]["auto_execute"]
-                            and x.kind in ("propose_branch", "request_mission")):
+                            and x.kind in ("propose_branch", "propose_handoff")):
                         # the decision is already committed: an execution problem is reported next to it, never as
                         # a failed request
                         try:

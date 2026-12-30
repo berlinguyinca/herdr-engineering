@@ -69,7 +69,7 @@ def run_tool(svc, run, tool, args):
 NO_GRANT_CASES = [
     ("request_review", {"task": "x", "pr_id": PR}),
     ("propose_branch", {"title": "T", "repo": "o/r"}),
-    ("request_mission", {"title": "T", "task": "x"}),
+    ("propose_handoff", {"title": "T", "task": "x"}),
     ("comment_on_node", {"room_id": "room1", "anchor": ANCHOR, "text": "hi"}),
     ("draft_email", {"to": "bob@example.com", "subject": "s", "body": "b"}),
     ("send_message", {"to": "bob@example.com", "body": "b"}),
@@ -145,11 +145,11 @@ def test_other_user_cannot_see_or_cancel_a_review_delegation():
         svc.get_delegation(d.delegation_id, tenant_id="t", user_id="key:u2")
 
 
-# ---- proposals: propose_branch / request_mission ---------------------------------------------------------
+# ---- proposals: propose_branch / propose_handoff ---------------------------------------------------------
 
 @pytest.mark.parametrize("tool,args", [
     ("propose_branch", {"title": "Fix flaky test", "repo": "o/r", "base": "main"}),
-    ("request_mission", {"title": "Migrate", "task": "do the migration", "target_system": "pi"}),
+    ("propose_handoff", {"title": "Migrate", "task": "do the migration", "target_system": "pi"}),
 ])
 def test_proposal_tools_create_a_record_and_start_nothing(tool, args):
     svc, r1, _ = build()
