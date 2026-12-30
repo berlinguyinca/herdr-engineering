@@ -3581,12 +3581,16 @@ class AssistantService:
             raise
         try:
             task, target, kind = proposal_delegation_fields(x.kind, x.payload)
-            d = self.delegate(tenant_id=x.tenant_id, user_id=x.user_id, assistant_id=x.assistant_id,
-                              task=task[:4000], target_system=target, actor=actor)
-            with self.store._lock:                              # one step: a consumer never sees a partial handoff
-                d.kind = kind
-                d.note = f"from proposal {x.proposal_id}, approved by {x.decided_by}"
-                d.correlation = {**(x.correlation or {}), "proposal_id": x.proposal_id}
+            self.store.get_assistant(x.assistant_id, tenant_id=x.tenant_id, user_id=x.user_id)
+            # A proposal enters the handoff queue only. Publish the final
+            # kind atomically so maintenance cannot see a generic task.
+            d = DelegationRequest(
+                delegation_id=_new_id("dlg"), tenant_id=x.tenant_id, user_id=x.user_id,
+                assistant_id=x.assistant_id, task=task[:4000].strip(), target_system=target, kind=kind,
+                note=f"from proposal {x.proposal_id}, approved by {x.decided_by}",
+                correlation={**(x.correlation or {}), "proposal_id": x.proposal_id})
+            self.store.audit_record(tenant_id=x.tenant_id, user_id=x.user_id, actor=actor,
+                                    action="assistant.delegation.created", subject_id=d.delegation_id)
             self.store.put_delegation(d)
         except Exception as exc:  # noqa: BLE001 - recorded; not retried automatically
             x.execution = "failed"
@@ -4108,7 +4112,7 @@ class AssistantService:
             source_refs=list(d.source_refs), role_ref=dict(d.role_ref) if d.role_ref else None)
 
     def _delegation_adapter_for(self, d: DelegationRequest) -> DelegationRuntimeAdapter | None:
-        if d.kind not in DELEGATION_KINDS and not d.external_id:
+        if not d.external_id and (d.kind not in DELEGATION_KINDS or (d.kind in {"branch", "handoff"} and not d.role_ref)):
             return None
         return self._delegation_adapter_for_scope(d.tenant_id, d.user_id, d.target_system)
 

@@ -429,3 +429,23 @@ def test_retired_delegations_resolve_runtime_only_for_existing_external_tasks(wo
     assert svc._delegation_adapter_for(d) is None
     d.external_id = "existing"
     assert svc._delegation_adapter_for(d) is adapter
+
+
+def test_handoff_is_never_submitted_to_the_general_task_adapter(world):
+    from herdr_engineering.assistant_pi_delegate import (
+        HcnPiTaskTransport,
+        PiSecretaryBinding,
+        PiSecretaryDelegationAdapter,
+    )
+
+    h, svc, svr = world
+    x = _approve(h, svc, {"title":"fix","task":"do it","target_system":"pi"})
+    svc.config["delegation"] = {"binding_scope": {"tenant_id": "acme", "user_id": pid("alice")}}
+    svc.delegation_adapter = PiSecretaryDelegationAdapter(PiSecretaryBinding("room","agent"), HcnPiTaskTransport(h,"agent"))
+    done = svc.execute_approved_proposal(x.proposal_id,tenant_id="acme",user_id=pid("alice"),actor=pid("boss"))
+    d = svc.store.delegations[done.result_ref]
+    assert svc._delegation_adapter_for(d) is None
+    svc.maintain_delegations()
+    assert not d.external_id and d.status == "queued" and not handoffs(h)
+    svr.sweep_once()
+    assert d.status == "running" and len(handoffs(h, "queued")) == 1
