@@ -18,7 +18,6 @@ from .projection_store import CheckpointInvalid
 from .stream_policy import COMPACT_TYPES as COMPACT_TYPES
 from .stream_policy import CORE_TYPES
 
-# NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # Projection schema version (W3). The stable build identity for projection
 # NO_STATE_CHANGE: local artifact provenance and CLI options are outside journal replay.
 # checkpoints: bump ONLY when the reducers or the capsule format change in a
@@ -33,6 +32,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
+# NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
