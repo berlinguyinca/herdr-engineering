@@ -538,7 +538,7 @@ class IngestService:
         if entity_type == "session":
             supported = {"host_id","agent_role","role","model","status","cwd","branch","pid","cmdline","summary","attach",
                          "repository_id","forge_url","repository_url","repo_url","clone_url","forge_host","commit_sha","worktree_id",
-                         "pane_id","terminal_id","herdr_session","machine","agent_session","workspace_id","workspace_name",
+                         "pane_id","terminal_id","herdr_session","machine","agent_session","workspace_id","workspace_name","port","agent_instance_id",
                          "revision","interactive_ready","launch_pending","state_change_seq","transcript","parent_session_id","name","runtime"}
             if any(payload[key] is not None for key in payload.keys() - supported):
                 raise ValueError("unknown or retired session field")

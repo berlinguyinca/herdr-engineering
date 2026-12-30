@@ -1,5 +1,4 @@
 """CI links survive real lifecycle ingestion and durable event reconstruction."""
-import copy
 
 import pytest
 
@@ -12,32 +11,6 @@ from tests.control_plane.test_inspector_write_modes import database as private_d
 database = private_database
 SHA = "a" * 40
 OTHER_SHA = "b" * 64
-
-
-class DurableFixture:
-    def __init__(self):
-        self.rows = []
-
-    def record(self, event):
-        self.rows.append(copy.deepcopy(event))
-
-    def record_required(self, event):
-        self.record(event)
-
-    def events(self):
-        return self.rows
-
-    def missions(self):
-        return []
-
-    def sessions(self):
-        return []
-
-    def hosts(self):
-        return []
-
-    def services(self):
-        return []
 
 
 def event(kind, entity_id, payload, source="herdr"):
@@ -54,26 +27,22 @@ def linked(repo, sha=SHA):
     return annotate_ci(ci_view(sha), repo)["pipelines"]["1"][0]
 
 
-def test_actual_ingest_links_exact_ci_repo_commit_and_replays_namespaces():
-    source = DurableFixture()
-    repo = ControlPlaneRepo(sink=source)
+def test_actual_ingest_links_exact_ci_repo_commit_and_replays_session(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink)
     ingest = IngestService(repo)
-    ingest.ingest(event("mission", "same-id", {"repository_id": "github.com/Owner/App", "commit_sha": SHA.upper()}, "pi"))
-    ingest.ingest(event("mission", "same-id", {"forge_url": "https://other.example/owner/app", "commit_sha": SHA}))
     ingest.ingest(event("session", "host:session", {"repo_url": "git@github.com:Owner/App.git", "commit_sha": SHA,
-                                                  "revision": 129, "mission_id": "same-id"}, "pi"))
+                                                  "revision": 129}, "pi"))
     before = linked(repo)
     assert before["related_sessions"] == [{"session_id": "host:session"}]
     assert repo.get_session("host:session")["revision"] == 129
     assert repo.get_session("host:session")["commit_sha"] == SHA
     # Heartbeats omit identity and must preserve the explicitly advertised pair.
     ingest.ingest(event("session", "host:session", {"revision": 130}))
-    ingest.ingest(event("mission", "same-id", {"stage": "testing"}, "pi"))
     restarted = ControlPlaneRepo()
-    load_into(restarted, source)
+    load_into(restarted, PostgresSource(conn,run=run))
     after = linked(restarted)
     assert after["related_sessions"] == before["related_sessions"]
-    assert restarted.get_mission("pi:same-id")["mission_id"] == "same-id"
     assert restarted.get_session("host:session")["revision"] == 130
     assert restarted.get_session("host:session")["commit_sha"] == SHA
 
@@ -86,17 +55,16 @@ def test_explicit_identity_aliases_are_canonicalized(field):
     assert linked(repo)["related_sessions"] == [{"session_id": "s"}]
 
 
-def test_sha256_updates_replace_identity_without_touching_sequence_revision():
-    source = DurableFixture()
-    repo = ControlPlaneRepo(sink=source)
+def test_sha256_updates_replace_identity_without_touching_sequence_revision(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink)
     ingest = IngestService(repo)
     ingest.ingest(event("session", "s", {"repository_id": "github.com/owner/app", "commit_sha": SHA, "revision": 17}))
     ingest.ingest(event("session", "s", {"commit_sha": OTHER_SHA.upper(), "revision": 18}))
-    ingest.ingest(event("mission", "m", {"repository_id": "github.com/owner/app", "commit_sha": OTHER_SHA}))
     assert not linked(repo)["related_sessions"]
     assert linked(repo, OTHER_SHA)["related_sessions"] == [{"session_id": "s"}]
     restarted = ControlPlaneRepo()
-    load_into(restarted, source)
+    load_into(restarted, PostgresSource(conn,run=run))
     assert linked(restarted, OTHER_SHA)["related_sessions"] == [{"session_id": "s"}]
     assert restarted.get_session("s")["revision"] == 18
 
@@ -127,65 +95,43 @@ def test_even_hex_session_revision_is_not_a_commit_advertisement():
     assert not linked(repo)["related_sessions"]
 
 
-@pytest.mark.parametrize("kind", ["session", "mission"])
-def test_repository_change_clears_old_commit_live_and_after_replay(kind):
-    source = DurableFixture()
-    repo = ControlPlaneRepo(sink=source)
+def test_repository_change_clears_old_commit_live_and_after_replay(database):
+    kind = "session"
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink)
     ingest = IngestService(repo)
     ingest.ingest(event(kind, "entity", {"repository_id": "github.com/owner/old", "commit_sha": SHA}))
     ingest.ingest(event(kind, "entity", {"repository_id": "github.com/owner/app"}))
-    getter = repo.get_session if kind == "session" else repo.get_mission
+    getter = repo.get_session
     assert getter("entity")["commit_sha"] is None
     assert not linked(repo)["related_sessions"]
     restarted = ControlPlaneRepo()
-    load_into(restarted, source)
-    getter = restarted.get_session if kind == "session" else restarted.get_mission
+    load_into(restarted, PostgresSource(conn,run=run))
+    getter = restarted.get_session
     assert getter("entity")["repository_id"] == "github.com/owner/app"
     assert getter("entity")["commit_sha"] is None
     assert not linked(restarted)["related_sessions"]
     ingest.ingest(event(kind, "entity", {"repository_id": "github.com/owner/app", "commit_sha": SHA}))
-    assert bool(linked(repo)["related_sessions"]) == (kind == "session")
+    assert linked(repo)["related_sessions"] == [{"session_id":"entity"}]
 
 
-def test_session_namespace_survives_heartbeat_and_explicit_reassignment():
-    source = DurableFixture()
-    repo = ControlPlaneRepo(sink=source)
-    ingest = IngestService(repo)
-    ingest.ingest(event("mission", "same", {}, "herdr"))
-    ingest.ingest(event("mission", "same", {}, "pi"))
-    ingest.ingest(event("session", "s", {"mission_id": "same"}, "pi"))
-    ingest.ingest(event("session", "s", {"revision": 19}))
-    assert repo.get_session("s")["mission_key"] == "pi:same"
-    assert repo.get_session("s")["mission_source"] == "pi"
-    restarted = ControlPlaneRepo()
-    load_into(restarted, source)
-    assert restarted.get_mission("same")["sessions"] == []
-    assert restarted.get_mission("pi:same")["sessions"] == ["s"]
-    assert restarted.get_session("s")["mission_key"] == "pi:same"
-    ingest.ingest(event("session", "s", {"mission_id": "same"}, "herdr"))
-    assert repo.get_mission("pi:same")["sessions"] == []
-    assert repo.get_mission("same")["sessions"] == ["s"]
-    load_into(restarted, source)
-    assert restarted.get_mission("pi:same")["sessions"] == []
-    assert restarted.get_mission("same")["sessions"] == ["s"]
-
-
-def test_session_before_mission_keeps_explicit_namespace():
+@pytest.mark.parametrize("source", ["herdr", "pi"])
+def test_retired_parent_and_reassignment_are_rejected_without_mutating_the_session(source):
     repo = ControlPlaneRepo()
     ingest = IngestService(repo)
-    ingest.ingest(event("session", "s", {"mission_id": "future"}, "pi"))
-    ingest.ingest(event("mission", "future", {}, "herdr"))
-    ingest.ingest(event("mission", "future", {}, "pi"))
-    assert repo.get_mission("future")["sessions"] == []
-    assert repo.get_mission("pi:future")["sessions"] == ["s"]
+    ingest.ingest(event("session","s",{"repository_id":"github.com/owner/app","commit_sha":SHA},source))
+    for row in (event("mission","old",{},source),event("session","s",{"mission_id":"old"},source)):
+        with pytest.raises(ValueError):
+            ingest.ingest(row)
+    assert linked(repo)["related_sessions"] == [{"session_id":"s"}]
 
 
-def test_single_label_origin_survives_session_ingestion_and_recovery():
-    source = DurableFixture()
-    repo = ControlPlaneRepo(sink=source)
+def test_single_label_origin_survives_session_ingestion_and_recovery(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink)
     IngestService(repo).ingest(event("session","s",{"repo_url":"https://git/org/app","commit_sha":SHA}))
     restored = ControlPlaneRepo()
-    load_into(restored,source)
+    load_into(restored,PostgresSource(conn,run=run))
     for reader in (repo,restored):
         assert reader.get_session("s")["repository_id"]=="git/org/app"
         view = {"repos":[{"id":1,"repository":"org/app","forge_url":"https://git/org/app"}],
