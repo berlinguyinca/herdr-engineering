@@ -393,3 +393,18 @@ test('continuously empty activity pages recheck weekly history on a bounded sche
  await page.clock.runFor(10000);
  assert.equal(calls,2);
 }));
+
+test('feed rollovers during a history outage respect the retry deadline',async()=>withPage(async(page,base)=>{
+ let reads=0,calls=0;
+ await boot(page,base,'/overview',withFlag((p,url)=>{
+  if(p==='/api/v1/activity') return {events:[{entity_type:'host',event_id:String(++reads),event_type:'HostHeartbeat'}]};
+  if(p===WEEKLY){calls++;return {__status:503,json:{error:'down'}};}
+  return rawHandler(p,url);
+ }));
+ await until(async()=>/weekly history could not be read/i.test(await page.locator(card).innerText()),'initial failure');
+ await page.clock.runFor(25000);
+ assert.ok(reads>1);
+ assert.equal(calls,1);
+ await page.clock.runFor(13000);
+ await until(()=>calls===2,'bounded retry');
+}));

@@ -33,7 +33,7 @@ export function resolveBoardLink(item, {refs = null, refsFailed = false} = {}) {
   for (const r of refs) {
     if (!r || typeof r !== 'object' || !TARGET_KINDS.has(r.kind) || r.type !== type || r.number !== item.number) continue;
     if (normalizeRepository(r.repository) !== repository) continue;
-    const id = text(r.id);
+    const id = text(r.id) ? r.id : null;
     if (id) found.set(`${r.kind}\u0000${id}`, {kind: r.kind, id});
   }
   if (found.size > 1) return {state: 'ambiguous'};
