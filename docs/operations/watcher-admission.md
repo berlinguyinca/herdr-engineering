@@ -37,7 +37,7 @@ Do not accept a client-supplied policy or attempt count.
    any existing transaction. Each approved reservation consumes an attempt
    and its full estimated cost before work can begin. Never dispatch twice
    on retries or after an ambiguous transport result.
-2. Recheck `current(attempt_id)` before dispatch and during execution.
+2. Reload the current approved envelope from the trusted policy source. Recheck `current(attempt_id, rule)` before dispatch and during execution.
    A false result requires cancellation by the owning runtime. The switch
    cannot interrupt a blocking external call on its own.
 3. Settle each attempt once with `finish`. Supply only bounded diagnostic

@@ -63,12 +63,12 @@ def test_stop_revokes_existing_authority_and_release_never_restores_it(database)
     rule = target()
     gate = WatcherGate(conn)
     attempt = run(gate.reserve(rule, "before"))
-    assert attempt.admitted and run(gate.current(attempt.attempt_id))
+    assert attempt.admitted and run(gate.current(attempt.attempt_id, rule))
     assert run(gate.set_stop(True, actor="operator"))["stopped"]
-    assert not run(gate.current(attempt.attempt_id))
+    assert not run(gate.current(attempt.attempt_id, rule))
     assert run(gate.reserve(rule, "during")).reason == "emergency_stop"
     assert not run(gate.set_stop(False, actor="operator", expected_generation=1))["stopped"]
-    assert not run(gate.current(attempt.attempt_id))
+    assert not run(gate.current(attempt.attempt_id, rule))
     assert not run(gate.reserve(rule, "before")).admitted
     assert run(gate.reserve(rule, "after")).admitted
     assert run(conn.fetchval("SELECT count(*) FROM watcher_stop_audit")) == 2
@@ -95,7 +95,8 @@ def test_policy_bound_spend_and_repeated_failure_are_not_bypassed(database):
         run(gate.finish(first.attempt_id, failure_code="other"))
 
 
-def test_authenticated_stop_and_owner_only_release(database):
+@pytest.mark.parametrize("checkpoints", [False, True])
+def test_authenticated_stop_and_owner_only_release(database, checkpoints):
     import hashlib
     import json
     import secrets
@@ -109,7 +110,9 @@ def test_authenticated_stop_and_owner_only_release(database):
 
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
-    source = PostgresSource(dsn=f"postgresql://t@/postgres?host={socket}")
+    source = PostgresSource(
+        dsn=f"postgresql://t@/postgres?host={socket}", use_checkpoints=checkpoints
+    )
     repo = ControlPlaneRepo()
     load_into(repo, source)
     owner, operator, viewer = (secrets.token_hex(32) for _ in range(3))
@@ -160,7 +163,7 @@ def test_repeat_stops_unfinished_work_and_fails_closed_for_actor_changes(databas
     rows = [run(gate.reserve(rule, f"incident-{n}")) for n in range(3)]
     for row in rows[:2]:
         run(gate.finish(row.attempt_id, failure_code="same"))
-    assert not run(gate.current(rows[2].attempt_id))
+    assert not run(gate.current(rows[2].attempt_id, rule))
     assert (
         run(gate.reserve(replace(rule, agent="other"), "different-agent")).reason
         == "repeated_failure"
@@ -199,7 +202,7 @@ def test_no_charge_for_replay_and_expired_window_allows_a_new_attempt(database):
             first.attempt_id,
         )
     )
-    assert not run(gate.current(first.attempt_id))
+    assert not run(gate.current(first.attempt_id, rule))
     assert run(gate.reserve(rule, "after-window")).admitted
 
 
@@ -209,7 +212,7 @@ def test_denied_operation_cannot_escalate_a_full_cap(database):
     gate = WatcherGate(conn)
     admitted = run(gate.reserve(rule, "valid"))
     assert run(gate.reserve(replace(rule, project="wrong"), "wrong")).reason == "outside_policy"
-    assert run(gate.current(admitted.attempt_id))
+    assert run(gate.current(admitted.attempt_id, rule))
     assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == 0
 
 
@@ -217,7 +220,8 @@ def test_an_older_database_snapshot_never_proves_current_permission(database):
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     stop = WatcherGate(conn)
-    row = run(stop.reserve(target(), "snapshot"))
+    rule = target()
+    row = run(stop.reserve(rule, "snapshot"))
 
     async def race():
         client = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
@@ -226,8 +230,21 @@ def test_an_older_database_snapshot_never_proves_current_permission(database):
                 gate = WatcherGate(client)
                 assert not (await gate.state())["stopped"]
                 await stop.set_stop(True, actor="operator")
-                assert not await gate.current(row.attempt_id)
+                assert not await gate.current(row.attempt_id, rule)
         finally:
             await client.close()
 
     run(race())
+
+
+def test_recheck_requires_the_same_live_envelope_and_rejects_revocation(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = target()
+    attempt = run(gate.reserve(rule, "policy-recheck"))
+    assert run(gate.current(attempt.attempt_id, rule))
+    for state in (pc.STATE_SUSPENDED, pc.STATE_REVOKED):
+        policy = pc.transition(rule.policy, state, actor="operator", at=time.time())
+        assert not run(gate.current(attempt.attempt_id, replace(rule, policy=policy)))
+    assert not run(gate.current(attempt.attempt_id, replace(rule, target="changed")))
+    assert not run(gate.current(attempt.attempt_id, replace(rule, limit=1)))

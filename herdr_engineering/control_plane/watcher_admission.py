@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -56,6 +57,10 @@ class Envelope:
         if self.estimated_cost is None:
             raise ValueError("missing cost")
         self.request(0)
+
+    def fingerprint(self) -> bytes:
+        payload = json.dumps(asdict(self), sort_keys=True, allow_nan=False, separators=(",", ":"))
+        return hashlib.sha256(payload.encode()).digest()
 
     def request(self, at: float) -> pc.ActionRequest:
         return pc.ActionRequest(
@@ -121,16 +126,20 @@ class WatcherGate:
             )
             return {"generation": generation, "stopped": stopped}
 
-    async def current(self, attempt_id: UUID) -> bool:
-        if self.conn.is_in_transaction():
+    async def current(self, attempt_id: UUID, rule: Envelope) -> bool:
+        """Check the latest trusted envelope, including changes to cap, spend and authorization."""
+        if self.conn.is_in_transaction() or not isinstance(rule, Envelope):
             return False
-        return await self.conn.fetchval(
-            """SELECT EXISTS(SELECT FROM watcher_attempt a JOIN watcher_control c
+        at = await self.conn.fetchval(
+            """SELECT clock_timestamp() FROM watcher_attempt a JOIN watcher_control c
             ON c.singleton AND a.generation=c.generation WHERE NOT c.stopped AND a.attempt_id=$1
+            AND a.envelope_digest=$2 AND a.finished_at IS NULL
             AND NOT EXISTS(SELECT FROM watcher_escalation e WHERE e.target=a.target AND e.resolved_at IS NULL)
-            AND a.finished_at IS NULL AND clock_timestamp() >= a.admitted_at AND clock_timestamp()<a.expires_at)""",
+            AND clock_timestamp() >= a.admitted_at AND clock_timestamp()<a.expires_at""",
             attempt_id,
+            rule.fingerprint(),
         )
+        return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
     async def reserve(self, rule: Envelope, operation_id: str) -> Admission:
         identifier(operation_id)
@@ -197,8 +206,8 @@ class WatcherGate:
             )
             await self.conn.execute(
                 """INSERT INTO watcher_attempt(attempt_id,operation_id,generation,target,agent,
-                project,action,policy_name,currency,cost,admitted_at,expires_at,audit)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)""",
+                project,action,policy_name,currency,cost,admitted_at,expires_at,audit,envelope_digest)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
                 attempt,
                 operation_id,
                 state["generation"],
@@ -212,6 +221,7 @@ class WatcherGate:
                 now,
                 expires,
                 json.dumps(pc.audit_record(decision, request)),
+                rule.fingerprint(),
             )
             return Admission("admitted", attempt)
 
@@ -267,7 +277,9 @@ def route_stop(handler, server, parts):
     ):
         return handler._deny(403, "authenticated viewer required")
     source = server.repo._durable_history
-    if not callable(getattr(source, "_get_pool", None)):
+    from .bridge import PostgresSource
+
+    if not isinstance(source, PostgresSource) and not callable(getattr(source, "_get_pool", None)):
         return handler._deny(503, "watcher storage unavailable")
     requested = None
     generation = None
@@ -288,16 +300,25 @@ def route_stop(handler, server, parts):
             if type(generation) is not int or generation < 0:
                 return handler._json({"error": "invalid generation"}, 400)
 
-    async def read_or_change():
+    async def operate(conn):
+        gate = WatcherGate(conn)
+        if requested is None:
+            return await gate.state()
+        return await gate.set_stop(requested, actor=actor, expected_generation=generation)
+
+    async def pooled():
         pool = await source._get_pool()
         async with pool.acquire(timeout=5) as conn:
-            gate = WatcherGate(conn)
-            if requested is None:
-                return await gate.state()
-            return await gate.set_stop(requested, actor=actor, expected_generation=generation)
+            return await operate(conn)
 
     try:
-        result = source.run(read_or_change())
+        if isinstance(source, PostgresSource):
+            with source._query_lock:
+                if source._conn is None or source._conn.is_closed():
+                    return handler._json({"error": "watcher storage unavailable"}, 503)
+                result = source._run(operate(source._conn))
+        else:
+            result = source.run(pooled())
     except ValueError:
         return handler._json({"error": "refresh watcher control state"}, 409)
     except Exception:

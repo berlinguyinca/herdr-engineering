@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS watcher_attempt (
     admitted_at timestamptz NOT NULL,
     expires_at timestamptz NOT NULL CHECK (expires_at > admitted_at),
     audit jsonb NOT NULL,
+    envelope_digest bytea NOT NULL,
     finished_at timestamptz,
     failure_code text
 );
