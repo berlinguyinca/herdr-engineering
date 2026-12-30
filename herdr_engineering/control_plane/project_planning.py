@@ -66,6 +66,8 @@ def _spending(repo, prices):
         raise DurableHistoryUnavailable(type(exc).__name__) from None
     resolved = {}
     for row in rows:
+        if row["source"] != "llm-proxy":
+            continue
         raw = row["session_id"]
         if not raw:
             continue
@@ -81,9 +83,7 @@ def _spending(repo, prices):
             "output": row["output_tokens"],
             "cache_read": row["cache_read_tokens"],
         }
-        costs[key] = costs.get(key, 0) + usage_spend.cost(
-            price, tokens, row["source"] == "llm-proxy"
-        )
+        costs[key] = costs.get(key, 0) + usage_spend.cost(price, tokens, cached_in_input=True)
     return costs
 
 
@@ -190,15 +190,17 @@ class PlanningBoard:
         if parts == ["timeline"]:
             unit = pt.Granularity(query.get("granularity", ["week"])[0])
             start = _date(query.get("start", [None])[0], pt._bucket(now, unit))
-            try:
-                default_end = (
-                    start + timedelta(days=7)
-                    if unit == pt.Granularity.WEEK
-                    else (start.replace(day=1) + timedelta(days=32)).replace(day=1)
-                )
-            except OverflowError:
-                raise ValueError("invalid timeline window") from None
-            end = _date(query.get("end", [None])[0], default_end)
+            if "end" in query:
+                end = _date(query["end"][0], start)
+            else:
+                try:
+                    end = (
+                        start + timedelta(days=7)
+                        if unit == pt.Granularity.WEEK
+                        else (start.replace(day=1) + timedelta(days=32)).replace(day=1)
+                    )
+                except OverflowError:
+                    raise ValueError("invalid timeline window") from None
             rows = pt.portfolio_timeline(
                 roots,
                 items,

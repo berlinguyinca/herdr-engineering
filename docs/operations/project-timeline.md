@@ -22,9 +22,9 @@ and out of the timeline. The seed issues have no verified target dates. Project
 IDs do not establish that any particular session belongs to a project. A link
 requires an explicit `console_session_link` record for that session.
 
-Budgets are USD limits recorded on the project. Spend uses retained hourly
+Budgets are USD limits recorded on the project. Spend uses retained proxy-only hourly
 and raw records matching both project and session ID and the configured usage
-prices. A missing price or missing linked usage gives an unknown total. This
+prices. Transcript duplicates are excluded. A missing price or missing linked usage gives an unknown total. This
 is a planning estimate. It does not enforce a provider quota.
 
 See the source issues for the initial records in HerdR (#1255, #1032),

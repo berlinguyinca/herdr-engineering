@@ -213,3 +213,20 @@ def test_unknown_usage_is_never_priced_as_zero_and_hosts_are_canonical(planning)
     assert detail["spend"] is None
     entry = next(m for m in detail["milestones"] if m["milestone_id"] == "enrollment")
     assert entry["sessions"][0]["host_id"] == "canonical-host"
+
+
+def test_overlapping_transcript_does_not_double_bill_a_proxy_request(planning):
+    read, conn, run, repo = planning
+    run(
+        conn.execute("""INSERT INTO console_session_link(tenant_id,project_id,milestone_id,session_id)
+                        VALUES ('dev-fleet','agar','enrollment','s1')""")
+    )
+    repo.upsert_session("s1", status="working")
+    for source in ("llm-proxy", "transcript"):
+        repo.record_token_usage("agar", "metered", 1000000, 0, session_id="s1", source=source)
+    assert read("projects/agar")[1]["spend"] == 1
+
+
+def test_explicit_timeline_end_does_not_overflow_a_calendar_boundary(planning):
+    read, *_ = planning
+    assert read("timeline?start=9999-12-29&end=9999-12-31")[0] == 200
