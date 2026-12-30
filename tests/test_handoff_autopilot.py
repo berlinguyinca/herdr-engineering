@@ -1574,7 +1574,6 @@ def _envelope(
                 "created_at": created_at,
                 "handoff_id": handoff_id,
                 "history": [],
-                "mission_id": None,
                 "provenance": {},
                 "redaction": {"policy": "herdr-handoff-v1", "redacted": False},
                 "room_id": None,

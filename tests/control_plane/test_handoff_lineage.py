@@ -54,6 +54,7 @@ def test_registry_reads_merge_lineage_rows_and_chain_them_by_session():
     reg = HandoffRegistry(ControlPlaneRepo(), now=lambda: NOW)
     reg.create({"handoff_id": "reg1", "source_harness": "pi", "target_harness": "pi", "goal": "g", "source_session_id": "s0", "target_session_id": "s1"}, "t")
     extra = rows_from_nodes([node("h1", cause="context_pressure", from_model="q", to_model=None, mission_id="m9")])
+    assert "mission_id" not in str(extra)
     ov = reg.overview(extra=extra)
     assert ov["total"] == 2 and ov["attention_total"] == 1 and ov["attention"][0]["handoff_id"] == "handoff:h1"
     assert ov["attention"][0]["attention_reason"].startswith("successor not pinned")

@@ -89,6 +89,13 @@ def _is_vision(row):
     return isinstance(row.get("vision"), dict)
 
 
+_QUEUED_FIELDS = frozenset(
+    "handoff_id schema_version state created_at updated_at created_by source target goal completed "
+    "remaining decisions risks validation provenance artifact_refs room_id idempotency_key fingerprint "
+    "history memory_context".split()
+)
+
+
 class HandoffRegistry:
     def __init__(self, repo, *, now=None):
         self.repo = repo
@@ -106,7 +113,7 @@ class HandoffRegistry:
                 for event in sorted(stream, key=lambda item: item.get("sequence", 0)):
                     payload = event.get("payload") or {}
                     if event.get("event_type") == "HandoffQueued":
-                        row = copy.deepcopy(payload)
+                        row = copy.deepcopy({k: v for k, v in payload.items() if k in _QUEUED_FIELDS})
                         # Older queued payloads could alias the mutable live row.
                         # Seed only creation; persisted transitions rebuild history.
                         row["state"] = "queued"
@@ -161,7 +168,7 @@ class HandoffRegistry:
                 "validation": list(body.get("validation") or [])[:200],
                 "provenance": dict(body.get("provenance") or {}),
                 "artifact_refs": list(body.get("artifact_refs") or [])[:100],
-                "mission_id": body.get("mission_id"), "room_id": body.get("room_id"),
+                "room_id": body.get("room_id"),
                 "idempotency_key": body.get("idempotency_key"),
                 "fingerprint": fingerprint,
                 "history": [{"state": "queued", "actor": actor, "at": now}],
@@ -170,7 +177,7 @@ class HandoffRegistry:
                 row["memory_context"] = memory_context
             row = copy.deepcopy(row)
             self.repo.record_event("handoff", hid, "HandoffQueued", copy.deepcopy(row),
-                                   mission_id=row.get("mission_id"), session_id=row["source"].get("session_id"),
+                                   session_id=row["source"].get("session_id"),
                                    require_durable=self.repo._sink is not None)
             self._rows[hid] = row
             return copy.deepcopy(row), False
@@ -198,7 +205,7 @@ class HandoffRegistry:
             row["history"].append({"state": state, "actor": copy.deepcopy(actor), "at": now})
             self.repo.record_event("handoff", handoff_id, "HandoffStateChanged", {
                 "from": old, "to": state, "actor": copy.deepcopy(actor),
-            }, mission_id=row.get("mission_id"), session_id=row["source"].get("session_id"),
+            }, session_id=row["source"].get("session_id"),
                 require_durable=self.repo._sink is not None)
             self._rows[handoff_id] = row
             return copy.deepcopy(row)
@@ -378,7 +385,8 @@ class HandoffRegistry:
                 rid = row["vision"].get("request_id")
                 pair = [row]
                 if isinstance(rid, str) and rid:          # an unparseable id (request_id "") pairs with nothing (H3)
-                    pair = sorted((r for r in rows.values() if _is_vision(r) and r["vision"].get("request_id") == rid),
+                    pair = sorted((r for r in rows.values() if _is_vision(r) and r["vision"].get("request_id") == rid
+                                   and r.get("room_id") == row.get("room_id")),
                                   key=lambda r: (r["vision"].get("phase") != "out", key(r)))
                 return {"handoff_id": handoff_id, "position": [r["handoff_id"] for r in pair].index(handoff_id),
                         "more_before": False, "more_after": False,
@@ -401,7 +409,7 @@ class HandoffRegistry:
                 sid = (current.get(side) or {}).get("session_id")
                 pool = [r for r in index.get(sid, []) if r["handoff_id"] != current["handoff_id"]
                         and (not timed(r, current) or (key(r) > key(current)) == later)
-                        and (not current.get("mission_id") or r.get("mission_id") in (None, current["mission_id"]))] if sid else []
+                        and r.get("room_id") == current.get("room_id")] if sid else []
                 return (min if later else max)(pool, key=key) if pool else None
 
             def walk(index, side, later, taken):

@@ -118,14 +118,14 @@ def test_a_busy_session_contributes_only_its_nearest_handoff_to_a_chain():
     assert len(reg.chain("fan07")["chain"]) <= 3
 
 
-def test_a_long_chain_is_cut_with_explicit_more_markers_and_follows_the_mission():
+def test_a_long_chain_is_cut_with_explicit_more_markers_and_stays_in_the_room():
     clock = [NOW]
     reg = registry(clock)[1]
     for i in range(40):
         clock[0] = f"2026-10-30T10:{i:02d}:00+00:00"
-        make(reg, f"L{i:02d}", src=f"t{i}", dst=f"t{i + 1}", mission_id="m-long")
+        make(reg, f"L{i:02d}", src=f"t{i}", dst=f"t{i + 1}", room_id="r-long")
     clock[0] = "2026-10-30T11:00:00+00:00"
-    make(reg, "stranger", src="t21", dst="elsewhere", mission_id="m-other")
+    make(reg, "stranger", src="t21", dst="elsewhere", room_id="r-other")
     out = reg.chain("L20")
     ids = [r["handoff_id"] for r in out["chain"]]
     assert len(ids) == 21 and out["more_before"] and out["more_after"] and ids[out["position"]] == "L20"
@@ -183,3 +183,23 @@ def test_workspace_fallback_is_explicit_and_cannot_come_from_a_title():
     repo.upsert_session("local",workspace_id="ws",workspace_name="Docs")
     make(reg,"work",src="local")
     assert reg.overview()["workspaces"][0]["workspace"]=="Docs"
+
+
+def test_handoff_chain_does_not_bridge_room_boundaries_or_unscoped_rows():
+    _, reg = registry([NOW])
+    make(reg, "a", src="first", dst="shared", room_id="one")
+    make(reg, "b", src="shared", dst="second", room_id="two")
+    make(reg, "c", src="shared", dst="third")
+    for hid in ("a", "b", "c"):
+        assert [row["handoff_id"] for row in reg.chain(hid)["chain"]] == [hid]
+
+
+def test_retired_handoff_binding_never_reappears_in_recovery():
+    repo, reg = registry([NOW])
+    row = make(reg, "a", src="first", dst="shared")
+    assert "mission_id" not in row
+    repo.record_event("handoff", "legacy", "HandoffQueued",
+                      {**row, "handoff_id": "legacy", "mission_id": "old"})
+    restored = HandoffRegistry(repo)
+    assert "mission_id" not in restored.get("legacy")
+    assert repo.stream("handoff", "legacy")[0]["payload"]["mission_id"] == "old"
