@@ -13,7 +13,7 @@ import asyncpg
 
 from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
 from .decision_routes import DecisionService, _snapshot
-from .handoffs import HandoffRegistry
+from .handoffs import _TRANSITIONS, HandoffRegistry
 from .project_planning import TENANT
 from .redact import redact_text
 
@@ -203,13 +203,16 @@ class Router:
                 raise ValueError("outdated authorization")
             if allowed is not True or stamp + TTL_MS <= int(now.timestamp() * 1000):
                 return await self._refresh(key, locked, False, stamp)
+            if not locked["registry_fingerprint"]:
+                # Dispatch is durable but registration may still be in flight.
+                return {"state": "unknown"}
+            name = self.handoff_id(key)
             with registry.repo._event_lock:
-                row = registry.get(self.handoff_id(key)) if allowed is True else None
-                events = [
-                    e
-                    for e in registry.repo._events.get(("handoff", self.handoff_id(key)), ())
-                    if e.get("event_type") == "HandoffStateChanged"
-                ]
+                row = registry.get(name)
+                stream = list(registry.repo._events.get(("handoff", name), ()))
+            if not self._complete(stream, name, locked["registry_fingerprint"]):
+                return await self._refresh(key, locked, False, stamp)
+            events = stream[1:]
             if principals is None:
                 principals = {key.sender: key.sender, key.recipient: key.recipient}
             if (
@@ -281,6 +284,42 @@ class Router:
                     [(*key.key, ref, state, t) for ref, (state, t) in observed.items()],
                 )
             return await self._refresh(key, locked, True, stamp)
+
+    @staticmethod
+    def _complete(stream, name, fingerprint):
+        if not stream:
+            return False
+        state = "queued"
+        for index, event in enumerate(stream):
+            if (
+                type(event.get("sequence")) is not int
+                or event["sequence"] != index
+                or event.get("entity_id") != name
+                or event.get("entity_type") != "handoff"
+            ):
+                return False
+            payload = event.get("payload")
+            if not isinstance(payload, dict):
+                return False
+            if index == 0:
+                if (
+                    event.get("event_type") != "HandoffQueued"
+                    or payload.get("fingerprint") != fingerprint
+                    or payload.get("handoff_id") != name
+                    or payload.get("state") != "queued"
+                ):
+                    return False
+            else:
+                target = payload.get("to")
+                if (
+                    event.get("event_type") != "HandoffStateChanged"
+                    or payload.get("from") != state
+                    or not isinstance(target, str)
+                    or target not in _TRANSITIONS.get(state, ())
+                ):
+                    return False
+                state = target
+        return True
 
     async def _head(self, key):
         await self.conn.execute(

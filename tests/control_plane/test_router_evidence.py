@@ -554,3 +554,54 @@ def test_private_muse_dispatch_refuses_the_viewer_visible_registry(decisions):  
     assert not server.handoffs.list()
     assert not server.repo.stream("handoff", router.handoff_id(key))
     assert run(conn.fetchval("SELECT count(*) FROM console_router_attempt")) == 0
+
+
+def test_pending_registry_sync_does_not_revoke_dispatch(decisions):  # noqa: F811
+    _, _, conn, run = decisions
+    router = Router(conn)
+    key = attempt("muse")
+    now = int(time.time() * 1000)
+    run(router.send(key, "sent", now, request_fingerprint="a" * 64))
+    assert (
+        run(router.sync_muse(key, PrivateMuseRegistry(), allowed=True, authorized_ms=now))["state"]
+        == "unknown"
+    )
+    assert run(conn.fetchval("SELECT checked_ms FROM console_router_attempt")) is None
+    run(router.sync_muse(key, PrivateMuseRegistry(), allowed=False, authorized_ms=now))
+    assert run(conn.fetchval("SELECT checked_ms FROM console_router_attempt")) is not None
+
+
+@pytest.mark.parametrize("fault", ["gap", "state"])
+def test_registry_replay_requires_complete_history(decisions, fault):  # noqa: F811
+    _, _, conn, run = decisions
+    key = attempt("muse")
+    router = Router(conn)
+    actor = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    registry = PrivateMuseRegistry()
+    assert run(
+        router.dispatch_muse(
+            key,
+            "first",
+            int(time.time() * 1000) - 5000,
+            registry,
+            {"source_harness": "pi", "target_harness": "codex", "goal": "work"},
+            actor,
+            {"sender": "sender", "worker": "worker"},
+        )
+    )
+    name = router.handoff_id(key)
+    for state in ("claimed", "accepted"):
+        registry.transition(name, state, {**actor, "id": "worker"})
+    saved = registry.repo.export_state()
+    stream = saved["events"]["handoff|" + name]
+    if fault == "gap":
+        del stream[1]
+    else:
+        stream[2]["payload"]["from"] = "failed"
+    view = PrivateMuseRegistry(snapshot=saved)
+    assert (
+        run(router.sync_muse(key, view, allowed=True, authorized_ms=int(time.time() * 1000)))[
+            "state"
+        ]
+        == "unknown"
+    )
