@@ -224,3 +224,19 @@ def test_no_public_alias_may_reuse_any_project_identifier():
             [RULE, dict(RULE, project="private-project", account="Garden")],
             PRICES,
         )
+
+
+def test_documented_mapping_loads_in_the_real_fleet_schema(tmp_path):
+    from pathlib import Path
+
+    from herdr_engineering.fleet_config import load_fleet_config
+    from herdr_engineering.native_usage import NativeUsageExport
+
+    doc = Path(__file__).resolve().parents[1] / "docs/operations/native-account-usage.md"
+    path = tmp_path / "fleet.yaml"
+    path.write_text(doc.read_text().split("```yaml\n")[1].split("```")[0])
+    path.chmod(0o600)
+    config = load_fleet_config(path).section("control_plane")
+    assert (
+        NativeUsageExport.configure(config["native_usage"], config["usage"], 14).owner == "operator"
+    )

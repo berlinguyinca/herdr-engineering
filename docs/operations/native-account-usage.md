@@ -5,22 +5,30 @@ a separately installed gateway that supports `usage_v1`. This export does not in
 or enable an endpoint on the public control plane. The optional control-plane sweep writes a dedicated file on a host shared with the gateway. Leave the feature unconfigured until an operator maps the correct identifiers. Never put API credentials in this mapping.
 
 ```yaml
-control_plane:
-  native_usage:
-    owner: operator
-    path: /example/private/usage.json
-    accounts:
-      - provider: Example
-        account: Work
-        source: llm-proxy
-        project: garden
-        key_id: example-key-id
-  usage:
-    prices:
-      - {model: example-model, input: 1, output: 2, cached: 0.5}
-terminal_gateway:
-  native_report: /example/private/usage.json
+version: 1
+hosts: {}
+sections:
+  control_plane:
+    roles: [control-plane]
+    values:
+      native_usage:
+        owner: operator
+        path: /example/private/usage.json
+        accounts:
+          - provider: Example
+            account: Work
+            source: llm-proxy
+            project: garden
+            key_id: example-key-id
+      usage:
+        prices:
+          - {model: example-model, input: 1, output: 2, cached: 0.5}
 ```
+
+In the **separate gateway configuration**, set `terminal_gateway.native_report`
+to the exact same file, here `/example/private/usage.json`. The service
+accounts must share access as the same user.
+
 
 Use a directory owned by the service user with mode 0700. The owner must equal the authenticated gateway user. Existing schedule exports are never overwritten. The gateway requires control access, a local gateway and a file owned by its user with private permissions. A schedule and a separate usage report need distinct configuration.
 
