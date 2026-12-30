@@ -693,6 +693,9 @@ def test_registry_replay_requires_complete_history(decisions, fault):  # noqa: F
         "queued_time",
         "claimed_time",
         "provenance",
+        "harness",
+        "duplicate_event_id",
+        "empty_event_id",
         "queued_future",
         "claimed_past",
     ],
@@ -737,6 +740,12 @@ def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, faul
         saved["events"]["handoff|" + name][int(fault == "claimed_past")]["source_timestamp"] = (
             "2099-01-01T00:00:00Z" if fault == "queued_future" else "1999-01-01T00:00:00Z"
         )
+    elif fault == "harness":
+        saved["events"]["handoff|" + name][0]["payload"]["target"]["harness"] = "claude"
+    elif fault == "duplicate_event_id":
+        last["event_id"] = saved["events"]["handoff|" + name][1]["event_id"]
+    elif fault == "empty_event_id":
+        last["event_id"] = ""
     elif fault == "provenance":
         saved["events"]["handoff|" + name][0]["payload"]["provenance"]["request_fingerprint"] = (
             "0" * 64

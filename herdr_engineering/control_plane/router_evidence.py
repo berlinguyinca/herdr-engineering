@@ -289,8 +289,25 @@ class Router:
                 principals.get(key.recipient), str
             ):
                 return await self._refresh(key, locked, False, stamp)
+            from .handoffs import handoff_fingerprint
+
+            registration = {
+                "handoff_id": name,
+                "source_agent_id": key.sender,
+                "target_agent_id": key.recipient,
+                "source_harness": row["source"].get("harness"),
+                "target_harness": row["target"].get("harness"),
+                "goal": "Private dispatch",
+                "provenance": {"request_fingerprint": locked["request_fingerprint"]},
+            }
+            if not all(
+                isinstance(registration[field], str) and registration[field] in _HARNESS
+                for field in ("source_harness", "target_harness")
+            ):
+                return await self._refresh(key, locked, False, stamp)
+            verified = handoff_fingerprint(registration)
             binding_id = _registry_binding(
-                row.get("fingerprint"), principals[key.sender], principals[key.recipient]
+                verified, principals[key.sender], principals[key.recipient]
             )
             if (
                 not self._complete(
@@ -300,6 +317,8 @@ class Router:
                     locked["sent_ms"],
                     int(now.timestamp() * 1000),
                 )
+                or row["fingerprint"] != verified
+                or row.get("goal") != registration["goal"]
                 or row.get("provenance") != {"request_fingerprint": locked["request_fingerprint"]}
                 or stream[0]["payload"].get("provenance") != row["provenance"]
                 or binding_id != locked["registry_fingerprint"]
@@ -343,9 +362,9 @@ class Router:
                     occurred_ms = int(occurred.timestamp() * 1000)
                 except (ValueError, TypeError, OSError, OverflowError):
                     return await self._refresh(key, locked, False, stamp)
-                ref = f"registry-{seq}"
+                ref = "registry-" + hashlib.sha256(durable["event_id"].encode()).hexdigest()
                 if ref == binding["source_event"]:
-                    ref += "-receipt"
+                    return await self._refresh(key, locked, False, stamp)
                 observed[ref] = (normalize("muse", state), occurred_ms)
 
             now = await self.conn.fetchval("SELECT clock_timestamp()")
@@ -381,7 +400,20 @@ class Router:
         if not stream:
             return False
         state = "queued"
+        event_ids = set()
         for index, event in enumerate(stream):
+            if not isinstance(event, dict):
+                return False
+            identity = event.get("event_id")
+            if (
+                not isinstance(identity, str)
+                or not identity.strip()
+                or len(identity) > 256
+                or identity in event_ids
+                or not identity.isprintable()
+            ):
+                return False
+            event_ids.add(identity)
             if (
                 type(event.get("sequence")) is not int
                 or event["sequence"] != index
