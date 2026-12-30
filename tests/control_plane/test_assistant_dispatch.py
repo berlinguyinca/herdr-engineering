@@ -449,3 +449,11 @@ def test_handoff_is_never_submitted_to_the_general_task_adapter(world):
     assert not d.external_id and d.status == "queued" and not handoffs(h)
     svr.sweep_once()
     assert d.status == "running" and len(handoffs(h, "queued")) == 1
+
+
+def test_blank_handoff_cannot_claim_success_or_notify(world):
+    h, svc, _ = world
+    x = _approve(h, svc, {"title":"Test", "task":"    ", "target_system":"pi"})
+    result = svc.execute_approved_proposal(x.proposal_id,tenant_id="acme",user_id=pid("alice"),actor=pid("boss"))
+    assert result.execution == "failed"
+    assert not svc.store.delegations and not handoffs(h)

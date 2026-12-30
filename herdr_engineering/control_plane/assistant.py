@@ -3581,6 +3581,8 @@ class AssistantService:
             raise
         try:
             task, target, kind = proposal_delegation_fields(x.kind, x.payload)
+            if not isinstance(task, str) or not task.strip() or len(task) > 4000:
+                raise AssistantError("a nonblank delegation task of up to 4000 characters is required")
             self.store.get_assistant(x.assistant_id, tenant_id=x.tenant_id, user_id=x.user_id)
             # A proposal enters the handoff queue only. Publish the final
             # kind atomically so maintenance cannot see a generic task.
