@@ -71,6 +71,7 @@ def _git_identity(payload):
     if anchor:
         host = _anchored_origin(payload.get("forge_host"), anchor) or anchor.split("/",1)[0]
     for value in advertised:
+        raw = value
         if anchor and value == anchor:
             identities.add(anchor)
             continue
@@ -81,7 +82,7 @@ def _git_identity(payload):
                 continue
         if _qualified(value, host):
             value = "https://" + value.strip()
-        identities.add(canonical_repository(_owner_path(value,host), forge_host=payload.get("forge_host")))
+        identities.add(_resolved_path(_owner_path(value,host), raw, host, anchor))
     if None in identities or len(identities) > 1:
         raise ValueError("repository identity must identify one explicit forge repository")
     commit_sha = payload.get("commit_sha")

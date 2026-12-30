@@ -416,3 +416,11 @@ def test_explicit_id_matching_clone_preserves_transport_port():
     IngestService(repo).ingest(event("session","s",{"clone_url":"ssh://git@git.example:443/owner/app.git",
         "forge_host":"git.example:443","repository_id":"git.example:443/owner/app","commit_sha":SHA}))
     assert repo.get_session("s")["repository_id"] == "git.example:443/owner/app"
+
+
+@pytest.mark.parametrize("qualified",["GIT.EXAMPLE:443/owner/app","git.example:443/owner/app/"])
+def test_qualified_id_normalization_does_not_remove_transport_port(qualified):
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session","s",{"clone_url":"ssh://git@git.example:443/owner/app.git",
+        "forge_host":"git.example:443","repository_id":qualified,"commit_sha":SHA}))
+    assert repo.get_session("s")["repository_id"] == "git.example:443/owner/app"
