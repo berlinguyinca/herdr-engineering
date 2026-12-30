@@ -66,3 +66,36 @@ def test_unknown_owner_or_closed_escalation_never_authorizes_publication(databas
     assert run(claim(conn, escalation, {"pi-launcher": ("other", "berlinguyinca/agar")})) is None
     run(conn.execute("UPDATE watcher_escalation SET resolved_at=clock_timestamp()"))
     assert run(claim(conn, escalation, OWNER)) is None
+
+
+@pytest.mark.parametrize("linked_already", [True, False])
+def test_recurring_incident_does_not_duplicate_a_pending_or_open_issue(database, linked_already):
+    from herdr_engineering.control_plane import watcher_issues as issues
+
+    _, conn, run = database
+    previous = paused(database)
+    first = run(issues.claim(conn, previous, OWNER))
+    if linked_already:
+        run(issues.linked(conn, previous, first["repo"], 84))
+    run(conn.execute("UPDATE watcher_escalation SET resolved_at=clock_timestamp()"))
+    latest = run(
+        conn.fetchval("""
+        INSERT INTO watcher_escalation(escalation_id,target,agent,project,reason,failure_code)
+        SELECT gen_random_uuid(),target,agent,project,reason,failure_code FROM watcher_escalation
+        RETURNING escalation_id
+    """)
+    )
+    assert run(issues.claim(conn, latest, OWNER)) is None
+    prior = run(issues.outstanding(conn, latest, OWNER))
+    assert prior["marker"] in first["body"]
+    assert prior["number"] == (84 if linked_already else None)
+    assert run(issues.outstanding(conn, latest, {})) is None
+    with pytest.raises(ValueError):
+        run(issues.confirm_closed(conn, previous, first["repo"], 85))
+    if not linked_already:
+        run(issues.linked(conn, previous, first["repo"], 84))
+    run(issues.confirm_closed(conn, previous, first["repo"], 84))
+    assert run(issues.outstanding(conn, latest, OWNER)) is None
+    second = run(issues.claim(conn, latest, OWNER))
+    assert second and prior["marker"] not in second["body"]
+    assert run(issues.claim(conn, latest, OWNER)) is None
