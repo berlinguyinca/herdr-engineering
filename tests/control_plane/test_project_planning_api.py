@@ -250,3 +250,48 @@ def test_whitespace_only_project_name_is_rejected_in_storage(planning):
     _, conn, run, _ = planning
     with pytest.raises(asyncpg.CheckViolationError):
         run(conn.execute("UPDATE console_project SET name=$1 WHERE project_id='agar'", " \t "))
+
+
+def test_pipeline_sources_use_distinct_keys_and_preserve_existing_enrollment(planning):
+    read, _, _, _ = planning
+    expected = {
+        "herdr-platform": {"membership": 1125, "reservations": 1125, "identity": 1125},
+        "pi-engineering": {"pool": 811, "runner": 873},
+        "agar": {"enrollment": 267, "enrollment-delegation": 350},
+    }
+    for project, sources in expected.items():
+        status, body = read("projects/" + project)
+        assert status == 200
+        milestones = {m["milestone_id"]: m for m in body["milestones"]}
+        for key, issue in sources.items():
+            assert milestones[key]["issue_number"] == issue
+            assert milestones[key]["due_at"] is None
+
+
+def test_reapplying_pipeline_seed_preserves_planning_changes_and_other_tenants(database):
+    from pathlib import Path
+
+    _, conn, run = database
+    seed = (
+        Path(__file__).resolve().parents[2]
+        / "deploy/control-plane/migrations/0068_pipeline_milestones.sql"
+    ).read_text()
+    run(
+        conn.execute("""
+        UPDATE console_milestone SET title='Reviewed scope', due_at='2027-01-01T00:00:00Z'
+        WHERE tenant_id='dev-fleet' AND project_id='agar' AND milestone_id='enrollment-delegation';
+        INSERT INTO console_project(tenant_id,project_id,name,repository_id)
+        VALUES ('other','agar','Other','berlinguyinca/agar');
+    """)
+    )
+    run(conn.execute(seed))
+    assert run(conn.fetchval("SELECT count(*) FROM console_milestone WHERE tenant_id='other'")) == 0
+    assert (
+        run(
+            conn.fetchval("""
+        SELECT count(*) FROM console_milestone WHERE project_id='agar'
+        AND title='Reviewed scope' AND due_at='2027-01-01T00:00:00Z'
+    """)
+        )
+        == 1
+    )
