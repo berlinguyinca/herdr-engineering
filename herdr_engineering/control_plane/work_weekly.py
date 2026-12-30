@@ -33,7 +33,6 @@ SESSION_FINISHED = frozenset({"finished", "complete", "completed", "closed", "st
                               "succeeded", "done", "archived", "merged"})
 LIFECYCLE_TYPES = frozenset({"SessionStarted", "SessionUpdated", "SessionTerminated", "SessionFailed"})
 SESSION_FAILED = frozenset({"failed", "error", "crashed"})
-_QUOTA = re.compile(r"quota", re.I)
 _ZONED = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$", re.I)
 
 
@@ -88,7 +87,7 @@ def _session_candidates(stream: list[dict]):
         if kind == "SessionStarted":
             yield "started", event
         status = _payload(event).get("status")
-        status = status.strip().lower().replace("-", "_") if isinstance(status, str) else None
+        status = status.strip().lower().replace("-", "_").replace(" ", "_") if isinstance(status, str) else None
         if kind == "SessionFailed" or (kind == "SessionTerminated" and status in SESSION_FAILED):
             yield "failed", event
         elif kind == "SessionTerminated":
@@ -98,7 +97,7 @@ def _session_candidates(stream: list[dict]):
                 yield "finished", event
             elif status in SESSION_FAILED:
                 yield "failed", event
-            elif _QUOTA.search(status):
+            elif status == "paused_quota":
                 yield "paused_quota", event
 
 
@@ -122,7 +121,7 @@ async def read_session_history(conn, table: str):
         WITH reports AS (
           SELECT entity_id,event_type,event_id,source_timestamp,sequence,ingest_timestamp,
                  payload->>'host_id' AS host,
-                 replace(lower(regexp_replace(payload->>'status','^\\s+|\\s+$','','g')), '-', '_') AS status,
+                 translate(lower(regexp_replace(payload->>'status','^\\s+|\\s+$','','g')), '- ', '__') AS status,
                  actor->>'id' AS principal
           FROM {table}
           WHERE entity_type='session' AND entity_id <> '' AND source_sequence IS NULL AND event_type=ANY($3::text[])
@@ -138,7 +137,7 @@ async def read_session_history(conn, table: str):
                WHEN event_type IN ('SessionStarted','SessionUpdated') THEN
                  CASE WHEN status=ANY($1::text[]) THEN 'failed'
                       WHEN status=ANY($2::text[]) THEN 'finished'
-                      WHEN status LIKE '%quota%' THEN 'paused_quota' END END
+                      WHEN status='paused_quota' THEN 'paused_quota' END END
         ]) AS categories(bucket)
         WHERE bucket IS NOT NULL
         ORDER BY entity_id, bucket, CASE WHEN bucket <> 'host' THEN source_timestamp END,

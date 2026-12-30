@@ -181,3 +181,38 @@ def test_weekly_excludes_private_session_reports_in_memory():
 
 def test_weekly_excludes_private_session_reports_on_postgres(planning):  # noqa: F811
     assert_weekly_ignores_private_history(planning[-1])
+
+
+def assert_exact_quota(repo):
+    repo._now = lambda: 1735689600
+    for status in (
+        "quota_ok",
+        "quota",
+        "not_paused_quota",
+        "paused_quota",
+        "PAUSED QUOTA",
+        "paused-quota",
+    ):
+        repo.record_event(
+            "session",
+            status,
+            "SessionUpdated",
+            {"status": status},
+            require_durable=repo._sink is not None,
+        )
+    body = weekly_events(repo, since="2025-01-01T00:00:00Z", until="2025-01-04T00:00:00Z")
+    assert {e["entity_id"] for e in body["events"] if e["kind"] == "paused_quota"} == {
+        "paused_quota",
+        "PAUSED QUOTA",
+        "paused-quota",
+    }
+
+
+def test_exact_quota_in_memory():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    assert_exact_quota(ControlPlaneRepo())
+
+
+def test_exact_quota_postgres(planning):  # noqa: F811
+    assert_exact_quota(planning[-1])
