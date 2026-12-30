@@ -392,6 +392,8 @@ def match(policy: Any, request: Any) -> Match:
     A table read off disk is only as good as its last writer, so anything that is not a well-formed class is a
     refusal with the class's name left unknown, never a match.
     """
+    if not isinstance(policy, PolicyClass) or not isinstance(request, ActionRequest):
+        return Match(None, False, ("invalid class or request",))
     try:
         reasons = _refusals(policy, request)
         name = policy.name
@@ -414,6 +416,8 @@ def _refusals(policy: PolicyClass, request: ActionRequest) -> tuple[str, ...]:
         return ("class is revoked",)
     if policy.state == STATE_PROPOSED:
         return ("class is proposed and not approved",)
+    if policy.state != STATE_ACTIVE:
+        return ("class is not active",)
     if policy.window.started_at is None:
         return ("the class has no window start, so it is not in force at any instant",)
     if request.action_type not in policy.action_types:
@@ -577,21 +581,15 @@ def _ceiling_refusal(
         return "request and class currencies must match"
     if request.estimated_cost is None:
         return "this action has no cost estimate, so its spend cannot be checked"
-    if spend_caps is not None and policy.name not in spend_caps:
-        return "the caller has no spend cap on record for this class, so none can be enforced"
-    cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
     try:
+        if spend_caps is not None and policy.name not in spend_caps:
+            return "the caller has no spend cap on record for this class, so none can be enforced"
+        cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
         cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
         spent = _amount(spend(policy.name, at=at), "recorded spend")
     except (
-        PolicyClassError,
-        TypeError,
-        ValueError,
-        ArithmeticError,
-        RuntimeError,
-        OSError,
-        LookupError,
-    ):
+        Exception
+    ):  # A failed budget source must never authorize an action or leak connection details.
         return "the spend ceiling could not be read"
     if not math.isfinite(cap_value) or cap_value <= 0:
         return "the class ceiling is not a positive number"
@@ -835,7 +833,7 @@ def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyC
                 window=TimeWindow(
                     seconds=_instant(entry["window_seconds"], f"{where}.window_seconds"),
                     started_at=_instant(entry.get("started_at"), f"{where}.started_at")
-                    if entry.get("started_at") is not None
+                    if "started_at" in entry
                     else _instant(entry.get("created_at"), f"{where}.created_at"),
                 ),
                 created_by=_text(entry.get("created_by"), _ACTOR, f"{where}.created_by"),
@@ -950,6 +948,8 @@ def propose_from_approval(
     scope_field = _SCOPE_FIELD_FOR[target.kind]
     seen: set[str] = {target.name}
     action_types: set[str] = {action_type}
+    if cost > MAX_CEILING:
+        raise PolicyClassError("approval cost exceeds the maximum class ceiling")
     total = cost
     # A proposal is for one exact action. Past approvals may inform its
     # single-action ceiling, never introduce a different action or target.

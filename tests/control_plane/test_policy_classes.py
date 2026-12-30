@@ -550,8 +550,9 @@ def test_narrowing_a_field_is_refused():
 
 def test_widening_the_ceiling_keeps_the_spend_already_spent():
     """A raised ceiling must not erase the window's history, or the raise is a way past the ceiling."""
-    changed = pc.widen(cls(), "ceiling", 100.0, actor="gert", at=T0, reason="raise")
-    assert changed.ceiling.spent_before == 0.0
+    existing = make(ceiling=pc.Ceiling(25, spent_before=7))
+    changed = pc.widen(existing, "ceiling", 100.0, actor="gert", at=T0, reason="raise")
+    assert changed.ceiling.spent_before == 7.0
 
 
 def test_widening_an_unknown_field_is_refused():
@@ -1173,3 +1174,45 @@ def test_previous_window_cannot_trigger_a_current_widening():
     assert not report["totals"][0]["near_ceiling"]
     assert report["classes"][0]["spend"] == 25
     assert not any(item["direction"] == "widen" for item in report["recommendations"])
+
+
+def test_explicit_null_start_cannot_default_to_creation():
+    row = {
+        "name": "one",
+        "action_types": ["fleet.read"],
+        "scope": {"repos": ["acme/app"]},
+        "spend_ceiling": 12,
+        "window_seconds": 3600,
+        "created_by": "gert",
+        "created_at": T0,
+        "state": pc.STATE_ACTIVE,
+        "started_at": None,
+    }
+    with pytest.raises(pc.PolicyClassError, match="started_at"):
+        pc.parse_policy_classes([row])
+
+
+def test_proposal_rejects_uncoverable_cost():
+    with pytest.raises(pc.PolicyClassError, match="ceiling"):
+        pc.propose_from_approval(approval(cost=pc.MAX_CEILING + 1), history=[], now=T0)
+
+
+def test_database_failure_returns_to_the_card():
+    import psycopg2
+
+    from tests.control_plane._private_pg import private_postgres
+
+    with private_postgres() as dsn:
+        if not dsn:
+            pytest.skip("requires PostgreSQL")
+        conn = psycopg2.connect(dsn)
+        conn.close()
+
+        def spend(name, *, at):
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT sum(amount) FROM approval_spend WHERE name=%s AND stamp<=%s", (name, at)
+                )
+                return cur.fetchone()[0]
+
+        assert pc.evaluate([cls()], request(), spend=spend).outcome == pc.FALLBACK
