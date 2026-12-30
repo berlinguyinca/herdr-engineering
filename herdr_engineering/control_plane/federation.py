@@ -160,7 +160,7 @@ def apply_clamp(env: dict, body: dict, clamp: Clamp) -> dict:
 
     * ``visibility_scope`` becomes ``clamp.scope`` whatever was asked; the ask is kept as ``claimed_visibility_scope``;
     * ``room_id`` becomes ``clamp.room_id``; the sender's room and every other sender-chosen local id
-      (org/project/workspace/mission/task/agent, correlation/causation) is dropped to ``claimed_ids`` and the envelope carries None;
+      (org/project/workspace/task/agent, correlation/causation) is dropped to ``claimed_ids`` and the envelope carries None;
     * ``evidence_refs`` moves to ``claimed_evidence_refs``;
     * the origin block is kept as ``claimed_origin``.
     """

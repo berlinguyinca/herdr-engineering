@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dogfood automatic workspace naming (spec 0010).
-# Derives a canonical semantic slug from a prompt/spec/issue/mission.
+# Derives a canonical semantic slug from a prompt, specification or issue.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source .venv/bin/activate

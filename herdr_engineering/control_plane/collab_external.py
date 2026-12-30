@@ -53,7 +53,7 @@ LINEAGE_EDGE_TYPES = frozenset({"spawn"})
 # may write it. The server sets `external`, `reported_by` and `invited_by` itself.
 RESERVED_ATTRS = frozenset({
     "external", "reported_by", "invited_by", "presentation", "workspace_id", "co_writers", "supersedes",
-    "writer", "agent_id", "room_id", "mission_id", "terminal", "attach", "pane_id", "host"})
+    "writer", "agent_id", "room_id", "terminal", "attach", "pane_id", "host"})
 LINEAGE_BODY_FIELDS = frozenset({"event_id", "source_sequence", "event_type", "payload", "occurred_at"})
 
 _INVISIBLE = re.compile(

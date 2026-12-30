@@ -256,7 +256,7 @@ class FederationMixin:
     def _export_message(self, sh: dict, ev: dict) -> dict | None:
         p = ev["payload"]
         if ev["event_type"] != "message" or p.get("visibility_scope", "room") != "room":
-            return None                                   # org/private/mission scope and every other type never leave
+            return None                                   # only room-scoped messages may leave
         text = p.get("text")
         if not isinstance(text, str) or not text.strip():
             return None

@@ -443,7 +443,7 @@ def test_lineage_cannot_forge_identity_scope_foreign_nodes_or_reserved_attrs(fab
     assert code(emit, w, rl, "edge.add", {"edge_type": "delegation", "from_id": mine,
                                           "to_id": "attempt:" + rl.id + ".a"}, 0) == 403
     assert code(emit, w, rl, "edge.add", {"edge_type": "spawn", "from_id": "agent:local-boss", "to_id": mine}, 0) == 403
-    for key in sorted(ext.RESERVED_ATTRS):
+    for key in sorted(ext.RESERVED_ATTRS | {"mission_id", "owner_id", "Session_ID"}):
         assert code(emit, w, rl, "node.upsert", {**ok, "attrs": {key: "x"}}, 0) == 400, key
     assert code(emit, w, rl, "node.upsert", {**ok, "attrs": {"nested": {"a": 1}}}, 0) == 400
     assert code(emit, w, rl, "node.upsert", {**ok, "attrs": {"_hidden": 1}}, 0) == 400

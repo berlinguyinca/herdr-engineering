@@ -1,5 +1,5 @@
 ---
-# Package staging only. Activation and mission recovery require exact session
+# Package staging only. Activation and session recovery require exact session
 # control operations from the durable fleet rollout coordinator.
 - name: "Stage a pinned Pi Engineering runtime"
   hosts: herdr_fleet

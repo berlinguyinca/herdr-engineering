@@ -3099,7 +3099,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 raise CollabError(400, "too many attrs (16 at most)")
             if not isinstance(k, str) or not ext.ATTR_KEY.fullmatch(k):
                 raise CollabError(400, "attr names are 1-64 of A-Za-z0-9._-")
-            if k in ext.RESERVED_ATTRS or k.startswith("_"):
+            if k.casefold() in ext.RESERVED_ATTRS or k.startswith("_") or k.casefold().endswith("_id"):
                 raise CollabError(400, f"attrs.{k} is not allowed")
             if isinstance(v, str):
                 v = ext.clean_text(v, 200)
