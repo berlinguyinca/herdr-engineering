@@ -119,13 +119,10 @@ const card = (label, valueHtml, noteHtml = '') => `<div class="bc-card"><dt>${es
 
 export const buildHref = (id) => `#/build-cache/${encodeURIComponent(id)}`;
 const sessionLink = (id) => `<a href="#/herd/session/${encodeURIComponent(id)}">session <code>${esc(id)}</code></a>`;
-const missionLink = (id) => `<a href="#/missions/${encodeURIComponent(id)}">mission <code>${esc(id)}</code></a>`;
 function traceCell(trace) {
   if (!isObject(trace)) return '—';
-  const parts = [];
-  if (typeof trace.session === 'string' && trace.session) parts.push(sessionLink(trace.session));
-  if (typeof trace.mission === 'string' && trace.mission) parts.push(missionLink(trace.mission));
-  return parts.join('<br>') || '—';
+  if (typeof trace.session === 'string' && trace.session) return sessionLink(trace.session);
+  return '—';
 }
 const writeCell = (v) => (bytes(v) == null ? unavailable('not measured for this build') : esc(bytes(v)));
 const statusBadge = (s) => `<span class="bc-badge" data-status="${esc(s)}">${esc(String(s).replace(/_/g, ' '))}</span>`;
@@ -217,7 +214,6 @@ export function renderBuildDetail(b) {
   const counts = cacheCounts([{ ...b, status: b.status === 'running_or_unknown' ? b.status : 'completed' }]);
   cells.push(row('Cache hit rate', counts.rate == null ? unavailable(counts.reason) : `${(counts.rate * 100).toFixed(1)}% (${counts.hits} hits, ${counts.misses} misses)`));
   cells.push(row('Session', isObject(b.trace) && b.trace.session ? sessionLink(b.trace.session) : '—'));
-  cells.push(row('Mission', isObject(b.trace) && b.trace.mission ? missionLink(b.trace.mission) : '—'));
   if (list(b.unavailable).length) cells.push(row('Unavailable measurements', list(b.unavailable).map((u) => `<code>${esc(u)}</code>`).join(', ')));
   const stats = isObject(b.sccache_stats) ? Object.entries(b.sccache_stats) : [];
   return `<p><a href="#/build-cache">Back to build cache</a></p>

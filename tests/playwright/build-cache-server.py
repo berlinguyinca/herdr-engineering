@@ -40,9 +40,9 @@ def _rows(mode):
                    unavailable=[], cache={"applied": i % 5 != 0})
         if hostile:
             fin["cmd_kind"] = "cargo " + HOSTILE
-            fin["trace"] = {"session": HOSTILE, "mission": "m-" + HOSTILE}
+            fin["trace"] = {"session": HOSTILE}
         elif i % 4 == 3:
-            fin["trace"] = {"session": f"sess-{i}", "mission": f"msn-{i}"}
+            fin["trace"] = {"session": f"sess-{i}"}
         if mode == "unmeasured":
             fin.update(sccache_stats=None, unavailable=["sccache_stats", "host_disk_write_bytes_delta"])
         else:

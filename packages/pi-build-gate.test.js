@@ -14,7 +14,7 @@ const TS = path.resolve("deploy/pi-build-gate/build-gate.ts");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-gate-"));
 const log = path.join(dir, "argv.log");
 const fake = path.join(dir, "herdr-eng");
-const NEW_HELP = "usage: herdr-eng build-coordinate [--record] [--require-cache-enabled] [--trace-session ID] [--trace-mission ID]";
+const NEW_HELP = "usage: herdr-eng build-coordinate [--record] [--require-cache-enabled] [--trace-session ID]";
 const OLD_HELP = "usage: herdr-eng build-coordinate [--slots N] [--max-load F] [--record]";
 // A real executable that answers `build-coordinate --help` like a given CLI version and otherwise records argv.
 function writeStub(file, help, exitCode = 0) {
@@ -76,13 +76,12 @@ test("already coordinated commands are left alone", { skip }, () => {
 });
 
 test("trace args: ids only, validated, no secrets", { skip }, () => {
-  assert.deepEqual(mod.traceArgs({ session: "s-1", mission: "m_2" }),
-    ["--trace-session", "s-1", "--trace-mission", "m_2"]);
-  assert.deepEqual(mod.traceArgs({ session: "s-1", mission: "bad value" }), ["--trace-session", "s-1"]);
+  assert.deepEqual(mod.traceArgs({ session: "s-1" }),
+    ["--trace-session", "s-1"]);
   assert.deepEqual(mod.traceArgs({ session: "ghp_abcdefghijklmnop" }), []);
-  assert.deepEqual(mod.traceArgs({ session: "my-token-1", mission: "m" }), []);
+  assert.deepEqual(mod.traceArgs({ session: "my-token-1" }), []);
   assert.deepEqual(mod.traceArgs({ session: "a".repeat(65) }), []);
-  assert.deepEqual(mod.traceArgs({ session: undefined, mission: "m" }), []);
+  assert.deepEqual(mod.traceArgs({ session: undefined }), []);
 });
 
 test("existing heavy rewrite is unchanged (no trace, no record)", { skip }, () => {
@@ -95,22 +94,17 @@ test("existing heavy rewrite is unchanged (no trace, no record)", { skip }, () =
 
 test("light simple cargo/rustc commands are wrapped, require cache enabled, carry trace", { skip }, () => {
   process.env.HERDR_SESSION_ID = "sess-77";
-  process.env.HERDR_MISSION_ID = "mission-5";
   const out = handlerFor()("cargo nextest run -p foo");
   delete process.env.HERDR_SESSION_ID;
-  delete process.env.HERDR_MISSION_ID;
   assert.equal(out, `${fake} build-coordinate --max-load 3 --wait 5 --bypass-on-timeout --record ` +
-    `--require-cache-enabled --trace-session sess-77 --trace-mission mission-5 -- cargo nextest run -p foo`);
+    `--require-cache-enabled --trace-session sess-77 -- cargo nextest run -p foo`);
 });
 
-test("session falls back to a per-process id; secret-looking env ids are dropped", { skip }, () => {
+test("session falls back to a per-process id", { skip }, () => {
   delete process.env.HERDR_SESSION_ID;
-  process.env.HERDR_MISSION_ID = "tok-secret-1";
   const rewrite = handlerFor();
   const out = rewrite("rustc main.rs");
-  delete process.env.HERDR_MISSION_ID;
   assert.match(out, /--trace-session [0-9a-f-]{36} -- rustc main\.rs$/);
-  assert.ok(!out.includes("--trace-mission"));
 });
 
 test("compound, env-prefixed and already wrapped light commands are untouched", { skip }, () => {
