@@ -120,11 +120,19 @@ def resolve_suites(suites: dict, on_disk: list[str], tags: set | None = None) ->
 
 def select_pi_suites(suites: dict, on_disk: list[str], tags: set | None, failures: list[str]) -> dict:
     """Keep the completed Herdr report when external suite discovery fails."""
-    try:
-        return resolve_suites(suites, on_disk, tags)
-    except ValueError as exc:
-        failures.append(str(exc))
-        return {}
+    selected = {}
+    for selector, spec in suites.items():
+        try:
+            match = resolve_suites({selector: spec}, on_disk, tags)
+        except ValueError as exc:
+            failures.append(str(exc))
+            continue
+        for name, suite in match.items():
+            if name in selected:
+                failures.append(f"duplicate Pi suite {name}")
+            else:
+                selected[name] = suite
+    return selected
 
 
 def judge(manifest: dict, res: dict, pi_results: dict, tags: set | None, pi_files_on_disk: list[str]) -> list[str]:

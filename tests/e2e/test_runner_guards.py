@@ -116,3 +116,10 @@ def test_bad_selector_is_reported_as_a_run_failure():
     failures = []
     selected = ra.select_pi_suites({"s2-*": {"scenario": "s2"}}, [], {"s2"}, failures)
     assert not selected and len(failures) == 1 and "s2-" in failures[0]
+
+
+def test_bad_selector_does_not_suppress_other_scenarios():
+    failures = []
+    valid = {"s3-one": {"scenario": "s3"}}
+    selected = ra.select_pi_suites({"s2-*": {"scenario": "s2"}, **valid}, ["s3-one"], None, failures)
+    assert selected == valid and len(failures) == 1
