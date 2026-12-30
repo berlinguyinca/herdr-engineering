@@ -328,3 +328,16 @@ def test_provider_local_run_collision_is_unavailable_in_both_directions():
     assert relations.related(repo, "ci", "7:1") is None
     for name in ("one", "two"):
         assert not _ids(relations.related(repo, "pr", name), "ci")
+
+
+def test_explicit_review_mismatch_suppresses_session_run_links_both_ways():
+    repo, _ = _world()
+    repo.upsert_review(
+        "other", session_id="s1", repository="github.com/org/other", pull_request_number=214
+    )
+    repo.upsert_review(
+        "next", session_id="s1", repository="github.com/org/app", pull_request_number=215
+    )
+    assert _ids(relations.related(repo, "ci", "7:12"), "review") == {"r1"}
+    for key in ("other", "next"):
+        assert not _ids(relations.related(repo, "review", key), "ci")

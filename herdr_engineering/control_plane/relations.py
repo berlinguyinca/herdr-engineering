@@ -244,6 +244,15 @@ def related(repo, kind, entity_id, *, now_llm=True):
                 and review_refs.same_repository(left, right)
             )
 
+        def review_matches_run(review, run):
+            repository = review.get("repository")
+            if repository and not matches(
+                repository, run.get("repository_id") or run.get("repository")
+            ):
+                return False
+            number = session_commits._pull_number(review)
+            return number is None or number == session_commits._pull_number(run)
+
         def linked(record, pr):
             if (
                 pr.get("repository_identity_conflict")
@@ -337,7 +346,8 @@ def related(repo, kind, entity_id, *, now_llm=True):
             if _repo_match(s, row):
                 c.add("agents", _session_item(s))
                 for review in by_agent[s["session_id"]]:
-                    c.add("review", _review_item(review))
+                    if review_matches_run(review, row):
+                        c.add("review", _review_item(review))
                 if s.get("host_id") and row.get("host_id") == s["host_id"]:
                     c.add("host", _item(s["host_id"], s["host_id"]))
         for p in pulls:
@@ -354,7 +364,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
                 c.add("pr", _pr_item(pr))
         if r.get("session_id") in by_session:
             for row in runs:
-                if _repo_match(by_session[r["session_id"]], row):
+                if _repo_match(by_session[r["session_id"]], row) and review_matches_run(r, row):
                     c.add("ci", _ci_item(row))
     elif kind == "pr":
         p = repo.get_pull_request(entity_id)
