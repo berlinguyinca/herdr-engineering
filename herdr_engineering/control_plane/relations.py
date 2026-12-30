@@ -168,6 +168,9 @@ def _run_context(row):
         ):
             run["repository_identity_conflict"] = True
     origin = run.get("forge_host") or host
+    transport = project_links._identity(
+        {key: row.get(key) for key in ("clone_url", "repo_url", "repository_url")}
+    )
     evidence = dict(run)
     if origin:
         for key in ("repository", "repository_id", "clone_url", "repo_url", "repository_url"):
@@ -182,7 +185,9 @@ def _run_context(row):
                 raw = "https:" + raw
             if "://" not in raw and "@" not in raw:
                 relative = f"https://{origin}/" + raw.lstrip("/")
-                if (link or advertised) == project_links.canonical_repository(relative):
+                if (link or transport or advertised) == project_links.canonical_repository(
+                    relative
+                ):
                     raw = relative
                 elif (
                     key != "repository"
