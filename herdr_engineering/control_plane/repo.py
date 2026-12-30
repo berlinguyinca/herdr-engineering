@@ -56,9 +56,6 @@ from .ids import new_id, validate_mission_id
 from .inspector import DURABLE_KINDS, REQUIRED_DURABLE_KINDS, InspectorStore
 from .inspector_store_sql import InspectorWriteMode
 from .journal_suppression import JournalSuppression
-from .mission_activity import ENTITY_TYPE as MISSION_ACTIVITY_ENTITY
-from .mission_activity import RETENTION_SECONDS as MISSION_ACTIVITY_RETENTION_S
-from .mission_activity import MissionActivityStore
 from .private_replay import identity_export
 from .redact import redact_payload
 from .service_catalog import (
@@ -211,13 +208,10 @@ class ControlPlaneRepo:
     """In-memory structured control-plane state with event sequencing."""
 
     def __init__(self, *, now=None, sink=None, service_archive_days=7, host_aliases=None,
-                 inspector_limits=None, journal_suppression=None, mission_activity_mirror=False,
+                 inspector_limits=None, journal_suppression=None,
                  usage_raw_retention_days=None, inspector_write_mode="journal"):
         """``journal_suppression`` (:class:`.journal_suppression.JournalSuppression`, default all on) keeps no-op writes
         out of a durable sink; it never changes the in-memory state or what listeners see.
-
-        ``mission_activity_mirror`` turns the G8-C durable Pi activity mirror on (write, hydrate and prune); the server
-        wiring passes ``work_center_v1``, so with the flag off nothing new is persisted.
 
         ``usage_raw_retention_days`` (``control_plane.llm_proxy.raw_retention_days``) keeps token_usage events older
         than the window out of a restored repository and out of every exported projection capsule; None keeps all.
@@ -300,9 +294,6 @@ class ControlPlaneRepo:
         # The repo's clock, not the wall clock: the inspector clamps event times to its retention ceiling around `now`.
         self.inspector = InspectorStore.from_config(inspector_limits, persist=self._persist_inspector,
                                                     journal_suppression=self._journal_policy, clock=lambda: self._now())
-        self.mission_activity_mirror = mission_activity_mirror is True
-        self.mission_activity = self._new_mission_activity()
-        self._mission_activity_pruned_at = 0.0
         # Lineage graph (T02): derived from ``lineage`` envelope events, rebuilt
         # from them on import_state; owns no storage of its own.
         self.graph = GraphProjection()
@@ -378,25 +369,6 @@ class ControlPlaneRepo:
                            "source_timestamp": stamp, "ingest_timestamp": stamp,
                            "mission_id": None, "session_id": None, **ev})
 
-    def _new_mission_activity(self):
-        return MissionActivityStore(now=self._now,
-                                    persist=self._persist_mission_activity if self.mission_activity_mirror else None)
-
-    def _persist_mission_activity(self, ev):
-        """G8-C: mirror the Pi activity projection through the same private sink path as host metrics, and drop rows past
-        the 24 h retention at most once an hour (best-effort, like every other prune here)."""
-        self._persist_host_metrics(ev)
-        now = self._now()
-        if self._sink is None or now - self._mission_activity_pruned_at < 3600:
-            return
-        self._mission_activity_pruned_at = now
-        prune = getattr(self._sink, "prune_events_before", None)
-        if callable(prune):
-            try:
-                prune(MISSION_ACTIVITY_ENTITY, _dt.datetime.fromtimestamp(now - MISSION_ACTIVITY_RETENTION_S, _dt.UTC))
-            except Exception as exc:  # noqa: BLE001 - retried on the next hour; never breaks ingest
-                logging.getLogger(__name__).warning("durable mission_activity prune failed: %s", type(exc).__name__)
-
     def _persist_source_state(self, state):
         """Mirror per-source state to the durable sink when it supports it."""
         mirror = getattr(self._sink, "record_source_state", None)
@@ -456,8 +428,6 @@ class ControlPlaneRepo:
         if rec is None:
             return None
         rec = _copy(rec)
-        rec["telemetry_state"], rec["report_age_seconds"] = self._mission_telemetry_state(
-            rec.get("mission_key") or rec["mission_id"])
         return rec
 
     def _resolve_mission_key(self, mission_id, source="herdr"):
@@ -481,38 +451,10 @@ class ControlPlaneRepo:
             return mission_id
         return None
 
-    def _mission_telemetry_state(self, mission_key: str) -> tuple:
-        """Return (telemetry_state, report_age_seconds) from the activity store.
-
-        telemetry_state is ``live``/``stale``/``unknown`` reflecting *collection*
-        freshness of the Pi transport, never worker health: a mission with no
-        collector is ``unknown``, not stalled. report_age_seconds is the age of the
-        most recent activity report (the stall age) or ``None`` when there is no
-        collector, so the UI never fabricates a liveness reading. Both reuse the
-        real freshness the activity store already computes (issue #28); no
-        fabricated heartbeat is ever invented.
-        """
-        try:
-            live = self.mission_activity.get(mission_key)
-        except Exception:  # noqa: BLE001 - one unreadable entry never hides the rest
-            live = None
-        if not live:
-            return "unknown", None
-        freshness = live.get("freshness") or {}
-        state = freshness.get("state")
-        age = freshness.get("age_seconds")
-        if state in ("live", "updating"):
-            return "live", age
-        if state in ("stale", "disconnected"):
-            return "stale", age
-        return "unknown", age
-
     def list_missions(self, status=None):
         out = []
         for m in self._missions.values():
             rec = _copy(m)
-            rec["telemetry_state"], rec["report_age_seconds"] = self._mission_telemetry_state(
-                rec.get("mission_key") or rec["mission_id"])
             out.append(rec)
         if status:
             out = [m for m in out if m["status"] == status]
@@ -4118,15 +4060,12 @@ class ControlPlaneRepo:
             if host is not None:
                 host.update({k: v for k, v in rec.items() if v is not None})
 
-        # Pi activity projection (G8-C): a private mirror stream, rebuilt into the bounded in-memory store.
-        activity_rows = []
-        for key in [k for k in self._events if k[0] == MISSION_ACTIVITY_ENTITY]:
-            activity_rows.extend(self._events.pop(key))
-        self._event_order = [t for t in self._event_order if t[0] != MISSION_ACTIVITY_ENTITY]
-        self.mission_activity = self._new_mission_activity()
-        counts = self.mission_activity.hydrate(activity_rows) if self.mission_activity_mirror else {"skipped": 0}
-        if counts["skipped"]:
-            logging.getLogger(__name__).warning("skipped %d unusable mission_activity row(s) on restore", counts["skipped"])
+        # Historical snapshots are private. Discard their in-memory copies on
+        # replay without modifying or pruning the underlying journal.
+        from .projection_history import RETIRED_SNAPSHOT_TYPE
+        for key in [k for k in self._events if k[0] == RETIRED_SNAPSHOT_TYPE]:
+            self._events.pop(key)
+        self._event_order = [t for t in self._event_order if t[0] != RETIRED_SNAPSHOT_TYPE]
 
         # Policies are authoritative independently of stream iteration order.
         for (etype, entity_id), stream in self._events.items():

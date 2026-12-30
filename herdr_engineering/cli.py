@@ -5269,8 +5269,6 @@ def _cmd_cp_web(args) -> int:
     repo = ControlPlaneRepo(sink=sink, host_aliases=_host_aliases_from(cp),
                             inspector_write_mode=write_mode,
                             inspector_limits=inspector_limits, journal_suppression=_journal_suppression(cp),
-                            mission_activity_mirror=isinstance(cp.get("work_center"), dict)
-                            and cp["work_center"].get("enabled") is True,
                             usage_raw_retention_days=usage_retention["raw_retention_days"])
     if args.seed_demo:
         _seed_demo(repo)

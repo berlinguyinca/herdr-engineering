@@ -1,5 +1,5 @@
 """S2: the mirrored Pi activity rows are a private stream. Viewers cannot read them through /events and the shared feeds
-(in memory and on a real PostgreSQL history) never contain them; a restart still hydrates the projection."""
+(in memory and on a real PostgreSQL history) never contain them; a restart leaves raw history intact without hydrating retired data."""
 import asyncio
 import json
 import threading
@@ -13,13 +13,13 @@ import pytest
 from herdr_engineering.control_plane.api import ControlPlaneServer
 from herdr_engineering.control_plane.bridge import PostgresSource, load_into
 from herdr_engineering.control_plane.ingest import IngestService
-from herdr_engineering.control_plane.mission_activity import ENTITY_TYPE
 from herdr_engineering.control_plane.projection_history import PostgresHistory, hidden_history
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from herdr_engineering.control_plane.sink import DurableEventSink
 from tests.e2e.pg import ThrowawayPostgres, find_bins
 
 asyncpg = pytest.importorskip("asyncpg")
+ENTITY_TYPE = "mission_activity_store"
 
 
 def stamp(epoch):
@@ -58,8 +58,8 @@ def test_events_route_hides_the_mirror_stream_from_a_viewer(pg):
     loop = asyncio.new_event_loop()
     conn = loop.run_until_complete(asyncpg.connect(pg.dsn))
     try:
-        repo = ControlPlaneRepo(now=lambda: t, sink=DurableEventSink(conn=conn, run=loop.run_until_complete), mission_activity_mirror=True)
-        IngestService(repo).ingest(snapshot('MSN-1', t))
+        repo = ControlPlaneRepo(now=lambda: t, sink=DurableEventSink(conn=conn, run=loop.run_until_complete))
+        repo.record_event(ENTITY_TYPE, 'pi:MSN-1', 'MissionActivityStored', snapshot('MSN-1', t)['payload'], feed=False, require_durable=True)
     finally:
         loop.run_until_complete(conn.close())
         loop.close()
@@ -80,21 +80,21 @@ def test_events_route_hides_the_mirror_stream_from_a_viewer(pg):
         thread.join(timeout=5)
 
 
-def test_postgres_feeds_exclude_the_mirror_and_restart_still_hydrates(pg):
+def test_postgres_feeds_exclude_the_mirror_and_restart_preserves_private_storage(pg):
     pg.query('TRUNCATE fabric_events')
     t = time.time()
     clock = [t]
     loop = asyncio.new_event_loop()
     conn = loop.run_until_complete(asyncpg.connect(pg.dsn))
     try:
-        repo = ControlPlaneRepo(now=lambda: clock[0], sink=DurableEventSink(conn=conn, run=loop.run_until_complete), mission_activity_mirror=True)
-        IngestService(repo).ingest(snapshot('MSN-1', t))
-        repo.upsert_mission('m-public', title='Visible', stage='implementation', source='pi')
+        repo = ControlPlaneRepo(now=lambda: clock[0], sink=DurableEventSink(conn=conn, run=loop.run_until_complete))
+        repo.record_event(ENTITY_TYPE, 'pi:MSN-1', 'MissionActivityStored', snapshot('MSN-1', t)['payload'], feed=False, require_durable=True)
+        repo.upsert_session('s-public', status='working')
         assert pg.query('SELECT count(*) AS n FROM fabric_events WHERE entity_type=$1', ENTITY_TYPE)[0]['n'] == 1
         history = PostgresHistory(pg.dsn, loop.run_until_complete)
         try:
             recent = history.recent_events(100)
-            assert recent, 'the public mission event should still be in the feed'
+            assert recent, 'the public session event should still be in the feed'
             assert all(e['entity_type'] != ENTITY_TYPE for e in recent)
             assert 'private-title-marker' not in json.dumps(recent)
             streams, order = history.export_events()
@@ -109,9 +109,19 @@ def test_postgres_feeds_exclude_the_mirror_and_restart_still_hydrates(pg):
     loop = asyncio.new_event_loop()
     conn = loop.run_until_complete(asyncpg.connect(pg.dsn))
     try:
-        again = ControlPlaneRepo(now=lambda: clock[0], mission_activity_mirror=True)
+        again = ControlPlaneRepo(now=lambda: clock[0])
         load_into(again, PostgresSource(conn, run=loop.run_until_complete))
+        assert "private-title-marker" not in json.dumps(again.recent_events(limit=100))
     finally:
         loop.run_until_complete(conn.close())
         loop.close()
-    assert again.mission_activity.get('pi:MSN-1')['mission']['title'] == 'private-title-marker'
+    assert not again.stream(ENTITY_TYPE, "pi:MSN-1")
+    assert pg.query("SELECT count(*) AS n FROM fabric_events WHERE entity_type=$1", ENTITY_TYPE)[0]["n"] == 1
+
+
+def test_old_snapshot_writes_rejected_before_admission():
+    repo = ControlPlaneRepo()
+    incoming = snapshot("MSN-1", time.time())
+    with pytest.raises(ValueError,match="entity type"):
+        IngestService(repo).ingest(incoming)
+    assert not repo.recent_events(limit=100)

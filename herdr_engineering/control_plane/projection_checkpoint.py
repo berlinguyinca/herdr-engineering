@@ -27,7 +27,8 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
 # v4 preserves native workspace identity and label on session replay.
-PROJECTION_SCHEMA_VERSION = 4
+# v5 retires the transient Pi snapshot cache. Raw private history stays private.
+PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
@@ -170,7 +171,6 @@ def capture_projection(repo, event_core, *, coverage):
             'inspector': repo.inspector.export_checkpoint(),
             'host_metrics': repo.host_metrics.export_checkpoint(),
             'host_projection': copy.deepcopy(getattr(repo, '_checkpoint_host_projection', {})),
-            'mission_activity': repo.mission_activity.export_checkpoint(),
             'inspector_preferences': copy.deepcopy(getattr(repo, '_checkpoint_inspector_preferences', [])),
             'core_cursors': copy.deepcopy(getattr(repo, '_checkpoint_core_cursors', {})),
             'operator_policies': copy.deepcopy(getattr(repo, '_checkpoint_operator_policies', {})),
@@ -372,7 +372,6 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
     repo._checkpoint_core_cursors = cursors
     repo._checkpoint_operator_policies = policies
     repo.host_metrics.restore_checkpoint(metrics)
-    repo.mission_activity.restore_checkpoint(checkpoint['mission_activity'])
     repo._checkpoint_host_projection = host_projection
     for identity, view in host_projection.items():
         if identity in repo._hosts:
