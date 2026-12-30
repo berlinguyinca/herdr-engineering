@@ -365,3 +365,19 @@ def test_nested_group_must_agree_with_clone_origin():
 def test_explicit_origin_with_port_must_qualify_bare_path():
     row = relations._run_context({"repository": "org/app", "forge_host": "forge.test:8443"})
     assert row["repository_id"] == "forge.test:8443/org/app"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"pull_request_number": 43}, {"pr_number": 43}, {"pull_request_number": 42, "pr_number": 43}],
+)
+def test_provider_ref_disagreement_invalidates_explicit_number(extra):
+    row = relations._run_context(
+        {
+            "repository": "github.com/org/app",
+            "ref": "refs/pull/42/head",
+            "forge_url": "https://github.com/org/app/pull/43",
+            **extra,
+        }
+    )
+    assert row.get("repository_identity_conflict")

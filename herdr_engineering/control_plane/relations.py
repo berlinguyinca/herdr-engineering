@@ -96,6 +96,13 @@ def _review_item(r):
 def _run_context(row):
     """Normalize provider run links before comparing session and PR evidence."""
     run = dict(row)
+    numbers = {
+        session_commits._pull_number({name: row[name]})
+        for name in ("pull_request_number", "pr_number", "ref")
+        if row.get(name) is not None
+    }
+    if len(numbers - {None}) > 1:
+        run["repository_identity_conflict"] = True
     advertised = project_links._identity({**row, "forge_url": None})
     host = row.get("forge_host") or (advertised.split("/", 1)[0] if advertised else None)
     if host is not None and (
