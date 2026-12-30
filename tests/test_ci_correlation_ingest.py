@@ -399,3 +399,20 @@ def test_transport_authority_works_with_explicit_session_host_and_relative_forge
     for path in ("/owner/app","owner/app"):
         view["pipelines"]["1"][0]["forge_url"] = path
         assert annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
+
+
+def test_qualified_id_does_not_inherit_transport_port_from_inventory():
+    repo = ControlPlaneRepo()
+    source = "ssh://git@git.example:443/owner/app.git"
+    repo.upsert_session("s",repository_id="git.example:443/owner/app",commit_sha=SHA)
+    view = ci_view()
+    view["repos"][0] = {"id":1,"repository":"owner/app","clone_url":source}
+    view["pipelines"]["1"][0]["repository_id"] = "git.example/owner/app"
+    assert not annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"]
+
+
+def test_explicit_id_matching_clone_preserves_transport_port():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session","s",{"clone_url":"ssh://git@git.example:443/owner/app.git",
+        "forge_host":"git.example:443","repository_id":"git.example:443/owner/app","commit_sha":SHA}))
+    assert repo.get_session("s")["repository_id"] == "git.example:443/owner/app"

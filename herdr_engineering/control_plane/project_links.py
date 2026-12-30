@@ -105,6 +105,8 @@ def _resolved_path(value, raw, host, anchor):
     normalized = canonical_repository(value, forge_host=host)
     if (normalized and anchor and isinstance(raw,str) and "://" not in raw and "@" not in raw
             and not raw.strip().startswith("//") and host == anchor.split("/",1)[0]
+            and (not canonical_repository(raw) or raw.strip().lower().startswith(host.lower()+"/")
+                 or normalized.split("/",1)[1] == raw.strip().strip("/"))
             and normalized.split("/",1)[0] == _origin(host)):
         return host + "/" + normalized.split("/",1)[1]
     return normalized

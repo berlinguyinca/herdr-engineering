@@ -71,6 +71,9 @@ def _git_identity(payload):
     if anchor:
         host = _anchored_origin(payload.get("forge_host"), anchor) or anchor.split("/",1)[0]
     for value in advertised:
+        if anchor and value == anchor:
+            identities.add(anchor)
+            continue
         if host and isinstance(value, str) and "://" not in value and "@" not in value:
             nested = _resolved_path("https://" + host + "/" + value.strip(),value,host,anchor)
             if nested and nested in anchors:
