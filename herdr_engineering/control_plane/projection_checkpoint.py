@@ -38,6 +38,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: the pipeline record command writes only the accounting SQL tables, never the journal.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5
+# NO_STATE_CHANGE: watcher cancellation and settlement reports use dedicated policy tables.
 # NO_STATE_CHANGE: the weekly remediation report folds watcher receipts from SQL on request. Replay never calls it.
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: weekly history reads journal columns without changing replay or checkpoint state.

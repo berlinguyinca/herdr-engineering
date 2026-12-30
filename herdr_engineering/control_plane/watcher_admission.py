@@ -311,7 +311,9 @@ class WatcherGate:
             )
             if not row:
                 raise ValueError("attempt missing or already settled")
-            if failure_code is not None:
+            # Revocation and caller cancellation consume the reservation but
+            # are not evidence of a repeating failure on the target.
+            if failure_code is not None and failure_code not in {"revoked", "cancelled"}:
                 last = await self.conn.fetch(
                     """SELECT failure_code FROM watcher_attempt WHERE target=$1
                     AND finished_at IS NOT NULL ORDER BY settlement_id DESC LIMIT 2""",

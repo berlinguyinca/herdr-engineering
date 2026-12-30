@@ -49,3 +49,22 @@ Each escalation adds one decision to the operator inbox in the same
 transaction. Resolving that decision does not resume the target. Delivery to
 a GitHub tracker and release of a resolved escalation require separate
 integration. No automatic external notifications are sent.
+
+## Supervised actions
+
+For a cancellation-safe adapter, call `watcher_runner.supervise` with a dedicated
+gate connection, a stable operation ID, a nonblocking reader of the trusted local
+policy and the runtime's approved operation. The operation receives the exact
+envelope and attempt ID. It must release its resources on task cancellation and
+return a bounded `Outcome`. Use a separate connection for any action I/O.
+
+The supervisor checks the approved class and generation before dispatch, every
+250 ms during work and after completion. A check has a one-second timeout.
+Revocation, an unreadable policy or an unavailable gate cancels pending work.
+Cleanup finishes before settlement. Cancellation and revocation still consume the
+reservation and appear as interruptions in the digest. They do not count as
+repeated target failures. An uncertain settlement requires operator reconciliation.
+
+This boundary does not undo a completed external action. Do not register detached
+processes, blocking callbacks or remote jobs without a verified cancellation path.
+No adapter is registered by default.
