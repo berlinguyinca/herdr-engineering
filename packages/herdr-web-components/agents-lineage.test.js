@@ -81,3 +81,9 @@ test('the handoff count includes only visible connections', () => {
   const m = lineageModel(entries,[{from:'s1',to:'s0'},{from:'s8',to:'s1'}]);
   assert.deepEqual(m.handoffs.map(h => [h.from,h.to]), [['s8','s1']]);
 });
+
+test('a handoff uses the exact session identifier, including leading spaces',()=>{
+ const items=['a',' a','b'].map(id=>entry(id,'w','2026-10-28T10:00:00Z','2026-10-28T10:10:00Z'));
+ const links=lineageModel(items,[{from:'source',to:'b'}],[{id:'source',session_id:' a'}]);
+ assert.equal(links.handoffs[0].from,' a');
+});

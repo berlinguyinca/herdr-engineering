@@ -29,15 +29,14 @@ test('the workspace label comes from workspace_name, then workspace_id, and noth
     {session_id:'named',workspace_name:'Desktop',workspace_id:'w1'},
     {session_id:'id-only',workspace_id:'w2'},
     {session_id:'none',status:'active'},
-    {session_id:'legacy-key',title:'Desktop'},
+    {session_id:'title-only',title:'Desktop',workspace_name:' ',workspace_id:''},
   ], now);
   assert.equal(entries.find(e=>e.id==='named').workspace,'Desktop');
   assert.equal(entries.find(e=>e.id==='id-only').workspace,'w2');
   assert.equal(entries.find(e=>e.id==='none').workspace,'');
-  // A retired workspace key is not a workspace label: no association lookup remains to resolve it.
-  assert.equal(entries.find(e=>e.id==='legacy-key').workspace,'');
+  assert.equal(entries.find(e=>e.id==='title-only').workspace,'');
 });
-test('the catalog carries no retired association fields and no association links', () => {
+test('a workspace row offers session detail and LLM usage links', () => {
   const [entry]=sessionEntries([{session_id:'s',workspace_id:'w1'}],now);
   const html=compactSessionRow(entry,now);
   assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m=>m[1]),['#/herd/session/s','#/llm/session/s']);

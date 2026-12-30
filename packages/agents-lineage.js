@@ -11,7 +11,14 @@ const text = value => typeof value === 'string' ? value.trim() : '';
 
 // entries: output of sessionEntries() already narrowed to the agents to draw. edges: handoff tree edges (may be empty).
 export function lineageModel(entries, edges = [], nodes = [], now = Date.now()) {
-  const nodeSession = new Map((Array.isArray(nodes) ? nodes : []).map(n => [n.id, text(n.session_id)]));
+  const nodeSession = new Map();
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || typeof node.id !== 'string') continue;
+    const id = typeof node.session_id === 'string' ? node.session_id : null;
+    if (nodeSession.has(node.id) && nodeSession.get(node.id)!==id) nodeSession.set(node.id,null);
+    else nodeSession.set(node.id,id);
+  }
+  const resolve = id => nodeSession.has(id) ? nodeSession.get(id) : id;
   const lanes = new Map();
   for (const e of entries) {
     const start = ms(e.record.created_at), end = ms(e.record.updated_at);
@@ -29,7 +36,7 @@ export function lineageModel(entries, edges = [], nodes = [], now = Date.now()) 
   // At least half an hour is drawn, so agents that only just started are bars with room beside them rather than dots.
   const t0 = Math.min(all.length ? Math.min(...all.map(a => a.start)) : now, t1 - MIN_SPAN_MS);
   const handoffs = (Array.isArray(edges) ? edges : []).map(edge => ({
-    from: nodeSession.get(edge.from) || edge.from, to: nodeSession.get(edge.to) || edge.to, state: edge.state || 'unknown', goal: text(edge.goal),
+    from: resolve(edge.from), to: resolve(edge.to), state: edge.state || 'unknown', goal: text(edge.goal),
   })).filter(h => bySession.has(h.from) && bySession.has(h.to));
   return { lanes: shown, hidden: ordered.length - shown.length, t0, t1, handoffs, agents: all.length };
 }
@@ -102,7 +109,7 @@ export function commitSteps(links) {
 }
 
 export function agentStory(session, tree = {}, now = Date.now(), links = null) {
-  const id = text(session.session_id);
+  const id = typeof session.session_id === 'string' ? session.session_id : '';
   const nodes = Array.isArray(tree.nodes) ? tree.nodes : [], edges = Array.isArray(tree.edges) ? tree.edges : [];
   const mine = new Set(nodes.filter(n => text(n.session_id) === id || n.id === id).map(n => n.id));
   const label = nodeId => { const n = nodes.find(x => x.id === nodeId) || {}; return text(n.agent_id) || text(n.role) || text(n.harness) || nodeId; };
