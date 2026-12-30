@@ -26,7 +26,7 @@ def test_quarantine_preserves_all_columns_or_rolls_back(database, compatible):
     original = json.loads(run(conn.fetchval(read)))
     if not compatible:
         run(conn.execute('ALTER TABLE fabric_events_quarantine DROP COLUMN "extra context"'))
-        with pytest.raises(SchemaTooOldError):
+        with pytest.raises(SchemaTooOldError, match="extra context"):
             run(repair_postgres(conn, apply=True, confirmed=True))
         assert json.loads(run(conn.fetchval(read))) == original
         assert run(conn.fetchval("SELECT count(*) FROM fabric_events_quarantine")) == 0
@@ -39,3 +39,33 @@ def test_quarantine_preserves_all_columns_or_rolls_back(database, compatible):
     ))
     assert json.loads(archived) == original
     assert run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 0
+
+
+def test_collab_repair_postgres_plan_and_apply_use_one_transaction_and_a_quarantine_table(database):
+    _, conn, run = database
+    run(conn.execute("""
+        INSERT INTO fabric_events
+          (event_id,sequence,entity_type,entity_id,event_type,source_timestamp,ingest_timestamp,payload,source,source_sequence)
+          VALUES ('g1',1,'collab','log','x','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',
+                  '{"org_id":"d","correlation_id":"c","created_at":"2026-01-01T00:00:00Z"}',NULL,NULL),
+                 ('f1',1,'collab','log','x',now(),now(),'{}','pi',0)
+    """))
+    dry = run(repair_postgres(conn))
+    assert dry["mode"] == "dry-run" and dry["quarantine"][0]["reason"] == "ingest_envelope"
+    with pytest.raises(PermissionError):
+        run(repair_postgres(conn, apply=True))
+    assert run(conn.fetchval("SELECT to_regclass('fabric_events_quarantine')")) is None
+    tx = conn.transaction()
+    run(tx.start())
+    try:
+        run(repair_postgres(conn, apply=True, confirmed=True))
+        assert run(conn.fetchval("""
+            SELECT EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid()
+                          AND relation='fabric_events'::regclass AND mode='ShareRowExclusiveLock' AND granted)
+        """))
+        assert run(conn.fetchval("SELECT event_id FROM fabric_events_quarantine")) == "f1"
+        assert run(conn.fetchval("SELECT event_id FROM fabric_events")) == "g1"
+    finally:
+        run(tx.rollback())
+    assert run(conn.fetchval("SELECT count(*) FROM fabric_events")) == 2
+    assert run(conn.fetchval("SELECT to_regclass('fabric_events_quarantine')")) is None
