@@ -55,7 +55,7 @@ def canonical_repository(value, *, forge_host=None):
         first = value.split("/", 1)[0]
         if "." in first and "/" in value:
             value = "https://" + value
-        elif isinstance(forge_host, str) and re.fullmatch(r"[A-Za-z0-9.-]+", forge_host):
+        elif isinstance(forge_host, str) and re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", forge_host):
             value = f"https://{forge_host}/{value}"
         else:
             return None
@@ -85,11 +85,73 @@ def canonical_repository(value, *, forge_host=None):
     return f"{host}/{path}"
 
 
-def _identities(record):
-    return {
-        identity for field in ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
-        if (identity := canonical_repository(record.get(field), forge_host=record.get("forge_host")))
-    }
+def _origin(host):
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", host):
+        return None
+    authority = canonical_repository("https://" + host + "/org/repo")
+    return authority.split("/",1)[0] if authority else None
+
+
+def _forge_link(value, host, identity=None):
+    """Resolve web links without treating a dotted repository owner as a host."""
+    if not isinstance(value, str):
+        return value
+    value = value.strip()
+    if value.startswith("//"):
+        return "https:" + value
+    origin = _origin(host)
+    if origin and value.startswith("/"):
+        return f"https://{origin}{value}"
+    if origin and identity and "://" not in value:
+        path = identity.split("/", 1)[1]
+        candidate = value.lower() if origin == "github.com" else value
+        if candidate == path or candidate.startswith(path + "/"):
+            return f"https://{origin}/{value}"
+    return value
+
+
+def _identities(record, *, inventory=None):
+    result = set()
+    host = _origin(record.get("forge_host"))
+    if record.get("forge_host") is not None and not host:
+        return {None}
+    fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
+    # Resolve the origin before interpreting any relative web link. A nested
+    # namespace may contain dots and must not supply a competing hostname.
+    anchors = set()
+    for field in fields:
+        raw = record.get(field)
+        if not isinstance(raw, str):
+            continue
+        if field == "repository_id" or "://" in raw or raw.startswith("//") or "@" in raw:
+            absolute = canonical_repository(_forge_link(raw, None))
+            if absolute:
+                anchors.add(absolute)
+    anchor = inventory or (next(iter(anchors)) if len(anchors) == 1 else None)
+    if anchor and not host:
+        host = anchor.split("/",1)[0]
+    for field in fields:
+        value = record.get(field)
+        if field.endswith("_url"):
+            value = _forge_link(value, host, anchor)
+        elif field == "repository" and anchor and isinstance(value,str) and not value.startswith("/"):
+            value = _forge_link(value, host, anchor)
+        # A previously normalized ID already includes the forge origin.
+        # Other fields may legitimately be relative paths starting with the host label.
+        if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)
+                and value.startswith(host + "/") and value.count("/") >= 2):
+            value = "https://" + value
+        if host and isinstance(value, str) and re.fullmatch("[^/@:]+/[^/]+", value):
+            value = "https://" + host + "/" + value
+        identity = canonical_repository(value, forge_host=host)
+        if identity:
+            result.add(identity)
+    if host is not None and result:
+        if not isinstance(host, str) or any(r.split("/",1)[0] != host.lower().rstrip(".") for r in result):
+            # Preserve an explicit contradiction rather than reinterpreting
+            # a fully qualified repository as a path relative to this host.
+            result.add(None)
+    return result
 
 
 def _identity(record):
@@ -146,53 +208,20 @@ def project_for_repository(repository, *, project_index=None):
     return mapping.get(identity, identity)
 
 
-def _mission_ref(record):
-    mission_id, source = record.get("mission_id"), record.get("source", "herdr")
-    if (not isinstance(mission_id, str) or not mission_id or ":" in mission_id
-            or not isinstance(source, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", source)):
-        return None
-    key = mission_id if source == "herdr" else f"{source}:{mission_id}"
-    if record.get("mission_key", key) != key:
-        return None
-    return {"mission_id": mission_id, "source": source, "mission_key": key}
-
-
-def _session_mission(repo, session):
-    """Require the session's persisted relationship, never legacy reverse links."""
-    lookup = getattr(repo, "get_mission", None)
-    key, source = session.get("mission_key"), session.get("mission_source")
-    if (not callable(lookup) or not isinstance(key, str) or not key
-            or not isinstance(source, str) or not source or not session.get("mission_id")):
-        return None
-    resolved = lookup(key)
-    if not isinstance(resolved, dict):
-        return None
-    ref = _mission_ref(resolved)
-    if (not ref or ref["mission_key"] != key or ref["source"] != source
-            or session["mission_id"] not in {ref["mission_id"], ref["mission_key"]}):
-        return None
-    return ref
-
-
 def _related_records(repo):
-    indexes = {"sessions": defaultdict(list), "missions": defaultdict(list)}
-    missions = repo.list_missions()
-    for kind, records in (("sessions", repo.list_sessions()), ("missions", missions)):
-        for record in records:
-            identity = _identity(record)
-            commit = _commit({"commit_sha": record.get("commit_sha")})
-            id_field = "session_id" if kind == "sessions" else "mission_id"
-            if not identity or not commit or not record.get(id_field):
-                continue
-            key = (identity, commit)
-            ref = _mission_ref(record) if kind == "missions" else {id_field: record[id_field]}
-            if ref and ref not in indexes[kind][key]:
-                indexes[kind][key].append(ref)
-            if kind == "sessions":
-                mission = _session_mission(repo, record)
-                if mission and mission not in indexes["missions"][key]:
-                    indexes["missions"][key].append(mission)
-    return indexes
+    """Index native sessions by the exact forge and revision advertised by the agent."""
+    sessions = defaultdict(dict)
+    for record in repo.list_sessions():
+        persisted = record.get("repository_id")
+        if (isinstance(persisted, str) and persisted.count("/") >= 2 and "://" not in persisted
+                and not record.get("forge_host") and _origin(persisted.split("/", 1)[0])):
+            record = {**record, "repository_id": "https://" + persisted}
+        identity = _identity(record)
+        commit = _commit({"commit_sha": record.get("commit_sha")})
+        session_id = record.get("session_id")
+        if identity and commit and isinstance(session_id, str) and session_id.strip():
+            sessions[identity, commit][session_id] = {"session_id": session_id}
+    return sessions
 
 
 def annotate_ci_history(view, repo, *, repository_languages=None):
@@ -208,9 +237,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
 
     Related records need an explicit forge repository and full SHA-1/SHA-256
     commit. Session sequence revisions, branch names, cwd and ports are not
-    evidence of a revision relationship. Missions can also be reached through an
-    exact-matching session and its recorded, namespace-verified membership. No
-    control-plane records are mutated.
+    evidence of a revision relationship. No control-plane records are mutated.
     """
     result = copy.deepcopy(view)
     mapping, status, error = _project_mapping()
@@ -251,12 +278,32 @@ def annotate_ci(view, repo, *, repository_languages=None):
             identity = record.get("repository_id")
             # Woodpecker pipeline forge_url links to the PR or commit, while
             # repository inventory forge_url identifies the repository itself.
-            forge_identity = canonical_repository(row.get("forge_url"), forge_host=row.get("forge_host"))
-            context = re.fullmatch(r"(github\.com/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/(?:[a-f0-9]{40}|[a-f0-9]{64}))", forge_identity or "")
-            row_identities = _identities({**row, "forge_url": context.group(1)} if context else row)
-            language_record = record if not row_identities or row_identities == {identity} else {}
-            row.update(language=language_record.get("language"),
-                       language_source=language_record.get("language_source", "unknown"))
+            host = row.get("forge_host") or (identity.split("/", 1)[0] if identity else None)
+            link = _forge_link(row.get("forge_url"), host, identity)
+            forge_identity = canonical_repository(link, forge_host=host)
+            context = re.fullmatch(
+                r"([^/]+/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
+                forge_identity or "") or re.fullmatch(
+                r"([^/]+/[^/]+/.+)/-/(?:merge_requests/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
+                forge_identity or "")
+            hint = {**row, "forge_url": None if context else link}
+            if identity and not hint.get("forge_host"):
+                hint["forge_host"] = identity.split("/", 1)[0]
+            row_identities = _identities(hint, inventory=identity)
+            if context:
+                row_identities.add(context.group(1))
+            mismatched_commit = context and context.group(2) and context.group(2).lower() != _commit(row)
+            if mismatched_commit:
+                row["commit_identity_conflict"] = True
+            advertised = row.get("forge_host")
+            host_conflict = advertised is not None and (not isinstance(advertised, str) or
+                _origin(advertised) != (identity or "").split("/",1)[0])
+            if identity and (host_conflict or (row_identities and row_identities != {identity})):
+                row["repository_identity_conflict"] = True
+            matched_record = record if not row.get("repository_identity_conflict") and (
+                not row_identities or row_identities == {identity}) else {}
+            row.update(language=matched_record.get("language"),
+                       language_source=matched_record.get("language_source", "unknown"))
             if record:
                 row.update(repository_id=identity, provider_repo_id=record.get("provider_repo_id"),
                            forge_host=record.get("forge_host"), project_id=record.get("project_id"))
@@ -266,8 +313,10 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 for field in ("repository_id", "provider_repo_id", "forge_host", "project_id"):
                     row.setdefault(field, None)
             key = (identity, _commit(row))
-            row["related_sessions"] = related["sessions"].get(key, [])
-            row["related_missions"] = related["missions"].get(key, [])
+            for field in tuple(row):
+                if field.startswith("related_"):
+                    del row[field]
+            row["related_sessions"] = list(related.get(key, {}).values()) if matched_record and not row.get("commit_identity_conflict") else []
     result["projects"] = [{"project_id": project, "repositories": sorted(identities)}
                           for project, identities in sorted(projects.items())]
     return result
