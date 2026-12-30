@@ -62,6 +62,9 @@ def test_binding_parameters_are_explicit_and_do_not_recreate_retired_parents():
             with pytest.raises(HTTPError) as error:
                 upload(query)
             assert error.value.code == 400
+        with pytest.raises(HTTPError) as missing:
+            upload("session_id=missing")
+        assert missing.value.code==404
         assert not repo.list_artifacts()
         record = upload("session_id=s")
         assert record["session_id"] == "s"

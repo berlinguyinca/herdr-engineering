@@ -6009,10 +6009,10 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             # Otherwise fall back to the repo's in-memory blob stand-in.
             storage_key = ""
             sha256 = ""
+            session_record = r.get_session(session_id) if session_id else None
+            if session_id and session_record is None:
+                return self._json({'error': 'session not found'}, 404)
             if server.artifact_store is not None:
-                session_record = r.get_session(session_id) if session_id else None
-                if session_id and session_record is None:
-                    return self._json({'error': 'session not found'}, 404)
                 if session_record is not None:
                     self._artifact_call('ensure_binding_context', session=session_record)
                 artifact_id = self._artifact_call('register', original_filename=filename,
