@@ -24,7 +24,7 @@ from typing import Any
 from .federation import apply_clamp, clamp_required
 
 SCHEMA_VERSION = 2
-VISIBILITY_SCOPES = ("private", "mission", "room", "org")
+VISIBILITY_SCOPES = ("private", "room", "org")
 DEFAULT_FRESHNESS_SECONDS = 300
 MAX_EVIDENCE_REFS = 64
 _ID_FIELDS = ("mission_id", "org_id", "project_id", "room_id", "workspace_id",
@@ -209,7 +209,11 @@ def normalize_envelope(body: dict, principal: dict | None, received_at: str, *, 
         raise ValueError("source_sequence must be an integer between 0 and 2^63-1")
 
     requested = body.get("visibility_scope")
-    scope = requested if isinstance(requested, str) and requested in VISIBILITY_SCOPES else "private"
+    scopes = VISIBILITY_SCOPES
+    if body.get("entity_type") == "lineage":
+        from .graph import SCOPE_RANK
+        scopes = tuple(SCOPE_RANK)
+    scope = requested if isinstance(requested, str) and requested in scopes else "private"
 
     env: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

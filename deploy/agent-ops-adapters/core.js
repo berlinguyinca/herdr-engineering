@@ -7,7 +7,7 @@ export const EVENT_TYPES = new Set([
   "session.started", "session.ended", "model.selected", "model.switched", "tool.started", "tool.ended",
   "tool.failed", "context.metric", "context.compaction", "agent.disconnected", "agent.reconnected",
 ]);
-const SCOPES = new Set(["private", "mission", "room", "org"]);
+const SCOPES = new Set(["private", "room", "org"]);
 const LABEL_MAX = 80;
 // Same semantics as the backend's envelope.sanitize_label (the server re-applies it).
 const REDACTIONS = [
@@ -79,7 +79,7 @@ export function buildEnvelope({ source, type, key, entityId, occurredAt, scope =
     source_sequence: (lastSequence = Math.max(lastSequence + 1,
       Date.parse(when) * 1000 + (parseInt(digest.slice(0, 4), 16) % 1000))),
     entity_type: "lifecycle", entity_id: sanitizeId(entityId) || sanitizeId(sessionId) || "unknown",
-    event_type: type, occurred_at: when, visibility_scope: scope, provenance,
+    event_type: type, occurred_at: when, visibility_scope: SCOPES.has(scope) ? scope : "private", provenance,
   };
   const optional = {
     host_id: sanitizeId(host, 512), session_id: sanitizeId(sessionId, 512), agent_id: sanitizeId(agentId, 512),

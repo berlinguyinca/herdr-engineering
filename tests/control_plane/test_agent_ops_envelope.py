@@ -202,3 +202,8 @@ def test_label_regex_cost_is_bounded(raw):
     t = time.perf_counter()
     sanitize_label(raw)
     assert time.perf_counter() - t < 0.25
+
+
+def test_retired_visibility_is_private_for_untrusted_lifecycle_events():
+    env = normalize_envelope(body(visibility_scope="mission", session_id="s"), PRINCIPAL, NOW)
+    assert env["visibility_scope"] == "private"
