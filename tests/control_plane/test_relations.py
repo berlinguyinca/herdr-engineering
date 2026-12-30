@@ -662,3 +662,24 @@ def test_relative_forge_urls_resolve_against_custom_port(path):
     )
     assert _ids(relations.related(repo, "pr", "p"), "ci") == {"7:1"}
     assert _ids(relations.related(repo, "ci", "7:1"), "agents") == {"s"}
+
+
+def test_relative_link_with_same_namespace_as_host_links_in_both_directions():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="forge/forge/org/app", commit_sha="a" * 40)
+    repo.upsert_pull_request(
+        "p", repository="forge/org/app", number=7, url="https://forge/forge/org/app/pull/7"
+    )
+    repo.observe_ci_pipeline(
+        {
+            "repository": "forge/org/app",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "forge_url": "forge/org/app/pull/7",
+            "forge_host": "forge",
+            "revision": "a" * 40,
+        }
+    )
+    for kind, key, group in [("session", "s", "agents"), ("pr", "p", "pr")]:
+        assert _ids(relations.related(repo, kind, key), "ci") == {"7:1"}
+        assert _ids(relations.related(repo, "ci", "7:1"), group) == {key}

@@ -147,7 +147,14 @@ def _run_context(row):
     elif host and isinstance(url, str) and url.startswith("/"):
         url = f"https://{host}{url}"
     elif host and isinstance(url, str) and "://" not in url and "@" not in url:
-        if url.lower().startswith(host.lower() + "/") and url.rstrip("/").count("/") >= 2:
+        path = row.get("repository")
+        if (
+            isinstance(path, str)
+            and not project_links.canonical_repository(path)
+            and (url == path.strip("/") or url.startswith(path.strip("/") + "/"))
+        ):
+            url = f"https://{host}/{url}"
+        elif url.lower().startswith(host.lower() + "/") and url.rstrip("/").count("/") >= 2:
             url = "https://" + url
         elif not project_links.canonical_repository(url) or (
             isinstance(row.get("repository"), str)
@@ -260,6 +267,14 @@ def _pull_context(row):
 
 
 def _repo_match(session, row):
+    persisted = session.get("repository_id")
+    if (
+        isinstance(persisted, str)
+        and "://" not in persisted
+        and persisted.count("/") >= 2
+        and not project_links.canonical_repository(persisted)
+    ):
+        session = {**session, "repository_id": "https://" + persisted}
     identity = project_links._identity(session)
     sha = project_links._commit({"commit_sha": session.get("commit_sha")})
     return bool(
