@@ -431,7 +431,8 @@ def test_retired_delegations_resolve_runtime_only_for_existing_external_tasks(wo
     assert svc._delegation_adapter_for(d) is adapter
 
 
-def test_handoff_is_never_submitted_to_the_general_task_adapter(world):
+@pytest.mark.parametrize("durable", [False,True])
+def test_handoff_is_never_submitted_to_the_general_task_adapter(world,tmp_path,durable):
     from herdr_engineering.assistant_pi_delegate import (
         HcnPiTaskTransport,
         PiSecretaryBinding,
@@ -442,8 +443,14 @@ def test_handoff_is_never_submitted_to_the_general_task_adapter(world):
     x = _approve(h, svc, {"title":"fix","task":"do it","target_system":"pi"})
     svc.config["delegation"] = {"binding_scope": {"tenant_id": "acme", "user_id": pid("alice")}}
     svc.delegation_adapter = PiSecretaryDelegationAdapter(PiSecretaryBinding("room","agent"), HcnPiTaskTransport(h,"agent"))
+    if durable:
+        svc.store._persist_path = str(tmp_path / "assistant.json")
     done = svc.execute_approved_proposal(x.proposal_id,tenant_id="acme",user_id=pid("alice"),actor=pid("boss"))
+    if not durable:
+        assert done.execution == "failed" and not svc.store.delegations
+        return
     d = svc.store.delegations[done.result_ref]
+    assert d.delegation_id in svc.store._durable_delegations
     assert svc._delegation_adapter_for(d) is None
     svc.maintain_delegations()
     assert not d.external_id and d.status == "queued" and not handoffs(h)
@@ -457,3 +464,4 @@ def test_blank_handoff_cannot_claim_success_or_notify(world):
     result = svc.execute_approved_proposal(x.proposal_id,tenant_id="acme",user_id=pid("alice"),actor=pid("boss"))
     assert result.execution == "failed"
     assert not svc.store.delegations and not handoffs(h)
+    assert not any(n.key == f"proposal-executed:{x.proposal_id}" for n in svc.store.notifications.values())
