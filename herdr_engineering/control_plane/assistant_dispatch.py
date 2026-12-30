@@ -240,14 +240,33 @@ class DelegationConsumer:
         # ability to stop a handoff already issued for this exact record.
         if not dispatch or adapter_owned(d):
             return
-        if d.kind not in KINDS:
-            row = self.handoffs.get(hid)
-            provenance = (row or {}).get("provenance") or {}
-            expected = {"source": "personal-assistant", "tenant_id": d.tenant_id, "user_id": d.user_id,
-                        "assistant_id": d.assistant_id, "delegation_id": d.delegation_id}
-            if not all(provenance.get(k) == value for k, value in expected.items()):
+        if d.kind in KINDS or self._owned_handoff(d):
+            self._cancel_handoff(hid, actor)
+
+    def _owned_handoff(self, d):
+        row = self.handoffs.get(handoff_id_for(d.delegation_id))
+        provenance = (row or {}).get("provenance") or {}
+        expected = {"source": "personal-assistant", "tenant_id": d.tenant_id, "user_id": d.user_id,
+                    "assistant_id": d.assistant_id, "delegation_id": d.delegation_id,
+                    "proposal_id": (d.correlation or {}).get("proposal_id")}
+        return row if expected["proposal_id"] and all(provenance.get(k) == v for k, v in expected.items()) else None
+
+    def _recover_claim(self, d):
+        """Mirror an issued handoff after a crash between persistence steps. Never enqueue."""
+        row = self._owned_handoff(d)
+        if not row:
+            return
+        hid = row["handoff_id"]
+        with self._store._lock:
+            if d.status != "queued" or adapter_owned(d):
                 return
-        self._cancel_handoff(hid, actor)
+            d.status = "running"
+            d.correlation = {**d.correlation, "dispatch": {"state": "handed_off", "handoff_id": hid,
+                             "by": SYSTEM_ACTOR, "replayed": True, "at": self.svc.now().isoformat()}}
+            if f"handoff:{hid}" not in d.artifact_refs:
+                d.artifact_refs = [*d.artifact_refs, f"handoff:{hid}"]
+        self._store.put_delegation(d)
+        self._safe_audit(d, SYSTEM_ACTOR, "assistant.delegation.synced", "recovered existing handoff")
 
     # -- background ----------------------------------------------------------------------------------------
     def sweep(self, *, limit: int = 50) -> dict[str, int]:
@@ -289,6 +308,9 @@ class DelegationConsumer:
         n = 0
         for d in list(self._store.delegations.values()):
             disp = (d.correlation or {}).get("dispatch") or {}
+            if d.kind not in KINDS and not adapter_owned(d) and d.status == "queued" and disp.get("state") == "claiming":
+                self._recover_claim(d)
+                disp = (d.correlation or {}).get("dispatch") or {}
             if adapter_owned(d) or d.status != "running" or disp.get("state") != "handed_off":
                 continue
             row = self.handoffs.get(disp.get("handoff_id", ""))

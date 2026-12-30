@@ -388,3 +388,25 @@ def test_retired_cancellation_does_not_cross_owner_boundary(world):
     svc.store.put_delegation(d)
     svc.cancel_delegation(d.delegation_id, tenant_id=d.tenant_id, user_id=d.user_id)
     assert svr.handoffs.get(f"assistant.{d.delegation_id}")["state"] == "queued"
+
+
+def test_interrupted_retired_dispatch_recovers_existing_handoff_only(world):
+    h, svc, svr = world
+    d = approved_delegation(h, svc)
+    route = f"/api/v1/assistant-delegations/{d.delegation_id}"
+    assert h.call("alice", "POST", route + "/dispatch", {})[0] == 200
+    d.kind = "obsolete_producer"
+    d.status = "queued"
+    d.correlation["dispatch"] = {"state": "claiming"}
+    d.artifact_refs = []
+    svc.store.put_delegation(d)
+    svr.sweep_once()
+    assert d.status == "running"
+    hid = f"assistant.{d.delegation_id}"
+    assert d.artifact_refs == [f"handoff:{hid}"]
+    for step in ("claim", "accept", "start", "complete"):
+        assert h.call("alice", "POST", f"/api/v1/handoffs/{hid}/{step}", {})[0] == 200
+    svr.sweep_once()
+    assert d.status == "succeeded"
+    assert len(handoffs(h)) == 1
+    assert d not in svc.list_delegations(tenant_id=d.tenant_id, user_id=d.user_id)

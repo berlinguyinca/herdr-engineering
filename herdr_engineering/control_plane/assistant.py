@@ -226,6 +226,7 @@ def _consumer_config(raw: Any) -> dict[str, Any]:
     return {"enabled": enabled, "source_harness": harness}
 
 
+DELEGATION_KINDS = frozenset({"task", "review", "branch", "handoff"})
 DELEGATION_PROPOSALS = frozenset({"propose_branch", "propose_handoff"})
 CURRENT_PROPOSALS = DELEGATION_PROPOSALS | {"ci_repair"} | set(EXTERNAL_KINDS)
 
@@ -4092,6 +4093,8 @@ class AssistantService:
             source_refs=list(d.source_refs), role_ref=dict(d.role_ref) if d.role_ref else None)
 
     def _delegation_adapter_for(self, d: DelegationRequest) -> DelegationRuntimeAdapter | None:
+        if d.kind not in DELEGATION_KINDS and not d.external_id:
+            return None
         return self._delegation_adapter_for_scope(d.tenant_id, d.user_id, d.target_system)
 
     def attach_self_setup(self, setup: Any, is_owner: Callable[[str, str], bool]) -> bool:
@@ -4543,7 +4546,7 @@ class AssistantService:
         self.maintain_delegations(tenant_id=tenant_id, user_id=user_id)
         visible = []
         for d in self.store.list_delegations(tenant_id=tenant_id, user_id=user_id):
-            if d.kind in {"task", "review", "branch", "handoff"}:
+            if d.kind in DELEGATION_KINDS:
                 visible.append(d)
             elif d.status in ("queued", "running"):
                 # Retain the cancellation control without rewriting the stored kind.
