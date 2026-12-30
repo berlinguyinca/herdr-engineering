@@ -303,3 +303,19 @@ test('returning to the dashboard reconciles a finish even after the agent restar
  await page.locator(`${card} [data-week-filter="finished"]`).click();
  await until(async()=>/Repair parser/.test(await page.locator(card).innerText()),'matching finish');
 }));
+
+test('visible polling picks up a finish between two running snapshots only once',async()=>withPage(async(page,base)=>{
+ let finished=false,calls=0;
+ await boot(page,base,'/overview',withFlag((p,url)=>{
+  if(p==='/api/v1/activity')return {events:finished?[{event_id:'changed',entity_type:'session',entity_id:'s-1',event_type:'SessionUpdated',payload:{status:'completed'}}]:[]};
+  if(p!==WEEKLY)return rawHandler(p,url);
+  calls++;
+  return {events:finished?[ev('finished','beast/s-1','2025-12-31T12:00:00Z',{entity_id:'s-1',host_id:'beast'})]:[],coverage:{complete:false,truncated:false}};
+ }));
+ await until(()=>calls===1,'initial history');
+ finished=true;
+ await page.clock.runFor(10000);
+ await until(()=>calls===2,'new activity reconciled',2000);
+ await page.clock.runFor(20000);
+ assert.equal(calls,2);
+}));

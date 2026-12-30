@@ -200,9 +200,11 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     }
   }
   // Handoffs only enrich the lineage chart; a missing or failing endpoint leaves the chart without arrows.
+  let handoffRevision=0;
   async function requestHandoffs(){
     if(disposed||document.hidden||typeof client.getHandoffTree!=='function')return;
-    try{const data=await client.getHandoffTree({signal:AbortSignal.timeout(8000)});if(!disposed&&Array.isArray(data?.edges)){handoffs={nodes:records(data.nodes),edges:records(data.edges)};draw();}}catch{/* chart stays arrow-free */}
+    const revision=++handoffRevision;
+    try{const data=await client.getHandoffTree({signal:AbortSignal.timeout(8000)});if(!disposed&&revision===handoffRevision&&Array.isArray(data?.edges)){handoffs={nodes:records(data.nodes),edges:records(data.edges)};draw();}}catch{/* chart stays arrow-free */}
   }
   function refresh(){return Promise.all([request('sessions'),requestHandoffs()]);}
   function visibility(){if(document.hidden){sessionRequest?.abort();}else refresh();}

@@ -526,6 +526,22 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const now=Date.now();
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
+  const terminalEvents = new Set();
+  function newTerminalEvent(events) {
+    let found=false;
+    for (const event of records(events)) {
+      const key=event.event_id;
+      if (!key || terminalEvents.has(key) || event.entity_type!=='session') continue;
+      const terminal=['SessionFailed','SessionTerminated'].includes(event.event_type)
+        || (['SessionStarted','SessionUpdated'].includes(event.event_type) &&
+            ['finished','failed'].includes(recordOutcome(event.payload || {})));
+      if (!terminal) continue;
+      terminalEvents.add(key);
+      if (terminalEvents.size>500) terminalEvents.delete(terminalEvents.values().next().value);
+      found=true;
+    }
+    return found;
+  }
   let reconcileHistory = false;
   const polling = createResourcePoller({ attention: sources.attention, ...sources }, {
     apply(key, response) {
@@ -534,11 +550,13 @@ export function mountOverview(container, client, { freshness = () => null, workC
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
       // Query history after the first successful snapshot, so its finish
       // evidence cannot predate the terminal state we have just observed.
+      const newFinish = key==='activity' && newTerminalEvent(response.events) && !!states.activity?.loaded;
       const refreshHistory = key==='sessions' && (reconcileHistory || !states.sessions?.loaded ||
           hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt);
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
+      if (newFinish && states.sessions?.loaded) loadWeekly();
       if (refreshHistory) {reconcileHistory=false;loadWeekly();}
       chip.ok(key); draw();
     },

@@ -88,7 +88,11 @@ def _session_candidates(stream: list[dict]):
             yield "started", event
         status = _payload(event).get("status")
         status = status.strip().lower().replace("-", "_") if isinstance(status, str) else None
-        if kind in ("SessionStarted", "SessionUpdated") and status:
+        if kind == "SessionFailed" or (kind == "SessionTerminated" and status in SESSION_FAILED):
+            yield "failed", event
+        elif kind == "SessionTerminated":
+            yield "finished", event
+        elif kind in ("SessionStarted", "SessionUpdated") and status:
             if status in SESSION_FINISHED:
                 yield "finished", event
             elif status in SESSION_FAILED:

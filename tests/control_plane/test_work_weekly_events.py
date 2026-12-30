@@ -287,3 +287,11 @@ def test_paging_large_encoded_identifiers(world):
     status, second = get(WEEK + "&limit=1&after=" + first["next_cursor"])
     assert status == 200 and second["next_cursor"] is None
     assert second["events"][0]["work_id"] != first["events"][0]["work_id"]
+
+
+def test_explicit_session_termination_is_recorded_without_a_final_snapshot(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    repo.record_event("session", "gone", "SessionTerminated", {}, session_id="gone")
+    repo.record_event("session", "bad", "SessionTerminated", {"status":"failed"}, session_id="bad")
+    assert sorted(kinds(get(WEEK)[1])) == [("session:bad","failed"), ("session:gone","finished")]
