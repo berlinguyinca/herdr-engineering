@@ -125,7 +125,7 @@ def _entries(value: Any, where: str, pattern: re.Pattern) -> tuple[str, ...]:
     """
     if value is None:
         return ()
-    if isinstance(value, str) or not isinstance(value, Sequence):
+    if not isinstance(value, (tuple, list)):
         raise PolicyClassError(f"{where} must be a list of names")
     if len(value) > MAX_ENTRIES:
         raise PolicyClassError(f"{where} must hold at most {MAX_ENTRIES} entries")

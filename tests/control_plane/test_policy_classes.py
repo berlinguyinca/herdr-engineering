@@ -1378,7 +1378,13 @@ def test_invalid_tail_or_conflicting_revision_blocks_even_first_match():
 
 def test_displayed_headroom_can_be_spent():
     room = pc.class_view(cls(), spend=1e-40, at=T0)["remaining"]
-    assert room < 25
+    assert room == 24.999999999999996
     assert pc.evaluate(
         [cls()], request(estimated_cost=room), spend=charges(1e-40)
     ).may_run_without_a_card
+
+
+@pytest.mark.parametrize("invalid", [b"", bytearray(), memoryview(b""), range(0)])
+def test_scope_fields_require_lists_or_tuples(invalid):
+    with pytest.raises(pc.PolicyClassError):
+        pc.Scope(projects=invalid, repos=("org/repo",))
