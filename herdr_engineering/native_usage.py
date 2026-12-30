@@ -20,6 +20,32 @@ if TYPE_CHECKING:
     from .control_plane.repo import ControlPlaneRepo
 
 
+def _ordered_usage(streams, arrivals):
+    """Merge by receipt order, keeping only one offset per stream in the normal case."""
+    offsets = {}
+    irregular = {}
+    for kind, entity, sequence in arrivals:
+        stream_key = (kind, entity)
+        stream = streams.get(stream_key, ())
+        index = offsets.get(stream_key, 0)
+        if index >= len(stream):
+            continue
+        if stream_key not in irregular and stream[index].get("sequence") == sequence:
+            offsets[stream_key] = index + 1
+            yield stream[index]
+            continue
+        # Only out-of-order streams need sequence buckets. Reversing keeps
+        # equal-sequence occurrences in their original order when popped.
+        if stream_key not in irregular:
+            buckets = {}
+            for event in reversed(stream[index:]):
+                buckets.setdefault(event.get("sequence"), []).append(event)
+            irregular[stream_key] = buckets
+        entries = irregular[stream_key].get(sequence)
+        if entries:
+            yield entries.pop()
+
+
 def account_report(
     repo: ControlPlaneRepo,
     scopes: list[dict],
@@ -45,18 +71,20 @@ def account_report(
     # The token stream key can be a request ID. Only the explicit
     # project/source/key tuple in the record identifies an account.
     with repo._event_lock:
-        snapshot = tuple(
-            event
-            for (kind, _), stream in repo._events.items()
-            if kind == "token_usage"
-            for event in stream
-        )
+        streams = {
+            key: tuple(stream) for key, stream in repo._events.items() if key[0] == "token_usage"
+        }
+        arrivals = [key for key in repo._event_order if key[0] == "token_usage"]
+    snapshot = _ordered_usage(streams, arrivals)
     for event in snapshot:
         if event.get("event_type") not in ("token_usage.recorded", "TokenUsageRecorded"):
             continue
         data = event.get("payload")
         if isinstance(data, str):
-            data = json.loads(data)
+            try:
+                data = json.loads(data)
+            except (ValueError, RecursionError):
+                continue
         if not isinstance(data, dict):
             continue
         scope_key = (data.get("project"), data.get("source"), data.get("key_id"))

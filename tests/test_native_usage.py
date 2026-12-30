@@ -376,3 +376,32 @@ def test_unusable_timestamps_do_not_block_other_records(timestamp):
     repo._events[("token_usage", "garden")][0]["source_timestamp"] = timestamp
     [account] = account_report(repo, [RULE], PRICES, as_of=NOW)
     assert account["days"][0]["input"] == 15
+
+
+def test_duplicate_request_uses_first_arrival_even_when_an_older_stream_has_a_later_copy():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    data = dict(
+        project="garden",
+        source="llm-proxy",
+        key_id="private-id",
+        model="sample",
+        cache_read_tokens=0,
+        output_tokens=0,
+    )
+    for stream, request, amount in [("old", "other", 1), ("new", "retry", 2), ("old", "retry", 20)]:
+        repo.record_event(
+            "token_usage",
+            stream,
+            "TokenUsageRecorded",
+            {**data, "request_id": request, "input_tokens": amount},
+        )
+    [report] = account_report(repo, [RULE], PRICES, as_of=NOW)
+    assert report["days"][0]["input"] == 3
+
+
+def test_malformed_serialized_record_cannot_suppress_a_healthy_account():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    repo.record_event("token_usage", "other", "TokenUsageRecorded", "{")
+    repo.record_token_usage("garden", "sample", 123, 10, key_id="private-id")
+    [report] = account_report(repo, [RULE], PRICES, as_of=NOW)
+    assert report["days"][0]["input"] == 123
