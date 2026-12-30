@@ -175,7 +175,7 @@ def test_cursor_preserves_full_projection_replay_and_idempotency():
                           "input_tokens": 5, "output_tokens": 3})
     live.add_resource_usage({"mission_id": "pi:M1", "kind": "cpu", "value": 7})
     ingest.ingest({"source": "pi", "entity_type": "test_run", "entity_id": "run1",
-                   "event_type": "test_run.completed", "payload": {"mission_id": "M1", "passed": 2}})
+                   "event_type": "test_run.completed", "payload": {"session_id": "pi:M1", "passed": 2}})
     ingest.ingest({"source": "fabric-agent", "entity_type": "host", "entity_id": "host1",
                    "event_type": "host.heartbeat", "payload": {"telemetry": {"cpu": 12}, "maintenance": True}})
     envelope = {"schema_version": 2, "event_id": "graph-1", "source": "pi",

@@ -197,24 +197,24 @@ def test_load_into_replays_delivery_entities_from_event_log():
     ts = "2026-01-01T00:00:00+00:00"
     events = [
         _row(event_id="e1", sequence=0, event_type="TestRunStarted",
-             entity_type="test_run", entity_id="run1", mission_id="pi:M1",
-             payload='{"mission_id": "pi:M1", "kind": "test", "status": "ok", "passed": 2, "failed": 0, "total": 2}',
+             entity_type="test_run", entity_id="run1",
+             payload='{"repository": "org/repo", "kind": "test", "status": "ok", "passed": 2, "failed": 0, "total": 2}',
              source_timestamp=ts, ingest_timestamp=ts, schema_version=1),
         _row(event_id="e2", sequence=1, event_type="BuildStarted",
-             entity_type="build", entity_id="build1", mission_id="pi:M1",
-             payload='{"mission_id": "pi:M1", "status": "ok"}',
+             entity_type="build", entity_id="build1",
+             payload='{"repository": "org/repo", "status": "ok"}',
              source_timestamp=ts, ingest_timestamp=ts, schema_version=1),
         _row(event_id="e3", sequence=2, event_type="ReviewStarted",
-             entity_type="review", entity_id="rev1", mission_id="pi:M1",
-             payload='{"mission_id": "pi:M1", "status": "in_review"}',
+             entity_type="review", entity_id="rev1",
+             payload='{"repository": "org/repo", "status": "in_review"}',
              source_timestamp=ts, ingest_timestamp=ts, schema_version=1),
         _row(event_id="e4", sequence=3, event_type="ReviewFindingAdded",
-             entity_type="review", entity_id="rev1", mission_id="pi:M1",
-             payload='{"mission_id": "pi:M1", "severity": "medium", "summary": "leak", "status": "open"}',
+             entity_type="review", entity_id="rev1",
+             payload='{"repository": "org/repo", "severity": "medium", "summary": "leak", "status": "open"}',
              source_timestamp=ts, ingest_timestamp=ts, schema_version=1),
         _row(event_id="e5", sequence=4, event_type="PullRequestOpened",
-             entity_type="pull_request", entity_id="pr1", mission_id="pi:M1",
-             payload='{"mission_id": "pi:M1", "title": "Fix bug", "url": "https://github.com/o/r/pull/1"}',
+             entity_type="pull_request", entity_id="pr1",
+             payload='{"repository": "org/repo", "title": "Fix bug", "url": "https://github.com/o/r/pull/1"}',
              source_timestamp=ts, ingest_timestamp=ts, schema_version=1),
     ]
     src = FakeSource(events=events)
@@ -223,14 +223,14 @@ def test_load_into_replays_delivery_entities_from_event_log():
     # Delivery entities survive the restart even with empty structured tables.
     assert counts["events"] == 5
     tr = repo.get_test_run("run1")
-    assert tr["mission_id"] == "pi:M1" and tr["passed"] == 2 and tr["status"] == "ok"
-    assert repo.list_test_runs(mission_id="pi:M1")[0]["test_run_id"] == "run1"
+    assert tr["repository"] == "org/repo" and tr["passed"] == 2 and tr["status"] == "ok"
+    assert repo.list_test_runs(repository="org/repo")[0]["test_run_id"] == "run1"
     build = repo.get_test_run("build1")
-    assert build["mission_id"] == "pi:M1" and build["kind"] == "build"
+    assert build["repository"] == "org/repo" and build["kind"] == "build"
     assert repo.get_review("rev1")["findings"][0]["summary"] == "leak"
-    assert repo.list_reviews(mission_id="pi:M1")[0]["review_id"] == "rev1"
+    assert repo.list_reviews(repository="org/repo")[0]["review_id"] == "rev1"
     assert repo.get_pull_request("pr1")["url"] == "https://github.com/o/r/pull/1"
-    assert repo.list_pull_requests(mission_id="pi:M1")[0]["pr_id"] == "pr1"
+    assert repo.list_pull_requests(repository="org/repo")[0]["pr_id"] == "pr1"
 
 
 def test_load_into_replays_usage_without_retired_steps():

@@ -158,7 +158,7 @@ def test_forged_session_receipt_cannot_suppress_message_delivery():
             svc.ingest(v2("session", "s1", et, {"operation_id": "op1", "status": "delivered"}, n), KEY)
         with pytest.raises(ValueError):                                       # and as a v1 body
             svc.ingest({"entity_type": "session", "entity_id": "s1", "event_type": et, "payload": {}}, KEY)
-    repo.upsert_session("s1", host_id="h", mission_id=None, agent_role="r", model="m", status="active")
+    repo.upsert_session("s1", host_id="h", agent_role="r", model="m", status="active")
     calls = []
     repo.send_message("s1", "hello", operation_id="op1",
                       dispatcher=lambda *a: calls.append(a) or {"status": "delivered"})

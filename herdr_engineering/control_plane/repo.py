@@ -34,6 +34,7 @@ from .agent_identity import (
     AgentIdentityRegistry,
     AgentIdentityVersionConflict,
 )
+from .delivery_fields import restore_records
 from .deployment_actions import ENTITY_TYPE as DEPLOYMENT_REQUEST_ENTITY
 from .deployment_actions import ForceRequests
 from .deployment_coordinator import ENTITY_TYPE as DEPLOYMENT_PLAN_ENTITY
@@ -1339,7 +1340,6 @@ class ControlPlaneRepo:
         self,
         run_id,
         *,
-        mission_id=None,
         session_id=None,
         repository=None,
         status=None,
@@ -1359,7 +1359,6 @@ class ControlPlaneRepo:
             rec = {
                 "test_run_id": run_id,
                 "kind": kind,
-                "mission_id": mission_id,
                 "session_id": session_id,
                 "repository": repository,
                 "status": status,
@@ -1382,7 +1381,6 @@ class ControlPlaneRepo:
                     k: copy.deepcopy(rec[k])
                     for k in (
                         "kind",
-                        "mission_id",
                         "session_id",
                         "repository",
                         "status",
@@ -1395,13 +1393,11 @@ class ControlPlaneRepo:
                         "results",
                     )
                 },
-                mission_id=mission_id,
                 session_id=session_id,
             )
             return _deep_copy(rec)
         existing["updated_at"] = stamp
         for k, v in {
-            "mission_id": mission_id,
             "session_id": session_id,
             "repository": repository,
             "status": status,
@@ -1425,7 +1421,6 @@ class ControlPlaneRepo:
                 k: copy.deepcopy(existing[k])
                 for k in (
                     "kind",
-                    "mission_id",
                     "session_id",
                     "repository",
                     "status",
@@ -1438,7 +1433,6 @@ class ControlPlaneRepo:
                     "results",
                 )
             },
-            mission_id=existing["mission_id"],
             session_id=existing["session_id"],
         )
         return _deep_copy(existing)
@@ -1449,10 +1443,10 @@ class ControlPlaneRepo:
     def get_test_run(self, run_id):
         return _deep_copy(self._test_runs.get(run_id))
 
-    def list_test_runs(self, mission_id=None, kind=None):
+    def list_test_runs(self, repository=None, kind=None):
         out = []
         for rec in self._test_runs.values():
-            if mission_id is not None and rec.get("mission_id") != mission_id:
+            if repository is not None and rec.get("repository") != repository:
                 continue
             if kind is not None and rec.get("kind") != kind:
                 continue
@@ -1464,7 +1458,6 @@ class ControlPlaneRepo:
         self,
         review_id,
         *,
-        mission_id=None,
         session_id=None,
         reviewer=None,
         status=None,
@@ -1486,7 +1479,6 @@ class ControlPlaneRepo:
         if existing is None:
             rec = {
                 "review_id": review_id,
-                "mission_id": mission_id,
                 "session_id": session_id,
                 "reviewer": reviewer,
                 "status": status,
@@ -1507,7 +1499,6 @@ class ControlPlaneRepo:
                 {
                     k: rec[k]
                     for k in (
-                        "mission_id",
                         "session_id",
                         "reviewer",
                         "status",
@@ -1518,13 +1509,11 @@ class ControlPlaneRepo:
                         "pull_request_number",
                     )
                 },
-                mission_id=mission_id,
                 session_id=session_id,
             )
             return _deep_copy(rec)
         existing["updated_at"] = stamp
         for k, v in {
-            "mission_id": mission_id,
             "session_id": session_id,
             "reviewer": reviewer,
             "status": status,
@@ -1543,7 +1532,6 @@ class ControlPlaneRepo:
             {
                 k: existing[k]
                 for k in (
-                    "mission_id",
                     "session_id",
                     "reviewer",
                     "status",
@@ -1554,7 +1542,6 @@ class ControlPlaneRepo:
                     "pull_request_number",
                 )
             },
-            mission_id=existing["mission_id"],
             session_id=existing["session_id"],
         )
         return _deep_copy(existing)
@@ -1586,17 +1573,16 @@ class ControlPlaneRepo:
             review_id,
             "ReviewFindingAdded",
             copy.deepcopy(finding),
-            mission_id=review["mission_id"],
         )
         return copy.deepcopy(finding)
 
     def get_review(self, review_id):
         return _deep_copy(self._reviews.get(review_id))
 
-    def list_reviews(self, mission_id=None):
+    def list_reviews(self, repository=None):
         out = []
         for rec in self._reviews.values():
-            if mission_id is not None and rec.get("mission_id") != mission_id:
+            if repository is not None and rec.get("repository") != repository:
                 continue
             out.append(_deep_copy(rec))
         return _sort_by(out, "created_at", id_key="review_id")
@@ -1606,7 +1592,6 @@ class ControlPlaneRepo:
         self,
         pr_id,
         *,
-        mission_id=None,
         repository=None,
         number=None,
         url=None,
@@ -1624,7 +1609,6 @@ class ControlPlaneRepo:
         if existing is None:
             rec = {
                 "pr_id": pr_id,
-                "mission_id": mission_id,
                 "repository": repository,
                 "number": number,
                 "url": url,
@@ -1647,7 +1631,6 @@ class ControlPlaneRepo:
                 {
                     k: rec[k]
                     for k in (
-                        "mission_id",
                         "repository",
                         "number",
                         "url",
@@ -1661,7 +1644,6 @@ class ControlPlaneRepo:
                         "end_count",
                     )
                 },
-                mission_id=mission_id,
             )
             if rec["status"] == "merged":
                 self._record_pr_merged(pr_id, rec)
@@ -1673,7 +1655,6 @@ class ControlPlaneRepo:
         existing.setdefault("ended_source", None)
         self._stamp_pr_end(existing, status, merged_at, closed_at, stamp, ended_source)
         for k, v in {
-            "mission_id": mission_id,
             "repository": repository,
             "number": number,
             "url": url,
@@ -1691,7 +1672,6 @@ class ControlPlaneRepo:
             {
                 k: existing.get(k)
                 for k in (
-                    "mission_id",
                     "repository",
                     "number",
                     "url",
@@ -1705,7 +1685,6 @@ class ControlPlaneRepo:
                     "end_count",
                 )
             },
-            mission_id=existing.get("mission_id"),
         )
         if existing["status"] == "merged" and old_status != "merged":
             self._record_pr_merged(pr_id, existing)
@@ -1748,21 +1727,19 @@ class ControlPlaneRepo:
             "PullRequestMerged",
             {
                 "pr_id": pr_id,
-                "mission_id": rec.get("mission_id"),
                 "repository": rec["repository"],
                 "number": rec["number"],
                 "status": rec["status"],
             },
-            mission_id=rec.get("mission_id"),
         )
 
     def get_pull_request(self, pr_id):
         return _copy(self._pull_requests.get(pr_id))
 
-    def list_pull_requests(self, mission_id=None):
+    def list_pull_requests(self, repository=None):
         out = []
         for rec in self._pull_requests.values():
-            if mission_id is not None and rec.get("mission_id") != mission_id:
+            if repository is not None and rec.get("repository") != repository:
                 continue
             out.append(_copy(rec))
         return _sort_by(out, "created_at", id_key="pr_id")
@@ -3607,9 +3584,9 @@ class ControlPlaneRepo:
                           for k, v in state.get("telemetry", {}).items()}
         delivery_present = "delivery" in state
         delivery = state.get("delivery", {})
-        self._test_runs = dict(delivery.get("test_runs", {}))
-        self._reviews = dict(delivery.get("reviews", {}))
-        self._pull_requests = dict(delivery.get("pull_requests", {}))
+        self._test_runs = restore_records(delivery, "test_runs")
+        self._reviews = restore_records(delivery, "reviews")
+        self._pull_requests = restore_records(delivery, "pull_requests")
         for pull in self._pull_requests.values():      # a record stored before end_count existed has ended once if it has an end time
             if isinstance(pull, dict) and (pull.get("merged_at") or pull.get("closed_at")) and not pull.get("end_count"):
                 pull["end_count"] = 1
@@ -3846,7 +3823,7 @@ class ControlPlaneRepo:
         Used by the durable reload path (bridge.py) which restores event streams
         but carries no delivery snapshot: replaying the stored payloads rebuilds
         the test_run/build/review/pull_request projections so delivery APIs and
-        mission pages show them after a restart. Idempotent — re-runs overwrite
+        repository views show them after a restart. Idempotent — re-runs overwrite
         the same records in place. Event recording is suppressed so the rebuilt
         streams are not duplicated by the upsert methods.
         """
@@ -3904,7 +3881,6 @@ class ControlPlaneRepo:
                         if entity_type in ("test_run", "build"):
                             self.upsert_test_run(
                                 ids, kind=payload.get("kind") or entity_type,
-                                mission_id=payload.get("mission_id"),
                                 session_id=payload.get("session_id"),
                                 repository=payload.get("repository"),
                                 status=payload.get("status"),
@@ -3927,7 +3903,7 @@ class ControlPlaneRepo:
                                 )
                             else:
                                 self.upsert_review(
-                                    ids, mission_id=payload.get("mission_id"),
+                                    ids,
                                     session_id=payload.get("session_id"),
                                     reviewer=payload.get("reviewer"),
                                     status=payload.get("status"),
@@ -3941,7 +3917,7 @@ class ControlPlaneRepo:
                             if event_type == "PullRequestMerged":
                                 continue  # subset of the last Opened/Updated event
                             self.upsert_pull_request(
-                                ids, mission_id=payload.get("mission_id"),
+                                ids,
                                 repository=payload.get("repository"),
                                 number=payload.get("number"),
                                 url=payload.get("url"),

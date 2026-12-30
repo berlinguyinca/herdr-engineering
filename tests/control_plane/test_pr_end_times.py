@@ -32,7 +32,7 @@ class FakeSource:
 
 def _pull(svc, status, **payload):
     return svc.ingest({"entity_type": "pull_request", "entity_id": "pr-end", "event_type": "pull_request.updated",
-                       "payload": {"mission_id": "m1", "repository": "acme/w", "number": 9, "status": status, **payload}})
+                       "payload": {"repository": "acme/w", "number": 9, "status": status, **payload}})
 
 
 def _events(repo):
@@ -71,7 +71,7 @@ def test_ingest_times_survive_the_delivery_redactor_into_the_event():
 def _pull_event(seq, kind, **payload):
     ts = "2026-01-01T00:00:00+00:00"
     return dict(event_id=f"p{seq}", sequence=seq, event_type=kind, entity_type="pull_request", entity_id="pr9",
-                mission_id="pi:M1", payload=json.dumps({"mission_id": "pi:M1", "repository": "o/r", "number": 9, **payload}),
+                payload=json.dumps({"repository": "o/r", "number": 9, **payload}),
                 source_timestamp=ts, ingest_timestamp=ts, schema_version=1)
 
 

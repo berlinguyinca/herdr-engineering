@@ -34,7 +34,8 @@ from .stream_policy import CORE_TYPES
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 # v6 retires the transient Pi snapshot cache. Raw private history stays private.
 # v7 reconstructs only current entity stores from retained event streams.
-PROJECTION_SCHEMA_VERSION = 7
+# v8 projects delivery records by repository without obsolete parent links.
+PROJECTION_SCHEMA_VERSION = 8
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.

@@ -319,10 +319,10 @@ def test_ingest_delivery_entities_via_http_preserves_counts(server):
     status, body = c.post("/api/v1/ingest", {
         "entity_type": "test_run", "entity_id": "http-run-1",
         "event_type": "test_run.started",
-        "payload": {"mission_id": "m1", "status": "failed",
+        "payload": {"repository": "m1", "status": "failed",
                     "passed": 5, "failed": 1, "skipped": 0, "total": 6}})
     assert status == 200, body
-    runs = repo.list_test_runs(mission_id="m1")
+    runs = repo.list_test_runs(repository="m1")
     assert len(runs) == 1 and runs[0]["passed"] == 5
 
 

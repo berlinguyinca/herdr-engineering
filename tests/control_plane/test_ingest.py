@@ -311,47 +311,37 @@ def test_reserved_prefixes_cover_every_gate_stream():
 
 # ---------------------------------------------------------------------------
 # Delivery entities (issue #32): test_run, build, review, review_finding,
-# pull_request ingest idempotently and filter by (namespaced) mission id.
+# pull_request ingest idempotently and filter by repository.
 # ---------------------------------------------------------------------------
-def test_ingest_test_run_is_idempotent_and_filters_by_mission():
+def test_ingest_test_run_is_idempotent_and_filters_by_repository():
     repo = ControlPlaneRepo()
     svc = make_svc(repo)
     env = {
         "entity_type": "test_run", "entity_id": "run-1",
         "event_type": "test_run.started",
-        "payload": {"mission_id": "MSN-1", "status": "failed",
+        "payload": {"repository": "acme/w", "status": "failed",
                     "passed": 2, "failed": 1, "total": 3}}
     svc.ingest({**env, "payload": {**env["payload"], "passed": 2}})
     svc.ingest({**env, "payload": {**env["payload"], "failed": 1}})
-    runs = repo.list_test_runs(mission_id="MSN-1")
+    runs = repo.list_test_runs(repository="acme/w")
     assert len(runs) == 1
     assert runs[0]["test_run_id"] == "run-1"
     assert runs[0]["failed"] == 1 and runs[0]["passed"] == 2
-    # A run for another mission never leaks in.
-    assert repo.list_test_runs(mission_id="MSN-2") == []
+    # A run for another repository never leaks in.
+    assert repo.list_test_runs(repository="acme/z") == []
 
 
-def test_ingest_delivery_namespaces_mission_id_by_source():
+@pytest.mark.parametrize("kind", ("test_run", "build", "review", "pull_request", "review_finding"))
+def test_ingest_delivery_rejects_retired_binding(kind):
     repo = ControlPlaneRepo()
     svc = make_svc(repo)
-    # A pi-sourced report for raw mission_id M1 lands on the namespaced pi:M1
-    # key so it is visible on the pi mission page (issue #26/#32).
-    svc.ingest({"entity_type": "test_run", "entity_id": "run-pi",
-                "event_type": "test_run.started", "source": "pi",
-                "payload": {"mission_id": "M1", "status": "passed", "total": 1}})
-    assert len(repo.list_test_runs(mission_id="pi:M1")) == 1
-    assert repo.list_test_runs(mission_id="M1") == []
-    # The same report under a herdr source stays on the bare M1 key.
-    svc.ingest({"entity_type": "test_run", "entity_id": "run-h",
-                "event_type": "test_run.started",
-                "payload": {"mission_id": "M1", "status": "passed", "total": 1}})
-    assert len(repo.list_test_runs(mission_id="M1")) == 1
-    assert len(repo.list_test_runs(mission_id="pi:M1")) == 1
-    # A prefixed id that conflicts with its source is rejected.
-    with pytest.raises(ValueError, match="conflicts"):
-        svc.ingest({"entity_type": "test_run", "entity_id": "run-bad",
-                    "event_type": "test_run.started", "source": "pi",
-                    "payload": {"mission_id": "herdr-ws:x", "total": 1}})
+    with pytest.raises(ValueError, match="unknown"):
+        svc.ingest({"entity_type": kind, "entity_id": "run-bad",
+                    "event_type": kind + ".started", "source": "pi",
+                    "payload": {"mission_id": "herdr-ws:x"}})
+    assert not repo.list_test_runs()
+    assert not repo.list_reviews()
+    assert not repo.list_pull_requests()
 
 
 def test_ingest_build_reuses_test_run_collection_with_kind_build():
@@ -359,13 +349,13 @@ def test_ingest_build_reuses_test_run_collection_with_kind_build():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "build", "entity_id": "build-1",
                 "event_type": "build.started",
-                "payload": {"mission_id": "m1", "status": "ok"}})
+                "payload": {"repository": "acme/w", "status": "ok"}})
     svc.ingest({"entity_type": "build", "entity_id": "build-1",
                 "event_type": "build.updated",
-                "payload": {"mission_id": "m1", "status": "ok"}})
-    builds = repo.list_test_runs(mission_id="m1", kind="build")
+                "payload": {"repository": "acme/w", "status": "ok"}})
+    builds = repo.list_test_runs(repository="acme/w", kind="build")
     assert len(builds) == 1 and builds[0]["kind"] == "build"
-    assert repo.list_test_runs(mission_id="m1", kind="test") == []
+    assert repo.list_test_runs(repository="acme/w", kind="test") == []
 
 
 def test_ingest_review_is_idempotent_and_holds_findings():
@@ -373,19 +363,19 @@ def test_ingest_review_is_idempotent_and_holds_findings():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "review", "entity_id": "rv-1",
                 "event_type": "review.started",
-                "payload": {"mission_id": "m1", "reviewer": "codex",
+                "payload": {"repository": "acme/w", "reviewer": "codex",
                             "status": "completed", "verdict": "approved"}})
     svc.ingest({"entity_type": "review", "entity_id": "rv-1",
                 "event_type": "review.updated",
-                "payload": {"mission_id": "m1", "reviewer": "codex",
+                "payload": {"repository": "acme/w", "reviewer": "codex",
                             "status": "completed", "verdict": "approved"}})
     svc.ingest({"entity_type": "review_finding", "entity_id": "rv-1",
                 "event_type": "review_finding.added",
                 "payload": {"severity": "blocker", "summary": "crashes"}})
-    reviews = repo.list_reviews(mission_id="m1")
+    reviews = repo.list_reviews(repository="acme/w")
     assert len(reviews) == 1 and reviews[0]["verdict"] == "approved"
     assert [f["summary"] for f in reviews[0]["findings"]] == ["crashes"]
-    assert repo.list_reviews(mission_id="m2") == []
+    assert repo.list_reviews(repository="acme/z") == []
 
 
 def test_ingest_review_finding_requires_existing_review():
@@ -397,19 +387,19 @@ def test_ingest_review_finding_requires_existing_review():
                     "payload": {"severity": "blocker", "summary": "x"}})
 
 
-def test_ingest_pull_request_is_idempotent_and_filters_by_mission():
+def test_ingest_pull_request_is_idempotent_and_filters_by_repository():
     repo = ControlPlaneRepo()
     svc = make_svc(repo)
     env = {
         "entity_type": "pull_request", "entity_id": "pr-1",
         "event_type": "pull_request.opened",
-        "payload": {"mission_id": "m1", "repository": "acme/w", "number": 7,
+        "payload": {"repository": "acme/w", "number": 7,
                     "url": "https://github.com/acme/w/pull/7", "status": "open"}}
     svc.ingest({**env})
     svc.ingest({**env, "payload": {**env["payload"], "status": "merged"}})
-    pulls = repo.list_pull_requests(mission_id="m1")
+    pulls = repo.list_pull_requests(repository="acme/w")
     assert len(pulls) == 1 and pulls[0]["status"] == "merged"
-    assert repo.list_pull_requests(mission_id="m2") == []
+    assert repo.list_pull_requests(repository="acme/z") == []
     # A merged PR records a PullRequestMerged event.
     assert "PullRequestMerged" in [e["event_type"] for e in repo.stream("pull_request", "pr-1")]
 
@@ -431,14 +421,14 @@ def test_ingest_review_finding_replay_is_idempotent_without_finding_id():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "review", "entity_id": "rv-2",
                 "event_type": "review.started",
-                "payload": {"mission_id": "m1", "reviewer": "codex",
+                "payload": {"repository": "acme/w", "reviewer": "codex",
                             "status": "completed", "verdict": "approved"}})
     finding = {"entity_type": "review_finding", "entity_id": "rv-2",
                "event_type": "review_finding.added",
                "payload": {"severity": "blocker", "summary": "crash", "detail": "d"}}
     svc.ingest({**finding})
     svc.ingest({**finding})  # replay without a finding_id must not append a duplicate
-    reviews = repo.list_reviews(mission_id="m1")
+    reviews = repo.list_reviews(repository="acme/w")
     assert len(reviews[0]["findings"]) == 1
     assert reviews[0]["findings"][0]["summary"] == "crash"
 
@@ -451,14 +441,14 @@ def test_v2_delivery_malformed_report_does_not_consume_its_sequence():
     bad = {"schema_version": 2, "event_id": "pi-7", "source": "pi",
            "source_sequence": 7, "entity_type": "test_run", "entity_id": "r9",
            "event_type": "test_run.started",
-           "payload": {"mission_id": "M1", "passed": "many", "total": 3}}
+           "payload": {"repository": "acme/w", "passed": "many", "total": 3}}
     with pytest.raises(ValueError, match="passed"):
         svc.ingest(bad, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    assert repo.list_test_runs(mission_id="pi:M1") == []
+    assert repo.list_test_runs(repository="acme/w") == []
     # Corrected retry with the same event id is accepted.
-    good = {**bad, "payload": {"mission_id": "M1", "passed": 3, "total": 3}}
+    good = {**bad, "payload": {"repository": "acme/w", "passed": 3, "total": 3}}
     svc.ingest(good, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    runs = repo.list_test_runs(mission_id="pi:M1")
+    runs = repo.list_test_runs(repository="acme/w")
     assert len(runs) == 1 and runs[0]["passed"] == 3
 
 
@@ -477,12 +467,12 @@ def test_v2_review_finding_unknown_review_does_not_consume_sequence():
     svc.ingest({"schema_version": 2, "event_id": "pi-9", "source": "pi",
                 "source_sequence": 9, "entity_type": "review", "entity_id": "rv-9",
                 "event_type": "review.started",
-                "payload": {"mission_id": "M1", "reviewer": "codex", "status": "completed",
+                "payload": {"repository": "acme/w", "reviewer": "codex", "status": "completed",
                             "verdict": "approved"}},
                {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
     svc.ingest({**env, "entity_id": "rv-9"},
                {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    reviews = repo.list_reviews(mission_id="pi:M1")
+    reviews = repo.list_reviews(repository="acme/w")
     assert len(reviews) == 1 and len(reviews[0]["findings"]) == 1
 
 
@@ -491,19 +481,19 @@ def test_delivery_projections_survive_export_import_restore():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "test_run", "entity_id": "rt1",
                 "event_type": "test_run.started",
-                "payload": {"mission_id": "m1", "status": "passed", "passed": 4, "total": 4}})
+                "payload": {"repository": "acme/w", "status": "passed", "passed": 4, "total": 4}})
     svc.ingest({"entity_type": "review", "entity_id": "rvr1",
                 "event_type": "review.started",
-                "payload": {"mission_id": "m1", "reviewer": "codex",
+                "payload": {"repository": "acme/w", "reviewer": "codex",
                             "status": "completed", "verdict": "approved"}})
     svc.ingest({"entity_type": "pull_request", "entity_id": "prr1",
                 "event_type": "pull_request.opened",
-                "payload": {"mission_id": "m1", "number": 9, "status": "open"}})
+                "payload": {"repository": "acme/w", "number": 9, "status": "open"}})
     restored = ControlPlaneRepo()
     restored.import_state(repo.export_state())
-    assert len(restored.list_test_runs(mission_id="m1")) == 1
-    assert len(restored.list_reviews(mission_id="m1")) == 1
-    assert len(restored.list_pull_requests(mission_id="m1")) == 1
+    assert len(restored.list_test_runs(repository="acme/w")) == 1
+    assert len(restored.list_reviews(repository="acme/w")) == 1
+    assert len(restored.list_pull_requests(repository="acme/w")) == 1
     # The durable event streams still carry the records after restore.
     assert [e["event_type"] for e in restored.stream("test_run", "rt1")] == ["TestRunStarted"]
 
@@ -513,17 +503,17 @@ def test_delivery_projections_rebuilt_on_event_only_reload():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "test_run", "entity_id": "rr1",
                 "event_type": "test_run.started",
-                "payload": {"mission_id": "m1", "status": "passed", "passed": 4, "total": 4}})
+                "payload": {"repository": "acme/w", "status": "passed", "passed": 4, "total": 4}})
     svc.ingest({"entity_type": "pull_request", "entity_id": "ppr1",
                 "event_type": "pull_request.opened",
-                "payload": {"mission_id": "m1", "number": 11, "status": "open"}})
+                "payload": {"repository": "acme/w", "number": 11, "status": "open"}})
     # The bridge durable-reload path restores event streams but no delivery snapshot.
     state = repo.export_state()
     del state["delivery"]
     restored = ControlPlaneRepo()
     restored.import_state(state)
-    assert len(restored.list_test_runs(mission_id="m1")) == 1
-    assert len(restored.list_pull_requests(mission_id="m1")) == 1
+    assert len(restored.list_test_runs(repository="acme/w")) == 1
+    assert len(restored.list_pull_requests(repository="acme/w")) == 1
     # Rebuilding must not duplicate the durable streams.
     assert len(restored.stream("test_run", "rr1")) == 1
     assert len(restored.stream("pull_request", "ppr1")) == 1
@@ -535,15 +525,15 @@ def test_v2_test_run_bad_results_does_not_consume_sequence():
     bad = {"schema_version": 2, "event_id": "pi-20", "source": "pi",
            "source_sequence": 20, "entity_type": "test_run", "entity_id": "r20",
            "event_type": "test_run.started",
-           "payload": {"mission_id": "M1", "total": 3, "results": "not-a-list"}}
+           "payload": {"repository": "acme/w", "total": 3, "results": "not-a-list"}}
     with pytest.raises(ValueError, match="results"):
         svc.ingest(bad, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    assert repo.list_test_runs(mission_id="pi:M1") == []
+    assert repo.list_test_runs(repository="acme/w") == []
     # A corrected retry with the same event id applies.
-    good = {**bad, "payload": {"mission_id": "M1", "total": 3,
+    good = {**bad, "payload": {"repository": "acme/w", "total": 3,
                                "results": [{"name": "t1", "status": "passed"}]}}
     svc.ingest(good, {"id": "agent", "kind": "agent", "authenticated_by": "api_key"})
-    runs = repo.list_test_runs(mission_id="pi:M1")
+    runs = repo.list_test_runs(repository="acme/w")
     assert len(runs) == 1 and len(runs[0]["results"]) == 1
 
 
@@ -552,29 +542,29 @@ def test_delivery_rebuild_preserves_review_findings_and_pr_merge():
     svc = make_svc(repo)
     svc.ingest({"entity_type": "review", "entity_id": "rvx",
                 "event_type": "review.started",
-                "payload": {"mission_id": "m1", "reviewer": "codex",
+                "payload": {"repository": "acme/w", "reviewer": "codex",
                             "status": "completed", "verdict": "changes"}})
     svc.ingest({"entity_type": "review_finding", "entity_id": "rvx",
                 "event_type": "review_finding.added",
                 "payload": {"severity": "blocker", "summary": "crash"}})
     svc.ingest({"entity_type": "pull_request", "entity_id": "prx",
                 "event_type": "pull_request.opened",
-                "payload": {"mission_id": "m1", "number": 3, "status": "open",
+                "payload": {"repository": "acme/w", "number": 3, "status": "open",
                             "branch": "x", "base": "main"}})
     svc.ingest({"entity_type": "pull_request", "entity_id": "prx",
                 "event_type": "pull_request.updated",
-                "payload": {"mission_id": "m1", "number": 3, "status": "merged",
+                "payload": {"repository": "acme/w", "number": 3, "status": "merged",
                             "branch": "x", "base": "main"}})
     state = repo.export_state()
     del state["delivery"]
     restored = ControlPlaneRepo()
     restored.import_state(state)
-    reviews = restored.list_reviews(mission_id="m1")
+    reviews = restored.list_reviews(repository="acme/w")
     assert len(reviews) == 1
     assert reviews[0]["verdict"] == "changes"
     assert len(reviews[0]["findings"]) == 1
     assert reviews[0]["findings"][0]["summary"] == "crash"
-    pulls = restored.list_pull_requests(mission_id="m1")
+    pulls = restored.list_pull_requests(repository="acme/w")
     assert len(pulls) == 1 and pulls[0]["status"] == "merged"
     assert pulls[0]["branch"] == "x" and pulls[0]["base"] == "main"
     # Streams are not duplicated by the rebuild.

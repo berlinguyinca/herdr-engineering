@@ -18,6 +18,7 @@ import re
 from ..host_policy import normalize_aliases
 from ..review_gate.entities import RESERVED_ENTITY_PREFIXES
 from .admission import AdmissionContext
+from .delivery_fields import DELIVERY_FIELDS
 from .envelope import ENVELOPE_ONLY_TYPES, EnvelopeConflict, normalize_envelope
 from .events import SequenceCollision
 from .federation import (
@@ -551,11 +552,11 @@ class IngestService:
                 k in payload for k in ("repository_id", "forge_url", "repository_url",
                                        "repo_url", "clone_url", "commit_sha")):
             _git_identity(payload)
+        fields = DELIVERY_FIELDS.get(entity_type)
+        if fields is not None and payload.keys() - fields:
+            raise ValueError("unknown delivery field")
         if entity_type in ("test_run", "build"):
             self._validate_test_counts(payload)
-            self._delivery_mission_key(payload.get("mission_id"), source)
-        elif entity_type == "review":
-            self._delivery_mission_key(payload.get("mission_id"), source)
         elif entity_type == "review_finding":
             severity = payload.get("severity")
             if not isinstance(severity, str) or not severity:
@@ -567,8 +568,6 @@ class IngestService:
             # consume the source sequence of a report that will be rejected.
             if self.repo.get_review(entity_id) is None:
                 raise KeyError(entity_id)
-        elif entity_type == "pull_request":
-            self._delivery_mission_key(payload.get("mission_id"), source)
         elif entity_type == "token_usage":
             if event_type not in {'token_usage.recorded', 'TokenUsageRecorded'}:
                 raise ValueError('token usage event type is not accepted')
@@ -695,12 +694,6 @@ class IngestService:
                 "event_type": event_type}
 
     # ------------------------------------------------------ delivery entities
-    # Test runs, builds, reviews, review findings and pull requests are stored
-    # in the repo's delivery collections (issue #32). They mirror the SQL table
-    # shapes, are idempotent on entity_id, and attach to a source-namespaced
-    # mission key exactly like sessions and missions do (issue #26), so a pi
-    # report for raw mission_id ``M1`` lands on ``pi:M1`` and stays visible on
-    # the pi mission page instead of a bare ``M1`` the UI never queries.
     def _delivery_mission_key(self, mission_id, source):
         if mission_id is None:
             return None
@@ -717,7 +710,6 @@ class IngestService:
         self._validate_test_counts(payload)
         return self.repo.upsert_test_run(
             entity_id, kind=kind,
-            mission_id=self._delivery_mission_key(payload.get("mission_id"), source),
             session_id=payload.get("session_id"),
             repository=payload.get("repository"),
             status=payload.get("status"),
@@ -732,7 +724,7 @@ class IngestService:
 
     def _ingest_review(self, entity_id, event_type, payload, source) -> dict:
         return self.repo.upsert_review(
-            entity_id, mission_id=self._delivery_mission_key(payload.get("mission_id"), source),
+            entity_id,
             session_id=payload.get("session_id"),
             reviewer=payload.get("reviewer"),
             status=payload.get("status"),
@@ -767,7 +759,7 @@ class IngestService:
 
     def _ingest_pull_request(self, entity_id, event_type, payload, source) -> dict:
         return self.repo.upsert_pull_request(
-            entity_id, mission_id=self._delivery_mission_key(payload.get("mission_id"), source),
+            entity_id,
             repository=payload.get("repository"),
             number=payload.get("number"),
             url=payload.get("url"),
