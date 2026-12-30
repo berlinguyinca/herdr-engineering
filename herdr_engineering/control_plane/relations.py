@@ -128,14 +128,14 @@ def _run_context(row):
     identity = project_links._identity(run)
     if identity:
         run["repository_id"] = identity
-    elif link or advertised:
+    elif link or advertised or project_links._identities(run):
         run["repository_identity_conflict"] = True
     return run
 
 
 def _pull_context(row):
     if not row.get("url"):
-        return row
+        return _run_context(row)
     pull = _run_context({**row, "forge_url": row["url"]})
     if pull.get("pull_request_number") != row.get("number") or not pull.get("repository_id"):
         pull["repository_identity_conflict"] = True
@@ -220,7 +220,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
             return bool(
                 a
                 and b
-                and (a[0] and b[0] or len(origins[a[1]]) <= 1)
+                and (a[0] and b[0] or (not partial and len(origins[a[1]]) <= 1))
                 and review_refs.same_repository(left, right)
             )
 
@@ -351,10 +351,14 @@ def related(repo, kind, entity_id, *, now_llm=True):
                 c.add("ci", _ci_item(row))
     else:  # project: the repository id
         mine = [s for s in sessions if s.get("repository_id") == entity_id]
-        rows = [
-            r for r in runs if entity_id in (str(r.get("provider_repo_id")), r.get("repository"))
-        ]
-        prs = [p for p in pulls if p.get("repository") == entity_id]
+
+        def belongs(record):
+            return not record.get("repository_identity_conflict") and matches(
+                record.get("repository_id") or record.get("repository"), entity_id
+            )
+
+        rows = [r for r in runs if str(r.get("provider_repo_id")) == entity_id or belongs(r)]
+        prs = [p for p in pulls if belongs(p)]
         if not (mine or rows or prs):
             return None
         for s in mine:

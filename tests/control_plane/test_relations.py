@@ -255,3 +255,34 @@ def test_unreadable_optional_index_keeps_project_sessions(source):
     result = relations.related(repo, "project", "org/app")
     assert result["partial"] == [source]
     assert _ids(result, "agents") == {"s"}
+
+
+def test_incomplete_index_cannot_authorize_a_bare_relationship():
+    repo = ControlPlaneRepo()
+    repo.upsert_pull_request("p", repository="github.com/org/app", number=7)
+    repo.upsert_review("bare", repository="org/app", pull_request_number=7)
+    repo.upsert_review("explicit", repository="github.com/org/app", pull_request_number=7)
+    repo._pull_requests["damaged"] = None
+    result = relations.related(repo, "pr", "p")
+    assert _ids(result, "review") == {"explicit"}
+
+
+def test_conflicting_clone_does_not_fall_back_to_repository_id():
+    row = relations._run_context(
+        {
+            "repository_id": "github.com/org/app",
+            "repository": "org/app",
+            "clone_url": "https://other.test/org/app",
+            "ref": "refs/pull/7/head",
+        }
+    )
+    assert row.get("repository_identity_conflict")
+
+
+def test_qualified_project_includes_bare_names_with_verified_origins():
+    repo = ControlPlaneRepo()
+    repo.upsert_pull_request(
+        "p", repository="org/app", number=7, url="https://github.com/org/app/pull/7"
+    )
+    result = relations.related(repo, "project", "github.com/org/app")
+    assert _ids(result, "pr") == {"p"}
