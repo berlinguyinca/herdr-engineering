@@ -166,8 +166,30 @@ quoted in the message without a `://`. The worker's refresh warning and the
 `projection restore rejected; complete replay required` warning carry the redacted
 text.
 
-The background worker refreshes on its own connection and thread, one build at a
-time. A database advisory lock excludes overlapping materializers. Web startup
+### Choosing checkpoint publication
+
+Set `sections.control_plane.values.checkpoint_publisher` to `worker` (the default)
+or `job`. Restart the worker after changing this value. The default retains
+the existing refresh thread. Job mode requires `pg_dsn` and schedules a separate
+short-lived Python process immediately and 300 seconds after each completed
+pass. The parent stays available for worker duties. A current frontier skips
+republication. The child also owns the currency check and exits after a pass,
+returning its replay heap to the operating system. Connection settings travel
+on a private pipe. Only outcome, child PID and frontier can return.
+
+This is the W2 fallback for #1056 and #1057. The serving repository discards
+private replay state and compacts streams after startup. Capturing that copy
+would omit history. The job uses the original writer fence, repeatable-read
+snapshot and detached validation. Compaction and archive publication use the
+same process boundary when configured. Single-pass workers start no periodic
+publisher. Explicit prewarming and schema migrations are unchanged.
+
+Verify the child publication log and advancing worker heartbeat before relying
+on the new mode. Check the frontier under concurrent writes. To roll back,
+select `worker` and restart. The job still needs room for the peak of a full
+replay. Measure peak memory before changing resource limits.
+
+A database advisory lock excludes overlapping materializers. Web startup
 reads checkpoints and never creates the recovery schema or index. A missing,
 incompatible or damaged capsule falls back to retained history; previously
 shipped recovery optimizations remain available until a compatible capsule is
