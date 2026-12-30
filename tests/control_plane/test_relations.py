@@ -704,3 +704,18 @@ def test_explicit_id_disambiguates_repeated_dotted_host_in_relative_url():
         }
     )
     assert not run.get("repository_identity_conflict")
+
+
+def test_session_project_uses_internal_authority_for_builds():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="forge/org/app")
+    for num, authority in [(1, "forge"), (2, "gitlab.com/forge")]:
+        repo.observe_ci_pipeline(
+            {
+                "repository": "org/app" if num == 1 else "forge/org/app",
+                "provider_repo_id": num,
+                "run_number": 1,
+                "forge_url": f"https://{authority}/org/app/pull/7",
+            }
+        )
+    assert _ids(relations.related(repo, "project", "forge/org/app"), "ci") == {"1:1"}

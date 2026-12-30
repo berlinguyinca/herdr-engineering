@@ -530,9 +530,11 @@ def related(repo, kind, entity_id, *, now_llm=True):
     else:  # project: the repository id
         mine = [s for s in sessions if s.get("repository_id") == entity_id]
 
+        project = _session_reference(mine[0]) if mine else entity_id
+
         def belongs(record):
             return not record.get("repository_identity_conflict") and matches(
-                record.get("repository_id") or record.get("repository"), entity_id
+                record.get("repository_id") or record.get("repository"), project
             )
 
         numbered = [
