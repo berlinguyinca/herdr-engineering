@@ -1,5 +1,7 @@
 # Herdr Fabric Artifact Registry and Publication Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-25-herdr-artifact-fabric-publication.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Evolve Herdr’s existing artifact primitives into a durable, versioned, cross-host artifact registry and later an isolated, approval-gated public publication gateway without creating a competing registry, scheduler, collaboration transport, or frontend.
@@ -49,7 +51,7 @@
 - Test: `tests/control_plane/test_db.py`, `tests/control_plane/test_artifact_registry_migration.py`
 
 **Interfaces:**
-- Consumes: existing `artifacts`, `artifact_bindings`, `artifact_materializations`, `hosts`, `sessions`, `missions`, and `schema_migrations` tables.
+- Consumes: existing `artifacts`, `artifact_bindings`, `artifact_materializations`, `hosts`, `sessions`, and `schema_migrations` tables.
 - Produces: `artifact_versions`, `artifact_blobs`, `artifact_idempotency`, `artifact_reviews`, `artifact_comments`, `artifact_dependencies`, `artifact_build_jobs`, `artifact_audit`, `artifact_collections`, and publication-ready indexes with foreign keys and uniqueness constraints.
 
 - [ ] **Step 1: Write migration assertions for existing tables and the new tables/indexes.**

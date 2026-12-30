@@ -153,13 +153,22 @@ export function mountScheduling(container, client, { freshness = () => null } = 
       const decision = await client.schedulerPlan({ request_id: values.get('request_id'), agent_family: values.get('agent_family'),
         placement_mode: 'automatic', resource_profile: { class: 'coding', cpu_cores: Number(values.get('cpu_cores')), memory_gib: Number(values.get('memory_gib')) },
       }, { signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]) });
-      if (disposed) return;
-      const reasons = Object.entries(decision.explanations || {}).map(([host, explanation]) => `${host}: ${(explanation.reason_codes || []).join(', ') || `score ${explanation.score}`}`).join(' · ');
-      result.textContent = `Selected: ${decision.selected_host_uid || 'queued'}. ${reasons}`;
-    } catch (error) { if (!disposed) result.textContent = `Placement preview failed: ${error.message}. Try again.`; }
-    finally { if (planController === request) planController = null; if (!disposed) button.disabled = false; }
+      if (disposed || planController !== request) return;
+      const reasons = Object.entries(decision.explanations || {}).map(([host, explanation]) => `${host}: ${(explanation.reason_codes || []).map(reasonText).join(', ') || `score ${explanation.score}`}`).join(' · ');
+      const preview = decision.selected_host_uid ? `Would select ${decision.selected_host_uid}` : 'No eligible host';
+      result.textContent = `${preview}. Nothing was queued or launched. ${reasons}`.trim();
+    } catch (error) { if (!disposed && planController === request) result.textContent = `Placement preview failed: ${error.message}. Try again.`; }
+    finally { if (planController === request) { planController = null; if (!disposed) button.disabled = false; } }
   };
   const edit = event => {
+    const preview = event.target.closest('[data-scheduler-plan]');
+    if (preview) {
+      planController?.abort();
+      planController = null;
+      preview.querySelector('output').textContent = '';
+      preview.querySelector('button[type="submit"]').disabled = false;
+      return;
+    }
     const form = event.target.closest('[data-scheduler-policy]'); if (!form || policyController || reloadBusy) return;
     if (event.target.name === 'host_uid') {
       if (event.type === 'change') { form.dataset.dirty = 'false'; form.querySelector('output').textContent = ''; syncPolicy(true); }

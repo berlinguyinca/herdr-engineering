@@ -41,7 +41,18 @@ deployed build before treating a missing value as a healthy state.
 | Inbox | Count unresolved exceptions by stable `decision_id`. Use `session_id` for context. A session question, failure or completion stays in native [#41](https://github.com/berlinguyinca/herdr-ios/issues/41). |
 | Weekly audit | Group execution receipts by approval class. Check targets, results and spend against the allowed scope, time window and ceiling. Investigate first-time targets, repeated failures and near-limit spend before considering a wider class. |
 
+## Dispatches awaiting acceptance
+
+An overdue attempt with fresh, authorized evidence of delivery can produce
+one nonurgent `dispatch_unaccepted` item. Compare the attempt number and
+deadline with the [dispatch receipts](router-evidence.md). Verify the worker
+has not already accepted the assignment before requesting follow-up.
+The decision records a preference and never retries a delivery. An expired
+grant hides the item. Check the source again before assuming work resumed.
+
 ## Controls to verify before enabling automation
+
+See [watcher admission and Emergency STOP](watcher-admission.md) for operator access, owner release and rollout limits.
 
 1. A new approval class requires explicit owner confirmation. Review exact actions,
    repositories, hosts, services, spend limit and expiry. Approve as class prepares

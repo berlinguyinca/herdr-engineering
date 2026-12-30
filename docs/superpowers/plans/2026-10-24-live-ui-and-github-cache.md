@@ -1,10 +1,12 @@
 # Live UI Refresh and GitHub Cache Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-24-live-ui-and-github-cache.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Pages update only the components that changed, with calm, pleasant motion; GitHub issues and projects sync incrementally from a persistent cache scoped to chosen organizations.
 
-**Architecture:** Frontend gets one keyed patcher, a motion layer (with calm mode and dark theme) and mounted views for the five full-render routes. Backend gets an SSE keepalive/replay fix, ETag + `since` deltas, and a Postgres-backed incremental `GitHubMonitor` with an org allowlist.
+**Architecture:** Frontend gets one keyed patcher, a motion layer (with calm mode and dark theme) and mounted views for the four full-render routes. Backend gets an SSE keepalive/replay fix, ETag + `since` deltas, and a Postgres-backed incremental `GitHubMonitor` with an org allowlist.
 
 **Tech Stack:** Vanilla ES modules in `packages/`, `node:test` + Playwright (existing `tests/playwright` fixture style), Python 3 stdlib control plane (`herdr_engineering/`), Postgres via the existing `control_plane.pg_dsn`, `pytest`.
 
@@ -40,7 +42,7 @@
 
 ## PR grouping
 
-PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (five routes). PR-C Tasks 10-12 (motion, themes, calm). PR-D Tasks 13-18 (per-page polish, may split per area). PR-E Task 19 (migrate remaining views). PR-G1 Tasks G0-G4. PR-G2 Tasks G5-G7. PR-G3 Tasks G8-G9 (Projects, UI). PR-C1 Tasks C0-C3 (addressing, completion engine, chips). PR-C2 Tasks C4-C5 (issue refs, room files; C4 needs G2+G4 merged). PR-C3 Tasks C6-C7 (room commands, GitHub write gate).
+PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (four routes). PR-C Tasks 10-12 (motion, themes, calm). PR-D Tasks 13-18 (per-page polish, may split per area). PR-E Task 19 (migrate remaining views). PR-G1 Tasks G0-G4. PR-G2 Tasks G5-G7. PR-G3 Tasks G8-G9 (Projects, UI). PR-C1 Tasks C0-C3 (addressing, completion engine, chips). PR-C2 Tasks C4-C5 (issue refs, room files; C4 needs G2+G4 merged). PR-C3 Tasks C6-C7 (room commands, GitHub write gate).
 
 ---
 
@@ -125,7 +127,7 @@ PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (five routes). PR-C Tasks 10-12 (motio
 - Produces: `render()` runs only on a route change (hash path differs); a same-route trigger calls `currentView.refresh()` through the Task 4 bus; a view is `{refresh(hint), dispose()}` and may be returned from its `view*` function; the spinner appears only on first load of a route. `document.visibilitychange` calls `bus.pause()/resume()`.
 
 - [ ] **Step 1: Write failing Playwright test** against the real `index.html` with a stub API: emit SSE-style events and assert the `#view` root element and a scrolled position are unchanged and no `herdr-spinner` is inserted after first paint; a hash change to another route does render.
-- [ ] **Step 2: Run**; expect FAIL. **Step 3: Implement** by replacing the throttled `render()` block (`app.js:549-606`) with bus registration, preserving the existing Overview/Services/Mission/Session special cases as views with `refresh`. **Step 4: Run** `npm run test:ui`; expect PASS with existing tests.
+- [ ] **Step 2: Run**; expect FAIL. **Step 3: Implement** by replacing the throttled `render()` block (`app.js:549-606`) with bus registration, preserving the existing Overview/Services/Session special cases as views with `refresh`. **Step 4: Run** `npm run test:ui`; expect PASS with existing tests.
 - [ ] **Step 5: Commit** `feat(ui): same-route refresh never re-renders the page`.
 
 ### Task 7: Hosts and Host detail as mounted views
@@ -156,18 +158,18 @@ PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (five routes). PR-C Tasks 10-12 (motio
 - [ ] **Step 2: Run**; FAIL. **Step 3: Implement** (extract `viewActivity`, `app.js:376-457`). **Step 4: Run**; PASS.
 - [ ] **Step 5: Commit** `feat(ui): Activity prepends in place with a new-events pill`.
 
-### Task 9: Analytics and non-Pi Mission detail as mounted views
+### Task 9: Analytics as a mounted view
 
 **Files:**
 - Create: `packages/analytics-view.js`; Modify: `packages/app.js`
 - Test: `tests/playwright/live-analytics.test.mjs`
 
 **Interfaces:**
-- Produces: `mountAnalytics(container, client, sub)` for `/analytics`, `/analytics/{missions,models,tokens,hosts}` with `refresh`; stage bars width = share of total (replace the `n*14%` heuristic at `app.js:528`); non-Pi `/missions/:id` reuses the Pi history `refreshHistory` path as its `refresh`.
+- Produces: `mountAnalytics(container, client, sub)` for `/analytics`, `/analytics/{models,tokens,hosts}` with `refresh`; stage bars width = share of total (replace the `n*14%` heuristic at `app.js:528`).
 
-- [ ] **Step 1: Write failing tests:** identical payload → zero DOM mutations; one changed counter mutates only its node; stage bar widths sum to 100% proportionally; non-Pi mission page never shows the spinner after load and keeps open `<details>`.
+- [ ] **Step 1: Write failing tests:** identical payload → zero DOM mutations; one changed counter mutates only its node; stage bar widths sum to 100% proportionally.
 - [ ] **Step 2: Run**; FAIL. **Step 3: Implement.** **Step 4: Run** all UI tests; PASS.
-- [ ] **Step 5: Commit** `feat(ui): Analytics and mission detail refresh in place`. (Close PR-B.)
+- [ ] **Step 5: Commit** `feat(ui): Analytics refresh in place`. (Close PR-B.)
 
 ### Task 10: Motion visuals on Hosts and Overview
 
@@ -183,17 +185,17 @@ PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (five routes). PR-C Tasks 10-12 (motio
 - [ ] **Step 2-4: Run FAIL, implement, run PASS.**
 - [ ] **Step 5: Commit** `feat(ui): motion on Hosts and Overview`.
 
-### Task 11: Motion on Missions, Mission detail, Sessions, Session detail
+### Task 11: Motion on Sessions, Session detail
 
 **Files:**
-- Modify: `packages/mission-catalog-view.js`, `packages/mission-live-view.js`, `packages/sessions-view.js`, `packages/session-workspace.js`, `packages/herdr-web-components/components.css`
-- Test: `tests/playwright/motion-missions.test.mjs`
+- Modify `packages/sessions-view.js`, `packages/session-workspace.js` and `packages/herdr-web-components/components.css`.
+- Session coverage lives in `tests/playwright/session-workspace.test.mjs`.
 
 **Interfaces:**
-- Produces: `<progress>` value eases; rows keyed `data-mission-key` / `data-session-id` enter and leave via `patchList`; `[data-freshness]` colour transitions; tab/filter counts tween; mission timeline new items slide in; session-detail head status updates from the SSE bus (no reload); `#session-stream` appends instead of replacing; new inspector rows append with a transition (keyed by `seq`).
+- Produces: `<progress>` value eases; rows keyed `data-session-id` enter and leave via `patchList`; `[data-freshness]` colour transitions; tab/filter counts tween; session-detail head status updates from the SSE bus (no reload); `#session-stream` appends instead of replacing; new inspector rows append with a transition (keyed by `seq`).
 
 - [ ] **Step 1: Write failing tests** per bullet (node identity preserved for unchanged rows; `#session-stream` child count grows by one without the container being replaced; head status text changes on a pushed event). **Steps 2-4** as above.
-- [ ] **Step 5: Commit** `feat(ui): motion on missions and sessions`.
+- [ ] **Step 5: Commit** `feat(ui): motion on sessions`.
 
 ### Task 12: Motion on Services, Topology, CI/Reviews, GitHub, Collab
 
@@ -252,13 +254,13 @@ PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (five routes). PR-C Tasks 10-12 (motio
 
 ### Task 19: Migrate remaining views onto the patcher
 
-**Files:** Modify `packages/overview-view.js`, `topology-view.js`, `mission-catalog-view.js`, `integrations-view.js`, `github-view.js`, `services-view.js`, `sessions-view.js`, `collab-view.js`; delete their duplicated signature/restore helpers.
+**Files:** Modify `packages/overview-view.js`, `topology-view.js`, `integrations-view.js`, `github-view.js`, `services-view.js`, `sessions-view.js`, `collab-view.js`; delete their duplicated signature/restore helpers.
 
 **Interfaces:** Consumes `patchList`/`patchText`; produces no new API.
 
 - [ ] **Step 1:** migrate one view per commit; before each, ensure that view's existing Playwright test passes (baseline), then replace its whole-container `innerHTML` swaps with keyed patches and delete its local focus/scroll/`<details>` restore code.
 - [ ] **Step 2:** after each view run `npm run test:ui` and `npm run test:client`; expect PASS with no new test needed beyond the zero-mutations assertion added per view.
-- [ ] **Step 3: Commit** `refactor(ui): <view> uses the shared patcher` (eight commits). (Close PR-E.)
+- [ ] **Step 3: Commit** `refactor(ui): <view> uses the shared patcher` (one commit per listed view). (Close PR-E.)
 
 ---
 
@@ -338,7 +340,7 @@ PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (five routes). PR-C Tasks 10-12 (motio
 **Files:** Modify `herdr_engineering/control_plane/api.py` (GitHub routes at `api.py:1277-1303`, plus a small ETag wrapper); Test: `tests/test_etag.py`
 
 **Interfaces:**
-- Produces: `/api/v1/github/repositories` and `/issues` responses carry `revision` and `ETag: W/"<revision>-<query-hash>"`; `If-None-Match` match returns `304`; `?since=<revision>` returns `{revision, upserted, removed}` or `{resync:true,…full list…}`; a generic helper `etag_json(body)` (content-hash ETag, `304` on match) applied to the read-only endpoints polled by Hosts, Sessions, Services and Missions.
+- Produces: `/api/v1/github/repositories` and `/issues` responses carry `revision` and `ETag: W/"<revision>-<query-hash>"`; `If-None-Match` match returns `304`; `?since=<revision>` returns `{revision, upserted, removed}` or `{resync:true,…full list…}`; a generic helper `etag_json(body)` (content-hash ETag, `304` on match) applied to the read-only endpoints polled by Hosts, Sessions and Services.
 
 - [ ] **Step 1: Write failing tests:** unchanged GitHub list → second request with `If-None-Match` is `304`; after one change `since` returns only that row; stale `since` returns `resync`; generic endpoint returns `304` for an identical body and `200` after a change.
 - [ ] **Step 2-4;** **Step 5: Commit** `feat(api): ETag and since-deltas for GitHub and polled endpoints`. (Close PR-G2.)
@@ -436,7 +438,7 @@ Spec section: "Collaboration room editor and shared work". Literal text reaches 
 
 ## Self-review
 
-- **Spec coverage:** patcher (1), calm/motion (2, 5, 10-12, 16), SSE (3), bus (4), freshness/tokens/dark (5, 13, 17), router and five routes (6-9), per-page polish (10-15), docs (18), view migration (19), G1 store, G2/G3 incremental + reconciliation, G4 org scoping, G5 budget, G6 detail, G7/G8 ETag + deltas, G9 Projects. Operator decisions: org allowlist (G4, G9), dark (5, 17), calm (2, 5, 16).
+- **Spec coverage:** patcher (1), calm/motion (2, 5, 10-12, 16), SSE (3), bus (4), freshness/tokens/dark (5, 13, 17), router and four routes (6-9), per-page polish (10-15), docs (18), view migration (19), G1 store, G2/G3 incremental + reconciliation, G4 org scoping, G5 budget, G6 detail, G7/G8 ETag + deltas, G9 Projects. Operator decisions: org allowlist (G4, G9), dark (5, 17), calm (2, 5, 16).
 - **Collab track:** addressing (C1), completion (C2), chips (C3), `#` refs (C4, needs G2+G4), files (C5), commands and write gate (C6), status/presence (C7). The board and `/summarize` content are deferred (spec "later, optional").
 - **Gaps accepted:** no webhooks (non-goal). Generic ETag is body-hash (spec ruling).
 - **Type consistency:** `patchList/patchText/patchAttr` (Task 1) are the only patch names used later; `tween/flash/setCalm/isCalm/loadCalm` (Task 2) likewise; store method names in G1 are the ones G2-G6 call.
