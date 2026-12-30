@@ -230,7 +230,8 @@ def test_typed_maintenance_acceptance_is_not_interactive_progress(tmp_path):
     assert not observer.observations
 
 
-def test_running_reload_is_polled_only_after_proven_handler_handover(tmp_path):
+@pytest.mark.parametrize("valid", [True, False])
+def test_running_reload_is_polled_only_after_proven_handler_handover(tmp_path, valid):
     store, plan = setup(tmp_path)
     entry = plan["sessions"][0]
     entry["status"] = "unknown"
@@ -242,10 +243,14 @@ def test_running_reload_is_polled_only_after_proven_handler_handover(tmp_path):
     }
     store.write(plan)
     observer = Observer()
-    observer.current.update(instanceId="new-handler", sourceRoot="/runtime")
+    observer.current.update(instanceId="new-handler", sourceRoot="/runtime", sessionControl=valid)
     observer.current["runtime"] = {"commit": "b" * 40, "pending": False}
     result = verify(store, plan, observer)["sessions"][0]
     assert result["status"] == "unknown"  # Receipt success never clears dedupe or resumes work.
+    if not valid:
+        assert result["verification"]["state"] == "verification_unknown"
+        assert not observer.status_reads
+        return
     assert result["verification"]["state"] == "operation_succeeded"
     assert observer.status_reads == [
         {"action": "status", "operationId": "operation", "expectedInstanceId": "new-handler"}

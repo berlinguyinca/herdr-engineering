@@ -34,6 +34,8 @@ def _operation_status(entry, target, transport):
     operation = _pending_operation(entry)
     request = operation["request"]
     current = transport.observe(target, entry["paneId"])
+    if current.get("sessionControl") is not True:
+        raise ValueError("unsupported session control contract")
     compared = [key for key in IDENTITY if key != "instanceId" or request["action"] != "reload"]
     if any(current.get(key) != entry["identity"][key] for key in compared):
         raise ValueError("session/process ownership changed")
@@ -105,7 +107,7 @@ def _original_requirements(entry):
 
 def _interactive_status(entry, target, transport):
     current = transport.observe(target, entry["paneId"], baseline=entry["baseline"])
-    if proof(current) != entry["identity"]:
+    if current.get("sessionControl") is not True or proof(current) != entry["identity"]:
         raise ValueError("session/process ownership changed")
     evidence = current.get("progressEvidence") or {}
     if evidence.get("baselinePresent") is not True or evidence.get("baselineAncestor") is not True:

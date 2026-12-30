@@ -932,6 +932,7 @@ def _operation(plan, state, key, action, fields, transport, target, root, save):
     receipt = result.get("maintenance") if isinstance(result, dict) else None
     if (
         not isinstance(receipt, dict)
+        or (receipt.get("result") is not None and not isinstance(receipt["result"], dict))
         or receipt.get("operationId") != operation["request"]["operationId"]
         or receipt.get("action") != action
         or receipt.get("status") not in ("running", "succeeded", "failed", "skipped")
@@ -1023,7 +1024,25 @@ def _session(plan, state, transport, target, root, save):
             or not isinstance(operation, dict)
             or not isinstance(operation.get("request"), dict)
             or operation["request"].get("action") != key
+            or not isinstance(operation["request"].get("operationId"), str)
+            or not operation["request"]["operationId"]
+            or not isinstance(operation["request"].get("expectedInstanceId"), str)
+            or type(operation.get("attempts")) is not int
             or ("receipt" in operation and not isinstance(operation["receipt"], dict))
+            or (
+                operation.get("receipt", {}).get("result") is not None
+                and not isinstance(operation["receipt"]["result"], dict)
+            )
+            or (
+                "receipt" in operation
+                and (
+                    operation["receipt"].get("action") != key
+                    or operation["receipt"].get("operationId")
+                    != operation["request"]["operationId"]
+                    or operation["receipt"].get("status")
+                    not in ("running", "succeeded", "skipped", "failed")
+                )
+            )
         ):
             raise ValueError("unsupported maintenance operation in saved rollout")
     activation_needed = (

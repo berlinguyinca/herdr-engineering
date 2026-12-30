@@ -2989,7 +2989,20 @@ def test_activation_status_requires_the_exact_session(field, after, tmp_path):
         assert not wire.calls
 
 
-@pytest.mark.parametrize("bad", [[], {"prepare": "bad"}, {"reload": {"request": []}}])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {
+            "prepare": {
+                "request": {"action": "prepare"},
+                "receipt": {"status": "succeeded", "result": ["bad"]},
+            }
+        },
+        [],
+        {"prepare": "bad"},
+        {"reload": {"request": []}},
+    ],
+)
 def test_corrupt_operations_block_only_that_session(tmp_path, bad):
     store, plan = setup_rollout(tmp_path)
     wire = Wire()
