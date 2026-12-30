@@ -1,4 +1,4 @@
-"""Spec 08: agent mission/session trace on recorded builds. Real subprocesses."""
+"""Spec 08: agent session trace on recorded builds. Real subprocesses."""
 import json
 import os
 import sqlite3
@@ -48,14 +48,14 @@ def test_trace_id_rejected(value):
 def test_trace_in_events_without_argv_or_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SOME_API_TOKEN", SECRET)
     state = tmp_path / "s"
-    trace = bm.make_trace("sess-1", "mission-7")
+    trace = {**bm.make_trace("sess-1"), "extra": SECRET}
     code = run_gated(["sh", "-c", f"exit 0 # {SECRET}"], slots=2, max_load=0,
                      state_dir=state, record=True, trace=trace)
     assert code == 0
     evs = _events(state)
     assert [e["event"] for e in evs] == ["build_started", "build_finished"]
     for e in evs:
-        assert e["trace"] == {"session": "sess-1", "mission": "mission-7", "source": "pi"}
+        assert e["trace"] == {"session": "sess-1", "source": "pi"}
         assert e["host"] and e["ts"] and e["cmd_kind"] == "other"
     raw = (state / "builds.jsonl").read_text()
     assert SECRET not in raw and "SOME_API_TOKEN" not in raw and "exit 0" not in raw
@@ -64,13 +64,13 @@ def test_trace_in_events_without_argv_or_env(tmp_path, monkeypatch):
 def test_trace_populates_registry_ids(tmp_path):
     state = tmp_path / "s"
     run_gated(["true"], slots=2, max_load=0, state_dir=state, record=True,
-              trace=bm.make_trace("sess-2", "mission-9"))
+              trace=bm.make_trace("sess-2"))
     con = sqlite3.connect(state / "build-registry.db")
     try:
-        row = con.execute("SELECT owner_session, mission_id FROM builds").fetchone()
+        row = con.execute("SELECT owner_session FROM builds").fetchone()
     finally:
         con.close()
-    assert row == ("sess-2", "mission-9")
+    assert row == ("sess-2",)
 
 
 def test_no_trace_means_no_field(tmp_path):
@@ -80,8 +80,8 @@ def test_no_trace_means_no_field(tmp_path):
 
 
 def test_make_trace_drops_invalid_parts():
-    assert bm.make_trace("ok-1", "bad value") == {"session": "ok-1", "source": "pi"}
-    assert bm.make_trace("bad value", None) is None
+    assert bm.make_trace("ok-1") == {"session": "ok-1", "source": "pi"}
+    assert bm.make_trace("bad value") is None
 
 
 def _cli(args, state, home, extra_env=None):
@@ -105,11 +105,11 @@ def test_cli_require_cache_enabled_disabled_runs_plain_and_unrecorded(tmp_path):
 
 def test_cli_trace_flags_recorded(tmp_path):
     state = tmp_path / "state"
-    r = _cli(["--record", "--max-load", "0", "--trace-session", "s1", "--trace-mission", "m1",
+    r = _cli(["--record", "--max-load", "0", "--trace-session", "s1",
               "--", "true"], state, tmp_path)
     assert r.returncode == 0, r.stderr
     evs = _events(state / "build-gates")
-    assert evs[0]["trace"] == {"session": "s1", "mission": "m1", "source": "pi"}
+    assert evs[0]["trace"] == {"session": "s1", "source": "pi"}
 
 
 def test_cli_bad_trace_value_is_dropped_not_fatal(tmp_path):

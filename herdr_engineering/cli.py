@@ -229,8 +229,6 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
                         "run the command directly, ungated and unrecorded (spec 08)")
     p.add_argument("--trace-session", default=None, metavar="ID",
                    help="agent session id to record with --record (validated, non-secret ids only)")
-    p.add_argument("--trace-mission", default=None, metavar="ID",
-                   help="agent mission/task id to record with --record (validated)")
     p.add_argument("--status", action="store_true",
                    help="print current build-gate occupancy (and recorded-build summary) and exit")
     p.add_argument("--json", action="store_true",
@@ -4159,8 +4157,7 @@ def _cmd_build_coordinate(args) -> int:
             print(f"build-coordinate: could not exec {cmd[0]}: {exc}", file=sys.stderr)
             return 127
     from .build_metrics import make_trace
-    trace = make_trace(getattr(args, "trace_session", None),
-                       getattr(args, "trace_mission", None))
+    trace = make_trace(getattr(args, "trace_session", None))
     if getattr(args, "trace_session", None) and trace is None:
         print("build-coordinate: --trace-session ignored (not a plain non-secret id)",
               file=sys.stderr)

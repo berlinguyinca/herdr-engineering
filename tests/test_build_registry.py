@@ -663,3 +663,18 @@ def test_an_unrecorded_build_keeps_the_reason(tmp_path):
                            host="h", cmd=["cargo", "build"])
     assert run.unavailable is True
     assert run.unavailable_reason and "cannot initialise registry" in run.unavailable_reason
+
+
+def test_session_registry_preserves_prior_optional_columns_and_history(tmp_path):
+    registry = br.Registry(tmp_path)
+    with sqlite3.connect(registry.path) as conn:
+        conn.execute("ALTER TABLE builds ADD COLUMN retired_context TEXT")
+        conn.execute("UPDATE schema_version SET version=1")
+    record = new(registry)
+    with sqlite3.connect(registry.path) as conn:
+        conn.execute("UPDATE builds SET retired_context='preserved'")
+    upgraded = br.Registry(tmp_path)
+    assert "retired_context" not in upgraded.get_build(record.build_id)
+    with sqlite3.connect(registry.path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone() == (2,)
+        assert conn.execute("SELECT retired_context FROM builds").fetchone() == ("preserved",)
