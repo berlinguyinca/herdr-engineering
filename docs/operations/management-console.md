@@ -155,3 +155,13 @@ an attempt without generating a repeated-failure decision. The target shows
 `stopped` until a newer attempt or escalation changes its state. Cost is the amount reserved at admission, never an
 invoice. A report with incomplete class history or more than 5,000 rows
 reports unavailable instead of silently dropping observations.
+
+## Approve as class
+
+For a priced exception, compare the displayed action, target, project,
+milestone, duration and ceiling with the one-off request. Choose
+`approve_as_class` to create an inactive proposal. Check its version and
+scope on the policy class list. The configured policy owner must separately
+confirm activation. If the name already exists, review that class before
+resolving the pending decision. A name-only handoff has no executable terms
+and needs a separate proposal. See the [decision workflow](decision-inbox.md#producing-a-scoped-class-proposal).
