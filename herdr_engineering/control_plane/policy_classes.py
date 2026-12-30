@@ -1,0 +1,1174 @@
+"""Policy classes: a named, bounded class of actions that executes without a per-action approval card (#1256).
+
+A class is data the operator approves once: a name, the action types it covers, a scope (projects, milestones,
+repositories, hosts, services), a spend ceiling, a time window, who created it and its state. When an action matches
+an ACTIVE class the caller may run it without asking; when nothing matches, or when any part of the match cannot be
+verified, the caller falls back to the existing approval card.
+
+Three rules hold everywhere in here:
+
+* **Fail closed.** An unparsable table, a missing ceiling, an unknown state, an unpriced action, a class that is
+  suspended or revoked, a ceiling that cannot be read: every one of them yields ``FALLBACK`` (the card), never a
+  silent allow. There is no "close enough" anywhere in the matching path.
+* **Pure.** No store, no network, no clock of its own, no execution. The caller supplies ``now``, the spend reader and
+  the spend writer. ``evaluate`` returns a decision and never performs the action, so a suspension that lands between
+  queueing and execution is honoured: the decision is made at execution time.
+* **Widening is recorded, narrowing is free.** A class may be widened (ceiling up, window longer, more action types,
+  more scope) only by an operator with a reason, and the widening is stamped on the class and its revision raised.
+  It may be narrowed, suspended or revoked at any time, and narrowing never needs a reason.
+
+Scope globs are literal and single-segment (``acme/*`` matches ``acme/app`` and not ``acme/app/inner``), and an empty
+scope field means "nothing", never "anything": a class has to spell out what it covers.
+
+Nothing in this module writes a class, executes an action or decides a merge. Persistence, the ``/api/v1`` surface and
+the weekly digest delivery are the caller's (see the issue's remaining work).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Final, Literal
+
+# ---------------------------------------------------------------------------------------------------- bounds
+#: One recorded spend figure. Anything past this is refused rather than summed into a nonsense ceiling.
+MAX_AMOUNT: Final = 1e9
+#: Ceiling cap, dollars per class per window.
+MAX_CEILING: Final = 1e6
+#: Widest and narrowest windows a class may ask for. A class with no window is a standing approval, so there is no
+#: "unbounded" spelling here.
+MIN_WINDOW_SECONDS: Final = 60.0
+MAX_WINDOW_SECONDS: Final = 7 * 86_400.0
+#: Entries per list field, so one class cannot carry a table of everything.
+MAX_ENTRIES: Final = 200
+#: Rows a digest reads at once. The caller pages the audit log; this is the page.
+MAX_DIGEST_ROWS: Final = 5000
+#: Consecutive refusals of one action type that read as a cluster worth telling the operator about.
+FAILURE_CLUSTER: Final = 3
+#: A class at or above this share of its ceiling is worth a widen/narrow recommendation.
+NEAR_CEILING_SHARE: Final = 0.8
+#: The narrowest window a proposal may ask for: long enough to be enforceable, short enough to be one action.
+PROPOSAL_WINDOW_SECONDS: Final = 300.0
+
+#: Target kinds, and the scope field each one is checked against. A target kind with no scope field is never
+#: covered, so adding a kind means saying where its scope lives.
+TARGET_KINDS: Final = ("project", "milestone", "repo", "host", "service")
+#: The scope fields a class may carry, in the order they are read.
+SCOPE_FIELDS: Final = ("projects", "milestones", "repos", "hosts", "services")
+_SCOPE_FIELD_FOR: Final = {kind: f"{kind}s" for kind in TARGET_KINDS}
+
+STATE_PROPOSED: Final = "proposed"
+STATE_ACTIVE: Final = "active"
+STATE_SUSPENDED: Final = "suspended"
+STATE_REVOKED: Final = "revoked"
+STATES: Final = (STATE_PROPOSED, STATE_ACTIVE, STATE_SUSPENDED, STATE_REVOKED)
+
+#: The outcome of one evaluation. ``ALLOW`` means "no card needed"; ``FALLBACK`` means "ask the operator".
+ALLOW: Final = "allow"
+FALLBACK: Final = "fallback"
+
+_CURRENCY = re.compile(r"[A-Z]{3}\Z")
+_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
+_ACTION_TYPE = re.compile(r"[a-z0-9][a-z0-9._:-]{0,63}\Z")
+#: A scope entry: literal path segments, with one trailing ``/*`` for a prefix. A bare ``*`` is refused: a class
+#: must spell out what it covers, and "everything" is not a scope.
+_GLOB = re.compile(r"[a-zA-Z0-9_.-]{1,63}(?:/[a-zA-Z0-9_.-]{1,63})*(?:/\*)?\Z")
+#: A concrete target name: no wildcards, so one approval cannot stand for everything.
+_CONCRETE = re.compile(r"[a-zA-Z0-9_.-]{1,63}(?:/[a-zA-Z0-9_.-]{1,63})*\Z")
+#: An identity: a user, an agent or a host label. Lower-case letters, digits and ``._-:@/``.
+_ACTOR = re.compile(r"[a-z0-9][a-z0-9._:/-]{0,63}\Z")
+_REASON = re.compile(r"[A-Za-z0-9 ,.;:()'/=_-]{4,200}\Z")
+
+
+class PolicyClassError(ValueError):
+    """A policy class that cannot be trusted. Never a reason to allow an action."""
+
+
+def _text(value: Any, pattern: re.Pattern, where: str) -> str:
+    if pattern in (_CONCRETE, _GLOB) and isinstance(value, str):
+        if len(value) > 255 or any(segment in (".", "..") for segment in value.split("/")):
+            raise PolicyClassError(f"{where} must contain bounded literal segments")
+    if not isinstance(value, str) or pattern.fullmatch(value) is None:
+        raise PolicyClassError(f"{where} must be a plain name (got something else)")
+    return value
+
+
+def _instant(value: Any, where: str) -> float:
+    """A finite, non-negative Unix instant. ``None`` and ``nan`` are refused: an unverifiable time is not a time."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise PolicyClassError(f"{where} must be a finite non-negative timestamp")
+    return float(value)
+
+
+def _amount(value: Any, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise PolicyClassError(f"{where} must be a finite number")
+    if not 0.0 <= value <= MAX_AMOUNT:
+        raise PolicyClassError(f"{where} must be between 0 and {MAX_AMOUNT:g}")
+    return float(value)
+
+
+def _entries(value: Any, where: str, pattern: re.Pattern) -> tuple[str, ...]:
+    """A bounded list of plain entries, order preserved, duplicates refused.
+
+    A duplicate is refused rather than deduplicated: two spellings of one entry means the table was hand-edited and
+    the operator should look at it, not at the matcher.
+    """
+    if value is None:
+        return ()
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        raise PolicyClassError(f"{where} must be a list of names")
+    if len(value) > MAX_ENTRIES:
+        raise PolicyClassError(f"{where} must hold at most {MAX_ENTRIES} entries")
+    out: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str):
+            raise PolicyClassError(f"{where} must hold names, not {type(entry).__name__}")
+        name = _text(entry, pattern, where)
+        if name in out:
+            raise PolicyClassError(f"{where} must not repeat an entry")
+        out.append(name)
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------------------- value objects
+@dataclass(frozen=True)
+class Ceiling:
+    """The spend ceiling of one class in one window.
+
+    ``spent_before`` is the spend the class had already recorded when its ceiling was last widened, so a raised cap
+    cannot erase the history that made the raise necessary.
+    """
+
+    cap: float
+    currency: str = "USD"
+    spent_before: float = 0.0
+
+    def __post_init__(self) -> None:
+        cap = _amount(self.cap, "spend ceiling")
+        if cap <= 0:
+            raise PolicyClassError("a spend ceiling must be greater than zero")
+        object.__setattr__(self, "cap", cap)
+        if not isinstance(self.currency, str) or _CURRENCY.fullmatch(self.currency) is None:
+            raise PolicyClassError("spend ceiling currency must be a three-letter code")
+        object.__setattr__(
+            self, "spent_before", _amount(self.spent_before, "spend already recorded")
+        )
+
+
+@dataclass(frozen=True)
+class TimeWindow:
+    """When a class is in force: from ``started_at`` for ``seconds``, and no longer.
+
+    There is no unbounded spelling. A window that has not started, or that has closed, matches nothing.
+    """
+
+    seconds: float | None
+    started_at: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.seconds is not None:
+            if (
+                isinstance(self.seconds, bool)
+                or not isinstance(self.seconds, (int, float))
+                or not math.isfinite(self.seconds)
+                or not MIN_WINDOW_SECONDS <= self.seconds <= MAX_WINDOW_SECONDS
+            ):
+                raise PolicyClassError(
+                    f"window_seconds must be between {MIN_WINDOW_SECONDS:g} and {MAX_WINDOW_SECONDS:g}"
+                )
+        if self.started_at is not None:
+            object.__setattr__(self, "started_at", _instant(self.started_at, "window started_at"))
+
+    def closed(self, now: float) -> float:
+        """The instant this window closes. A window with no start never closes on its own, and is refused: such a
+        class would be a standing approval with a start date on it."""
+        now = _instant(now, "now")
+        if self.started_at is None:
+            raise PolicyClassError("a time window needs a start instant")
+        if self.seconds is None:
+            raise PolicyClassError("a time window needs a length")
+        return self.started_at + self.seconds
+
+    def covers(self, at: float) -> bool:
+        """``at`` inside ``[started_at, started_at + seconds)``. Anything unverified is outside."""
+        if self.seconds is None or self.started_at is None:
+            return False
+        try:
+            at = _instant(at, "at")
+        except PolicyClassError:
+            return False
+        return self.started_at <= at < self.closed(at)
+
+    def rolled(self, started_at: float) -> TimeWindow:
+        """The same window beginning at ``started_at``. The length is unchanged: rolling a window forward is not
+        lengthening it, and a window that never expires is not a window."""
+        return TimeWindow(seconds=self.seconds, started_at=_instant(started_at, "started_at"))
+
+
+@dataclass(frozen=True)
+class Scope:
+    """What a class may touch, by kind. An empty field means "nothing of that kind", never "everything"."""
+
+    projects: tuple[str, ...] = ()
+    milestones: tuple[str, ...] = ()
+    repos: tuple[str, ...] = ()
+    hosts: tuple[str, ...] = ()
+    services: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in SCOPE_FIELDS:
+            value = getattr(self, name)
+            entries = _entries(value, f"scope.{name}", _GLOB)
+            object.__setattr__(self, name, entries)
+
+    def covers(self, kind: str, name: str) -> bool:
+        """True when ``kind``/``name`` is inside this scope. An unknown kind is never covered."""
+        field_name = _SCOPE_FIELD_FOR.get(kind)
+        if field_name is None:
+            return False
+        return _glob_hits(getattr(self, field_name), name)
+
+    def is_empty(self) -> bool:
+        return all(not getattr(self, name) for name in SCOPE_FIELDS)
+
+
+@dataclass(frozen=True)
+class Target:
+    """One action's target: a kind from ``TARGET_KINDS`` and a name inside it."""
+
+    kind: str
+    name: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in TARGET_KINDS:
+            raise PolicyClassError(f"target kind must be one of {', '.join(TARGET_KINDS)}")
+        object.__setattr__(self, "name", _text(self.name, _CONCRETE, "target name"))
+
+    def as_str(self) -> str:
+        return f"{self.kind}:{self.name}"
+
+    @staticmethod
+    def parse(value: str) -> Target:
+        """``"repo:acme/app"`` back to a target. Anything else is refused rather than guessed at."""
+        if not isinstance(value, str) or value.count(":") != 1:
+            raise PolicyClassError("audit target must read kind:name")
+        kind, _, name = value.partition(":")
+        return Target(kind, name)
+
+
+def _glob_hits(patterns: Sequence[str], name: str) -> bool:
+    """Literal match, or a single trailing ``/*`` prefix. ``*`` never crosses a ``/`` and never matches nothing."""
+    if not isinstance(name, str) or not name:
+        return False
+    for pattern in patterns:
+        if pattern == name:
+            return True
+        if (
+            pattern.endswith("/*")
+            and name.startswith(pattern[:-1])
+            and "/" not in name[len(pattern) - 1 :]
+        ):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------------------------------- the class
+@dataclass(frozen=True)
+class PolicyClass:
+    """One standing approval, spelled out. Everything a matcher needs is here and nothing is optional."""
+
+    name: str
+    action_types: tuple[str, ...]
+    scope: Scope
+    ceiling: Ceiling
+    window: TimeWindow
+    created_by: str
+    created_at: float
+    state: str = STATE_PROPOSED
+    project: str | None = None
+    description: str = ""
+    revision: int = 0
+    widened_at: float | None = None
+    widened_by: str | None = None
+    widen_reason: str | None = None
+    suspended_at: float | None = None
+    suspended_by: str | None = None
+    revoked_at: float | None = None
+    revoked_by: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", _text(self.name, _NAME, "policy class name"))
+        object.__setattr__(
+            self, "action_types", _entries(self.action_types, "action_types", _ACTION_TYPE)
+        )
+        if not self.action_types:
+            raise PolicyClassError("action_types must name at least one action type")
+        if not isinstance(self.scope, Scope):
+            raise PolicyClassError("scope must be a Scope")
+        if not isinstance(self.ceiling, Ceiling):
+            raise PolicyClassError("ceiling must be a Ceiling")
+        if not isinstance(self.window, TimeWindow):
+            raise PolicyClassError("window must be a TimeWindow")
+        object.__setattr__(self, "created_by", _text(self.created_by, _ACTOR, "created_by"))
+        object.__setattr__(self, "created_at", _instant(self.created_at, "created_at"))
+        if self.state not in STATES:
+            raise PolicyClassError(f"state must be one of {', '.join(STATES)}")
+        if self.project is not None:
+            object.__setattr__(self, "project", _text(self.project, _NAME, "project"))
+        if self.description and not isinstance(self.description, str):
+            raise PolicyClassError("description must be text")
+        if (
+            isinstance(self.revision, bool)
+            or not isinstance(self.revision, int)
+            or self.revision < 0
+        ):
+            raise PolicyClassError("revision must be a non-negative integer")
+        for stamp in ("widened_at", "suspended_at", "revoked_at"):
+            value = getattr(self, stamp)
+            if value is not None:
+                object.__setattr__(self, stamp, _instant(value, stamp))
+
+
+@dataclass(frozen=True)
+class ActionRequest:
+    """The action being considered. ``estimated_cost`` is ``None`` when nothing has priced it, which is not zero."""
+
+    actor: str
+    action_type: str
+    target: Target
+    estimated_cost: float | None = None
+    at: float = 0.0
+    project: str | None = None
+    milestone: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "actor", _text(self.actor, _ACTOR, "actor"))
+        object.__setattr__(
+            self, "action_type", _text(self.action_type, _ACTION_TYPE, "action_type")
+        )
+        if not isinstance(self.target, Target):
+            raise PolicyClassError("target must be a Target")
+        if self.estimated_cost is not None:
+            object.__setattr__(
+                self, "estimated_cost", _amount(self.estimated_cost, "estimated_cost")
+            )
+        object.__setattr__(self, "at", _instant(self.at, "at"))
+        if self.project is not None:
+            object.__setattr__(self, "project", _text(self.project, _NAME, "project"))
+        if self.milestone is not None:
+            object.__setattr__(self, "milestone", _text(self.milestone, _NAME, "milestone"))
+
+
+# ---------------------------------------------------------------------------------------------------- matching
+@dataclass(frozen=True)
+class Match:
+    """One class's verdict on one request. ``reasons`` always says why, so a refusal can be audited and shown."""
+
+    class_name: str | None
+    matched: bool
+    reasons: tuple[str, ...] = ()
+
+    @property
+    def blocked(self) -> bool:
+        return not self.matched
+
+
+def match(policy: Any, request: Any) -> Match:
+    """Does this one class cover this action? Never raises: an unusable class is reported, not matched.
+
+    A table read off disk is only as good as its last writer, so anything that is not a well-formed class is a
+    refusal with the class's name left unknown, never a match.
+    """
+    try:
+        reasons = _refusals(policy, request)
+        name = policy.name
+    except (PolicyClassError, TypeError, ValueError, AttributeError, KeyError) as exc:
+        return Match(None, False, (f"invalid class: {exc}",))
+    return Match(name, not reasons, reasons)
+
+
+def match_all(policies: Iterable[PolicyClass], request: ActionRequest) -> tuple[Match, ...]:
+    """Every class's verdict, in the caller's order. The first ``matched`` is the one a caller may act on; a later
+    class can never widen an earlier refusal."""
+    return tuple(match(p, request) for p in policies)
+
+
+def _refusals(policy: PolicyClass, request: ActionRequest) -> tuple[str, ...]:
+    """Why ``policy`` does not cover ``request``. Empty means it does."""
+    if policy.state == STATE_SUSPENDED:
+        return ("class is suspended",)
+    if policy.state == STATE_REVOKED:
+        return ("class is revoked",)
+    if policy.state == STATE_PROPOSED:
+        return ("class is proposed and not approved",)
+    if policy.window.started_at is None:
+        return ("the class has no window start, so it is not in force at any instant",)
+    if request.action_type not in policy.action_types:
+        return (f"action type {request.action_type} is not covered by this class",)
+    if not policy.scope.covers(request.target.kind, request.target.name):
+        return (f"target {request.target.as_str()} is outside the class scope",)
+    if policy.project is not None and policy.project != request.project:
+        return (f"class belongs to project {policy.project}, request belongs to {request.project}",)
+    if policy.scope.projects and not _glob_hits(policy.scope.projects, request.project):
+        return (f"project {request.project} is outside the class scope",)
+    if policy.scope.milestones and not _glob_hits(policy.scope.milestones, request.milestone):
+        return (f"milestone {request.milestone} is outside the class scope",)
+    if not policy.window.covers(request.at):
+        return (f"the class window does not cover this moment ({request.at:g})",)
+    return ()
+
+
+# ---------------------------------------------------------------------------------------------------- rolling spend
+class SpendLedger:
+    """Rolling per-class spend: what a class has cost inside its current window.
+
+    The caller supplies the instants. Entries older than the window are dropped as they are read, so a long-idle
+    class does not carry its history into the next window, and a class whose window has closed counts nothing.
+    """
+
+    def __init__(
+        self,
+        cap: float | None,
+        window_seconds: float | None = None,
+        started_at: float | None = None,
+    ) -> None:
+        """``cap`` is the ceiling this ledger enforces against and ``window_seconds`` the rolling length of the
+        window; both are required. A ledger with neither is a free-for-all, and a free-for-all is not a control."""
+        if cap is None:
+            raise PolicyClassError("cap is required: an unknown ceiling is not an unlimited one")
+        if window_seconds is None:
+            raise PolicyClassError(
+                "window_seconds is required: a ledger with no window never rolls over"
+            )
+        self.cap = _amount(cap, "cap")
+        if self.cap <= 0:
+            raise PolicyClassError("cap must be greater than zero")
+        self.window_seconds = _instant(window_seconds, "window_seconds")
+        if not MIN_WINDOW_SECONDS <= self.window_seconds <= MAX_WINDOW_SECONDS:
+            raise PolicyClassError(
+                f"window_seconds must be between {MIN_WINDOW_SECONDS:g} and {MAX_WINDOW_SECONDS:g}"
+            )
+        self.started_at = None if started_at is None else _instant(started_at, "started_at")
+        self._entries: dict[str, list[tuple[float, float]]] = {}
+
+    def record(self, class_name: str, amount: float, at: float) -> None:
+        """Charge ``amount`` to ``class_name`` at ``at``. A non-finite, negative or absurd amount is refused."""
+        if not isinstance(class_name, str) or not class_name:
+            raise PolicyClassError("a spend entry needs a class name")
+        self._entries.setdefault(class_name, []).append(
+            (_instant(at, "at"), _amount(amount, "amount"))
+        )
+
+    def _prune(self, class_name: str, at: float) -> list[tuple[float, float]]:
+        """The entries inside the window ending at ``at``. Entries that left it are dropped for good."""
+        rows = [r for r in self._entries.get(class_name, ()) if self._inside(r[0], at)]
+        self._entries[class_name] = rows + [
+            r for r in self._entries.get(class_name, ()) if r[0] > at
+        ]
+        return rows
+
+    def _inside(self, at: float, now: float) -> bool:
+        """An entry counts when it falls in ``[now - window, now]``: never after the instant being enforced, and
+        never before the window opened. An entry stamped in the future is not a discount."""
+        if at > now:
+            return False
+        if self.started_at is not None and at < self.started_at:
+            return False
+        return at >= now - self.window_seconds
+
+    def spend(self, class_name: str, at: float | None = None) -> float:
+        """What ``class_name`` has spent inside the window ending at ``at`` (the newest entry, when omitted).
+
+        The sum is bounded by ``MAX_AMOUNT``: a nonsense table cannot inflate a ceiling into an overflow.
+        """
+        if at is None:
+            at = self._latest(class_name)
+        if at is None:
+            return 0.0
+        total = 0.0
+        for _, amount in self._prune(class_name, at):
+            total = min(total + amount, MAX_AMOUNT)
+        return total
+
+    def _latest(self, class_name: str) -> float | None:
+        rows = self._entries.get(class_name)
+        return None if not rows else max(r[0] for r in rows)
+
+    def spend_now(self, class_name: str, at: float) -> float:
+        """The shape ``evaluate`` calls: spend for one class at one instant."""
+        return self.spend(class_name, at)
+
+
+# ---------------------------------------------------------------------------------------------------- evaluation
+@dataclass(frozen=True)
+class Decision:
+    """What the caller may do with one request. ``ALLOW`` means no card; ``FALLBACK`` means ask the operator.
+
+    There is no field for having done anything: this module never executes.
+    """
+
+    outcome: Literal["allow", "fallback"]
+    class_name: str | None
+    reasons: tuple[str, ...] = ()
+    matched_at: float | None = None
+
+    @property
+    def may_run_without_a_card(self) -> bool:
+        return self.outcome == ALLOW
+
+
+def evaluate(
+    policies: Iterable[PolicyClass],
+    request: ActionRequest,
+    *,
+    spend: Callable[..., float],
+    at: float | None = None,
+    spend_caps: Mapping[str, float] | None = None,
+) -> Decision:
+    """Decide one request against ``policies``. Pure: reads spend through ``spend(class_name, at=...)`` and writes
+    nothing.
+
+    A class that matches on scope but cannot be priced is reported as a refusal carrying that class's name, so the
+    audit row and the card both say which class was in the way. ``spend_caps`` is the caller's authoritative cap
+    table (class name -> cap); a class absent from it is refused, because the cap that is enforced is the one the
+    caller can prove.
+    """
+    at = _instant(request.at if at is None else at, "at")
+    refusals: list[tuple[str | None, str]] = []
+    for policy in policies:
+        if not isinstance(policy, PolicyClass):
+            return Decision(FALLBACK, None, ("invalid policy class",), at)
+        verdict = match(policy, dataclasses.replace(request, at=at))
+        if not verdict.matched:
+            refusals.extend((policy.name, reason) for reason in verdict.reasons)
+            continue
+        refusal = _ceiling_refusal(policy, request, spend, at, spend_caps)
+        if refusal is not None:
+            return Decision(FALLBACK, policy.name, (refusal,), at)
+        return Decision(ALLOW, policy.name, (), at)
+    # Nothing matched: the action goes to the operator's card, with every reason collected.
+    reasons = tuple(dict.fromkeys(reason for _, reason in refusals)) or (
+        "no class covers this action",
+    )
+    names = tuple(dict.fromkeys(name for name, _ in refusals if name))
+    return Decision(FALLBACK, names[0] if len(names) == 1 else None, reasons, at)
+
+
+def _ceiling_refusal(
+    policy: PolicyClass,
+    request: ActionRequest,
+    spend: Callable[..., float],
+    at: float,
+    spend_caps: Mapping[str, float] | None,
+) -> str | None:
+    """Why the matched class cannot be allowed to run, or ``None`` when it can."""
+    if request.estimated_cost is None:
+        return "this action has no cost estimate, so its spend cannot be checked"
+    if spend_caps is not None and policy.name not in spend_caps:
+        return "the caller has no spend cap on record for this class, so none can be enforced"
+    cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
+    try:
+        cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
+        spent = _amount(spend(policy.name, at=at), "recorded spend")
+    except (PolicyClassError, TypeError, ValueError, ArithmeticError, RuntimeError, OSError):
+        return "the spend ceiling could not be read"
+    if not math.isfinite(cap_value) or cap_value <= 0:
+        return "the class ceiling is not a positive number"
+    if Decimal(str(spent)) + Decimal(str(request.estimated_cost)) > Decimal(str(cap_value)):
+        return (
+            f"the class ceiling would be exceeded ({spent:g} recorded + "
+            f"{request.estimated_cost:g} is over {cap_value:g})"
+        )
+    return None
+
+
+def audit_record(
+    decision: Decision,
+    request: ActionRequest,
+    *,
+    currency: str = "USD",
+    project: str | None = None,
+    milestone: str | None = None,
+) -> dict:
+    """The audit row for one decision, allow or fallback. Every execution has one and so does every refusal."""
+    return {
+        "class": decision.class_name,
+        "action": request.action_type,
+        "target": request.target.as_str(),
+        "actor": request.actor,
+        "at": request.at,
+        "outcome": decision.outcome,
+        "cost": request.estimated_cost,
+        "currency": currency,
+        "project": project if project is not None else request.project,
+        "milestone": milestone if milestone is not None else request.milestone,
+        "reasons": tuple(decision.reasons),
+    }
+
+
+# ---------------------------------------------------------------------------------------------------- lifecycle
+def transition(policy: PolicyClass, state: str, *, actor: str, at: float) -> PolicyClass:
+    """Suspend, revoke or resume. Suspend and revoke take effect at once, for queued actions too, because the
+    decision is made at execution time and a suspended or revoked class matches nothing.
+
+    A revoked class is terminal: it is never resumed, only replaced by a new class. A resume keeps the original
+    window and ceiling, so resuming is not a way to reset a class's history.
+    """
+    _text(actor, _ACTOR, "actor")
+    _instant(at, "at")
+    if state not in STATES:
+        raise PolicyClassError(f"state must be one of {', '.join(STATES)}")
+    if state == policy.state:
+        raise PolicyClassError(f"the class is already {state}")
+    if policy.state == STATE_REVOKED:
+        raise PolicyClassError("a revoked class cannot change state; create a new class")
+    if state != STATE_REVOKED and policy.state == STATE_PROPOSED:
+        raise PolicyClassError(
+            "a proposed class needs the operator's explicit approval before it is active"
+        )
+    if state == STATE_PROPOSED:
+        raise PolicyClassError("a class cannot go back to proposed")
+    if state == STATE_SUSPENDED:
+        return dataclasses.replace(
+            policy, state=STATE_SUSPENDED, suspended_at=at, suspended_by=actor
+        )
+    if state == STATE_REVOKED:
+        return dataclasses.replace(policy, state=STATE_REVOKED, revoked_at=at, revoked_by=actor)
+    # Resume from suspended: the window and the ceiling the class was created (or last widened) with.
+    return dataclasses.replace(policy, state=STATE_ACTIVE, suspended_at=None, suspended_by=None)
+
+
+#: The fields ``widen`` may raise. ``state`` is not among them: suspending and revoking are ``transition``.
+WIDENABLE: Final = ("scope", "ceiling", "window", "action_types")
+
+
+def widen(
+    policy: PolicyClass, field_: str, value: Any, *, actor: str, at: float, reason: str
+) -> PolicyClass:
+    """Raise one bounded field of a class, with a recorded reason and a raised revision.
+
+    Only upward. A narrowing (a lower ceiling, a shorter window, fewer action types, a smaller scope) is refused
+    here and belongs in ``transition``/recreation, so a widening can never be mistaken for a tightening.
+    """
+    _text(actor, _ACTOR, "actor")
+    _instant(at, "at")
+    if not isinstance(reason, str) or _REASON.fullmatch(reason) is None:
+        raise PolicyClassError("widen needs a reason of 4 to 200 plain characters")
+    if policy.state == STATE_SUSPENDED:
+        raise PolicyClassError("a suspended class cannot be widened; resume it first")
+    if policy.state == STATE_REVOKED:
+        raise PolicyClassError("a revoked class cannot be widened; create a new class")
+    if policy.state == STATE_PROPOSED:
+        raise PolicyClassError("a proposed class cannot be widened; approve it first")
+    if field_ not in WIDENABLE:
+        raise PolicyClassError(f"widen applies to one of {', '.join(WIDENABLE)}")
+    if field_ == "ceiling":
+        cap = _amount(value, "new spend ceiling")
+        if cap <= policy.ceiling.cap:
+            raise PolicyClassError(
+                "a widening may only raise the spend ceiling; narrow it by recreating the class"
+            )
+        changed = dataclasses.replace(
+            policy,
+            ceiling=dataclasses.replace(
+                policy.ceiling,
+                cap=cap,
+                spent_before=policy.ceiling.spent_before or policy.ceiling.cap,
+            ),
+        )
+    elif field_ == "window":
+        seconds = _instant(value, "new window seconds")
+        if not MIN_WINDOW_SECONDS <= seconds <= MAX_WINDOW_SECONDS:
+            raise PolicyClassError(
+                f"window_seconds must be between {MIN_WINDOW_SECONDS:g} and {MAX_WINDOW_SECONDS:g}"
+            )
+        if seconds <= (policy.window.seconds or 0.0):
+            raise PolicyClassError(
+                "a widening may only lengthen the window; narrow it by recreating the class"
+            )
+        changed = dataclasses.replace(
+            policy, window=dataclasses.replace(policy.window, seconds=seconds)
+        )
+    elif field_ == "action_types":
+        added = _entries(value, "action_types", _ACTION_TYPE)
+        missing = tuple(a for a in added if a not in policy.action_types)
+        if not missing:
+            raise PolicyClassError("a widening must add at least one action type")
+        if len(policy.action_types) + len(missing) > MAX_ENTRIES:
+            raise PolicyClassError(f"a class may cover at most {MAX_ENTRIES} action types")
+        changed = dataclasses.replace(policy, action_types=policy.action_types + missing)
+    else:
+        # scope: only additions, and a scope may never shrink.
+        additions = _scope_additions(policy.scope, value)
+        changed = dataclasses.replace(policy, scope=_merge_scope(policy.scope, additions))
+    return dataclasses.replace(
+        changed, revision=policy.revision + 1, widened_at=at, widened_by=actor, widen_reason=reason
+    )
+
+
+def _scope_additions(current: Scope, value: Any) -> dict[str, tuple[str, ...]]:
+    """Per-field additions from ``value`` (a mapping of field -> entries, or a list applied to every field)."""
+    if isinstance(value, Mapping):
+        raw = dict(value)
+    elif isinstance(value, Sequence) and not isinstance(value, str):
+        entries = _entries(value, "scope", _GLOB)
+        raw = {name: entries for name in SCOPE_FIELDS}
+    else:
+        raise PolicyClassError(
+            "widen scope takes a mapping of field to entries, or a list of entries"
+        )
+    unknown = sorted(set(raw) - set(SCOPE_FIELDS))
+    if unknown:
+        raise PolicyClassError(f"scope.{unknown[0]} is not a scope field")
+    out: dict[str, tuple[str, ...]] = {}
+    for name, entries in raw.items():
+        added = _entries(entries, f"scope.{name}", _GLOB)
+        existing = getattr(current, name)
+        if added and all(a in existing for a in added):
+            raise PolicyClassError(f"scope.{name} may only be widened, not narrowed")
+        if len(existing) + len(added) > MAX_ENTRIES:
+            raise PolicyClassError(f"scope.{name} may hold at most {MAX_ENTRIES} entries")
+        out[name] = added
+    return out
+
+
+def _merge_scope(current: Scope, additions: Mapping[str, tuple[str, ...]]) -> Scope:
+    merged = {name: tuple(getattr(current, name)) for name in SCOPE_FIELDS}
+    for name, added in additions.items():
+        merged[name] = tuple(dict.fromkeys(merged[name] + added))
+    return Scope(**merged)
+
+
+# ---------------------------------------------------------------------------------------------------- parsing
+_KEYS = frozenset(
+    {
+        "name",
+        "action_types",
+        "scope",
+        "spend_ceiling",
+        "window_seconds",
+        "created_by",
+        "created_at",
+        "state",
+        "project",
+        "description",
+    }
+)
+_SCOPE_KEYS = frozenset(SCOPE_FIELDS)
+
+
+def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyClass, ...]:
+    """Validate the stored table (``control_plane.policy_classes``, alongside the agent rules config) into classes.
+
+    A missing ceiling, a missing window or an unknown key is refused: those are exactly the fields that would turn a
+    bounded class into an open-ended standing approval. ``now`` is only used to reject a class whose window closed
+    before it was even read, and is optional so a caller may load the table without a clock.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+        raise PolicyClassError("policy_classes must be a list of classes")
+    if len(raw) > MAX_ENTRIES:
+        raise PolicyClassError(f"policy_classes must hold at most {MAX_ENTRIES} classes")
+    out: list[PolicyClass] = []
+    seen: set[str] = set()
+    for i, entry in enumerate(raw):
+        where = f"policy_classes[{i}]"
+        if not isinstance(entry, Mapping):
+            raise PolicyClassError(f"{where} must be a mapping")
+        unknown = sorted(str(k) for k in set(entry) - _KEYS)
+        if unknown:
+            raise PolicyClassError(f"{where} has an unknown key: {unknown[0]}")
+        for required in ("spend_ceiling", "window_seconds"):
+            if entry.get(required) is None:
+                raise PolicyClassError(
+                    f"{where}.{required} is required: a class without one is not bounded"
+                )
+        name = _text(entry.get("name"), _NAME, f"{where}.name")
+        if name in seen:
+            raise PolicyClassError(f"{where}.name repeats {name}; class names are unique")
+        seen.add(name)
+        scope_raw = entry.get("scope") or {}
+        if not isinstance(scope_raw, Mapping):
+            raise PolicyClassError(f"{where}.scope must be a mapping")
+        if sorted(str(k) for k in set(scope_raw) - _SCOPE_KEYS):
+            raise PolicyClassError(f"{where}.scope has an unknown key")
+        out.append(
+            PolicyClass(
+                name=name,
+                action_types=_entries(
+                    entry.get("action_types"), f"{where}.action_types", _ACTION_TYPE
+                ),
+                scope=Scope(
+                    **{f: _entries(scope_raw.get(f), f"scope.{f}", _GLOB) for f in SCOPE_FIELDS}
+                ),
+                ceiling=Ceiling(
+                    cap=_amount(entry["spend_ceiling"], f"{where}.spend_ceiling"),
+                    currency=entry.get("currency") or "USD",
+                ),
+                window=TimeWindow(
+                    seconds=_instant(entry["window_seconds"], f"{where}.window_seconds"),
+                    started_at=_instant(entry.get("started_at"), f"{where}.started_at")
+                    if entry.get("started_at") is not None
+                    else _instant(entry.get("created_at"), f"{where}.created_at"),
+                ),
+                created_by=_text(entry.get("created_by"), _ACTOR, f"{where}.created_by"),
+                created_at=_instant(entry.get("created_at"), f"{where}.created_at"),
+                state=entry.get("state", STATE_PROPOSED),
+                project=entry.get("project"),
+                description=entry.get("description") or "",
+            )
+        )
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------------------- views
+def class_view(
+    policy: PolicyClass, *, spend: float = 0.0, at: float | None = None, cap: float | None = None
+) -> dict:
+    """The shape the API and the digest serve. ``remaining`` is ``None`` for anything not in force: a suspended or
+    revoked class has no budget to speak of."""
+    effective = policy.ceiling.cap if cap is None else min(policy.ceiling.cap, _amount(cap, "cap"))
+    active = policy.state == STATE_ACTIVE and at is not None and policy.window.covers(at)
+    remaining = None if not active or effective is None else max(0.0, effective - spend)
+    return {
+        "name": policy.name,
+        "project": policy.project,
+        "description": policy.description,
+        "action_types": tuple(policy.action_types),
+        "state": policy.state,
+        "active": active,
+        "scope": {name: tuple(getattr(policy.scope, name)) for name in SCOPE_FIELDS},
+        "ceiling": effective,
+        "currency": policy.ceiling.currency,
+        "spend": spend,
+        "remaining": remaining,
+        "window": {
+            "seconds": policy.window.seconds,
+            "started_at": policy.window.started_at,
+            "closed_at": None
+            if policy.window.seconds is None or policy.window.started_at is None
+            else (policy.window.started_at + policy.window.seconds),
+        },
+        "created_by": policy.created_by,
+        "created_at": policy.created_at,
+        "revision": policy.revision,
+        "widened_at": policy.widened_at,
+        "widened_by": policy.widened_by,
+        "widen_reason": policy.widen_reason,
+        "suspended_at": policy.suspended_at,
+        "suspended_by": policy.suspended_by,
+        "revoked_at": policy.revoked_at,
+        "revoked_by": policy.revoked_by,
+        "at": at,
+    }
+
+
+# ---------------------------------------------------------------------------------------------------- proposals
+@dataclass(frozen=True)
+class ClassProposal:
+    """The narrowest class that covers one approval, offered to the operator for confirmation.
+
+    It is a proposal: ``state`` is ``proposed``, it matches nothing until a person confirms it, and it covers only
+    the action types and targets that were actually approved. A proposal for "everything" is not a thing this module
+    can make.
+    """
+
+    name: str
+    action_types: tuple[str, ...]
+    scope: Scope
+    ceiling: Ceiling
+    window: TimeWindow
+    created_by: str
+    created_at: float
+    project: str
+    proposal_id: str
+    approval_id: str
+    state: str = STATE_PROPOSED
+    approved: bool = False
+
+    def __post_init__(self) -> None:
+        if self.state != STATE_PROPOSED or self.approved:
+            raise PolicyClassError("a class proposal is never approved and never active")
+
+
+def propose_from_approval(
+    approval: Mapping[str, Any], *, history: Iterable[Mapping[str, Any]], now: float
+) -> ClassProposal:
+    """Turn one approval into the narrowest proposed class that covers it.
+
+    The scope is exactly the approved targets (no globs, no widening to siblings), the action types are exactly the
+    approved ones, the window is the smallest enforceable one, and the ceiling is what the approved actions of this
+    target have actually cost so far, so confirming the proposal does not hand out budget nobody asked for.
+    """
+    at = _instant(now, "now")
+    approval_id = _text(approval.get("id"), _NAME, "approval id")
+    action_type = _text(approval.get("action_type"), _ACTION_TYPE, "approval action_type")
+    target = approval.get("target")
+    if not isinstance(target, Target):
+        raise PolicyClassError("approval target must be a Target")
+    if target.name == "*" or target.name.endswith("/*"):
+        raise PolicyClassError(
+            "a wildcard target cannot become a class: approve concrete targets instead"
+        )
+    project = _text(approval.get("project"), _NAME, "approval project")
+    cost = approval.get("cost")
+    if cost is None:
+        raise PolicyClassError("an approval without a cost estimate cannot set a spend ceiling")
+    cost = _amount(cost, "approval cost")
+
+    scope_field = _SCOPE_FIELD_FOR[target.kind]
+    seen: set[str] = {target.name}
+    action_types: set[str] = {action_type}
+    total = cost
+    # A proposal is for one exact action. Past approvals may inform its
+    # single-action ceiling, never introduce a different action or target.
+    for row in history:
+        if (
+            row.get("target") == target
+            and row.get("project") == project
+            and row.get("action_type") == action_type
+            and row.get("currency", "USD") == approval.get("currency", "USD")
+            and row.get("cost") is not None
+        ):
+            total = max(total, _amount(row["cost"], "history cost"))
+    total = min(total, MAX_CEILING)
+
+    return ClassProposal(
+        name=_proposal_name(action_types, target),
+        action_types=tuple(sorted(action_types)),
+        scope=Scope(**{scope_field: tuple(sorted(seen))}),
+        ceiling=Ceiling(cap=total, currency=approval.get("currency") or "USD"),
+        window=TimeWindow(seconds=PROPOSAL_WINDOW_SECONDS, started_at=at),
+        created_by=_text(approval.get("actor") or "operator", _ACTOR, "proposal created_by"),
+        created_at=at,
+        project=project,
+        proposal_id=f"classproposal-{approval_id}",
+        approval_id=approval_id,
+    )
+
+
+def _proposal_name(action_types: Iterable[str], target: Target) -> str:
+    stem = _ACTION_TYPE.fullmatch(next(iter(action_types))) or _ACTION_TYPE.fullmatch("action")
+    base = (stem.group(0) if stem else "action").replace(".", "-").replace(":", "-")
+    name = f"{base}-{target.kind}-{target.name}".replace("/", "-").replace("*", "")
+    name = re.sub(r"[^a-z0-9._-]", "-", name.lower()).strip("-.")
+    return _text(name[:64] or "action-class", _NAME, "proposed class name")
+
+
+# ---------------------------------------------------------------------------------------------------- digest input
+@dataclass(frozen=True)
+class _Row:
+    class_name: str | None
+    action: str
+    target: str
+    actor: str
+    outcome: str
+    cost: float
+    at: float
+    reasons: tuple[str, ...]
+    currency: str
+    project: str | None
+
+
+def _row(raw: Any, where: str) -> _Row:
+    """One audit row, validated. A row that cannot be read is refused rather than counted as something else."""
+    if not isinstance(raw, Mapping):
+        raise PolicyClassError(f"audit row {where} must be a mapping")
+    unknown = sorted(
+        str(k)
+        for k in set(raw)
+        - {
+            "class",
+            "action",
+            "target",
+            "actor",
+            "outcome",
+            "cost",
+            "at",
+            "reasons",
+            "currency",
+            "project",
+            "milestone",
+        }
+    )
+    if unknown:
+        raise PolicyClassError(f"audit row {where} has an unknown key: {unknown[0]}")
+    class_name = raw.get("class")
+    if class_name is not None and not isinstance(class_name, str):
+        raise PolicyClassError(f"audit row {where}.class must be a class name or null")
+    action = _text(raw.get("action"), _ACTION_TYPE, f"audit row {where}.action")
+    target = raw.get("target")
+    if not isinstance(target, str):
+        raise PolicyClassError(f"audit row {where}.target must be a string")
+    Target.parse(target)  # kind:name, refused when it is not
+    actor = _text(raw.get("actor"), _ACTOR, f"audit row {where}.actor")
+    outcome = raw.get("outcome")
+    if outcome not in (ALLOW, FALLBACK):
+        raise PolicyClassError(f"audit row {where}.outcome must be allow or fallback")
+    cost = raw.get("cost")
+    if cost is None:
+        cost = 0.0
+    at = _instant(raw.get("at"), f"audit row {where}.at")
+    reasons = raw.get("reasons") or ()
+    if isinstance(reasons, str) or not isinstance(reasons, Sequence):
+        raise PolicyClassError(f"audit row {where}.reasons must be a list")
+    currency = raw.get("currency") or "USD"
+    if not isinstance(currency, str) or _CURRENCY.fullmatch(currency) is None:
+        raise PolicyClassError(f"audit row {where}.currency must be a three-letter code")
+    project = raw.get("project")
+    if project is not None:
+        project = _text(project, _NAME, f"audit row {where}.project")
+    return _Row(
+        class_name,
+        action,
+        target,
+        actor,
+        outcome,
+        _amount(cost, f"audit row {where}.cost"),
+        at,
+        tuple(str(r) for r in reasons),
+        currency,
+        project,
+    )
+
+
+def audit_digest(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    classes: Iterable[PolicyClass] = (),
+    seen_targets: Iterable[tuple[str, str]] = (),
+    now: float | None = None,
+) -> dict:
+    """What the weekly digest renders: executions and spend per class per project, anomalies, and widen/narrow
+    recommendations. Pure, and the caller delivers it (in-app and as a digest entry, never as per-event pings).
+
+    ``seen_targets`` is the operator's record of targets already executed inside each class, so a target appearing for
+    the first time can be called out. ``now`` defaults to the newest row, so a digest never reads the wall clock.
+    """
+    parsed = [_row(r, f"#{i}") for i, r in enumerate(rows)]
+    if len(parsed) > MAX_DIGEST_ROWS:
+        raise PolicyClassError(
+            f"audit_digest reads at most {MAX_DIGEST_ROWS} rows; page the audit log"
+        )
+    now = max((r.at for r in parsed), default=None) if now is None else _instant(now, "now")
+    by_class: dict[tuple[str | None, str | None], dict] = {}
+    for r in parsed:
+        key = (r.class_name, r.project)
+        cell = by_class.setdefault(
+            key,
+            {
+                "class": r.class_name,
+                "project": r.project,
+                "executions": 0,
+                "spend": 0.0,
+                "currency": r.currency,
+                "targets": set(),
+                "actions": set(),
+                "fallbacks": 0,
+                "last_at": None,
+            },
+        )
+        if cell["currency"] != r.currency:
+            raise PolicyClassError("currency mismatch in audit entries")
+        if r.outcome == ALLOW:
+            cell["executions"] += 1
+            cell["spend"] = min(cell["spend"] + r.cost, MAX_AMOUNT)
+            cell["targets"].add(r.target)
+            cell["actions"].add(r.action)
+            cell["last_at"] = r.at if cell["last_at"] is None else max(cell["last_at"], r.at)
+        else:
+            cell["fallbacks"] += 1
+    classes = tuple(classes)
+    caps = {c.name: c.ceiling.cap for c in classes if c.ceiling.cap is not None}
+    used = {name for name, _ in by_class}
+    for name in caps.keys() - used:
+        by_class[name, None] = {
+            "class": name,
+            "project": None,
+            "executions": 0,
+            "spend": 0.0,
+            "currency": next(p.ceiling.currency for p in classes if p.name == name),
+            "targets": set(),
+            "actions": set(),
+            "fallbacks": 0,
+            "last_at": None,
+        }
+    known = set(seen_targets)
+    anomalies: list[str] = []
+    views: list[dict] = []
+    for (class_name, project), cell in sorted(
+        by_class.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))
+    ):
+        cap = None if class_name is None else caps.get(class_name)
+        near = cap is not None and cell["executions"] and cell["spend"] >= NEAR_CEILING_SHARE * cap
+        views.append(
+            {
+                **{k: v for k, v in cell.items() if k not in ("targets", "actions")},
+                "targets": sorted(cell["targets"]),
+                "actions": sorted(cell["actions"]),
+                "ceiling_cap": cap,
+                "near_ceiling": bool(near),
+            }
+        )
+        if class_name is not None:
+            for target in sorted(cell["targets"]):
+                if (class_name, target) not in known:
+                    anomalies.append(f"first-time target {target} executed inside {class_name}")
+        if cell["fallbacks"] >= FAILURE_CLUSTER:
+            anomalies.append(
+                f"failure cluster: {cell['fallbacks']} refusals under "
+                f"{class_name or 'no class'} ({project or 'no project'})"
+            )
+        if near:
+            anomalies.append(f"{class_name} reached {cell['spend']:g} of its {cap:g} ceiling")
+    recommendations = _recommend(views, caps, now)
+    return {
+        "now": now,
+        "rows": len(parsed),
+        "classes": views,
+        "anomalies": anomalies,
+        "recommendations": recommendations,
+        "empty": not parsed,
+    }
+
+
+def _recommend(
+    views: Sequence[Mapping[str, Any]], caps: Mapping[str, float], now: float
+) -> list[dict]:
+    """Data-driven widen/narrow suggestions. A recommendation is advice for the operator, never a change."""
+    out: list[dict] = []
+    for view in views:
+        class_name = view["class"]
+        if class_name is None:
+            continue
+        cap = caps.get(class_name)
+        if view["executions"] == 0:
+            out.append(
+                {
+                    "class": class_name,
+                    "direction": "narrow",
+                    "why": "the class executed nothing in the window",
+                    "evidence": {"executions": 0},
+                }
+            )
+        elif view["near_ceiling"] and cap is not None:
+            out.append(
+                {
+                    "class": class_name,
+                    "direction": "widen",
+                    "why": f"spend reached {view['spend']:g} of the {cap:g} ceiling",
+                    "evidence": {"spend": view["spend"], "cap": cap},
+                }
+            )
+    return out
