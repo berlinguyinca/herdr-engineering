@@ -74,6 +74,8 @@ grant hides the item. Check the source again before assuming work resumed.
 
 ## Controls to verify before enabling automation
 
+See [watcher admission and Emergency STOP](watcher-admission.md) for operator access, owner release and rollout limits.
+
 1. A new approval class requires explicit owner confirmation. Review exact actions,
    repositories, hosts, services, spend limit and expiry. Approve as class prepares
    a narrow proposal. Activation is a separate decision.
@@ -82,12 +84,46 @@ grant hides the item. Check the source again before assuming work resumed.
 3. Watchers may use only a documented restart, reauthentication or requeue action
    for a configured target within an active class and run cap. They cannot grant
    themselves permission, widen the scope or reset a cap.
-4. Emergency STOP must halt watcher remediation and new session launches.
-   Confirm the halt across targets. Only the owner may release it after reviewing
-   the cause. Verify the recorded release before permitting a new launch.
+4. Emergency STOP blocks admission and cancels cooperative operations running
+   through the supervisor. Unconnected launchers and detached processes can
+   still run. Pause them separately and confirm that each target stopped.
+   Only the owner may release the gate. A release cannot resume old operations.
 5. Check the morning and evening exception batches for policy proposals,
    out-of-class actions, escalations and spending above a ceiling. Immediate
    notification is limited to enabled security and emergency overrides.
+
+## Policy class operations
+
+On a server with migration 0071, authenticated operators can inspect
+`GET /api/v1/policy-classes`. Each class has a lifecycle `version`.
+Only the configured owner can approve or change authority. The optional
+`sections.control_plane.values.policy_class_owner` setting must identify a
+configured operator by principal ID. With no owner configured, approval
+and lifecycle changes are disabled.
+
+To propose a class, POST a JSON object to the list endpoint. Supply
+`name`, `action_types`, `scope`, `spend_ceiling`, `currency` and
+`window_seconds`. Specify the project and milestone if they constrain the
+grant. A proposal starts no work. Review the resulting proposal including
+every target and the expiry interval.
+
+Use `POST /api/v1/policy-classes/{name}/{operation}` for the following
+changes. Always send the version just reviewed. A 409 response means
+the version changed, so read the class again before deciding.
+
+| Operation | Additional fields | Effect |
+| --- | --- | --- |
+| `approve` | `confirmed` set to true | Starts the window for a proposed class |
+| `suspend` | None | Removes authority until resumed |
+| `resume` | `confirmed` set to true | Restores the remaining time within the original window |
+| `widen` | `confirmed` set to true, `field`, `value` and `reason` | Expands one field of an active class |
+| `revoke` | None | Ends authority permanently |
+
+For narrower authority, revoke the old class first, then propose and review
+a smaller replacement under a new name. Expired classes also require a new
+proposal. A null spend balance means no verified ledger was supplied.
+These endpoints record authority. Only an executor that checks the current
+grant and reserves the charge at dispatch can use it.
 
 ## Failure playbook
 
@@ -101,3 +137,52 @@ grant hides the item. Check the source again before assuming work resumed.
 Any change to approval classes, watcher permissions, inbox item types or voice
 confirmation must update this guide in the same pull request. Record the app
 revision and the observed confirmation behavior before marking a voice action available.
+
+
+Changing or removing `policy_class_owner` requires a control-plane restart.
+The previous owner retains authority until the running server restarts.
+
+## Remediation decisions
+
+The watcher checks the registered class both at admission and before work.
+An unregistered grant, a suspended or revoked class, and a changed envelope
+all stop the next action. Class writes and admission checks coordinate in
+PostgreSQL. A policy change cannot recall an external side effect already sent.
+
+A target reaching its rolling cap or failing twice with the same code creates
+one nonurgent remediation decision in the same transaction as the pause.
+Review the interruption and its recorded reason. Routine admissions remain
+in the audit ledger. Resolving the card alone never resumes a paused target.
+
+### Releasing a single pause
+
+1. On `GET /api/v1/watchers/status`, match the target and its current
+   `decision_id`. Inspect the private log and verify that outstanding actions
+   have settled. Check the [issue receipts](watcher-issues.md#recurring-incidents) for an existing
+   report. An unconfirmed delivery or open issue blocks a duplicate draft.
+2. Resolve the corresponding decision through the authenticated
+   [decision API](decision-inbox.md). A denial leaves the pause in force.
+3. After approval, the configured `watcher_stop_owner` can post
+   `{"decision_id":"<current decision ID>","generation":<observed generation>,"confirmed":true}`
+   to `/api/v1/watchers/resume`. Use the integer generation from a fresh status
+   read. The global STOP must be off. An HTTP 409 means the release did not
+   occur. Check for unfinished work, a changed generation or an obsolete card.
+4. Refresh status. The release records the owner and generation, without
+   launching work or clearing charges. If the window still has no capacity,
+   a new attempt will pause the target again.
+
+### Reading status
+
+Operators can read `GET /api/v1/watchers/status` for up to 100 targets.
+The 24-hour total is separate from the last admitted limit and rolling
+attempt count. Earlier receipts show an unknown limit. Check the
+[board access rules](console-boards.md) for stop state and refresh behavior. A settled command does not
+certify target health. A lapsed, unfinished attempt stays unknown.
+
+`GET /api/v1/watchers/weekly` summarizes settled attempts admitted over
+the last seven days. Compare successful, failed and interrupted settlements
+separately from estimated spend. A cancelled operation or withdrawn grant uses
+an attempt without generating a repeated-failure decision. The target shows
+`stopped` until a newer attempt or escalation changes its state. Cost is the amount reserved at admission, never an
+invoice. A report with incomplete class history or more than 5,000 rows
+reports unavailable instead of silently dropping observations.

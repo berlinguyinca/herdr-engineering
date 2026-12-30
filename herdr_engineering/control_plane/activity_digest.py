@@ -489,3 +489,24 @@ def preview_activity(
         next(group for group in reversed(selected) if group).pop()
         omitted["byte_budget"] += 1
     return PreviewResult("empty", omitted=Omissions(**omitted))
+
+
+def remediation_digest(rows, *, policies, seen_targets, now):
+    """Fold one complete week of settled admission receipts, keeping failures separate."""
+    from .policy_classes import audit_digest
+
+    settlements = {}
+    for audit, code in rows:
+        name = audit["class"]
+        counts = settlements.setdefault(name, {"class": name, "succeeded": 0, "failed": 0})
+        if code in {"revoked", "cancelled"}:
+            counts["interrupted"] = counts.get("interrupted", 0) + 1
+        else:
+            counts["failed" if code is not None else "succeeded"] += 1
+    result = audit_digest((audit for audit, _ in rows), classes=policies, seen_targets=seen_targets, now=now)
+    result["settlements"] = [settlements[name] for name in sorted(settlements)]
+    result["anomalies"].extend(
+        f"{name}: {counts['failed']} failed attempts"
+        for name, counts in sorted(settlements.items()) if counts["failed"] >= 2
+    )
+    return result

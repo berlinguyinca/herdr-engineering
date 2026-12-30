@@ -1,8 +1,8 @@
 # Operator decisions
 
 Migration 0069 adds private decision, resolution and voice confirmation tables.
-This API needs a PostgreSQL-backed control plane with the projection history
-pool and an authenticated operator key. The server selects the development
+This API needs an authenticated operator key and a PostgreSQL-backed control
+plane. It works with direct journal access or a projection history pool. The server selects the development
 fleet. An open listener grants no access. Never copy an operator key into a
 mobile client. A trusted gateway must enforce the user's scope.
 
