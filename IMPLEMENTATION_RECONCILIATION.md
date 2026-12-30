@@ -57,9 +57,9 @@ Tern (InferWeave) owns inference via `https://llm.metabolomics.us`. HerdR
 Engineering does not schedule models/GPUs. EXTERNAL.
 
 ### 2.5 Execution ownership
-Pi Engineering owns worker scheduling, execution and repair. HerdR links
-sessions to projects and milestones using explicit identifiers. Workspace
-events describe the terminal environment and cannot close project work.
+Pi Engineering owns worker scheduling, execution and repair. The proposed planning
+contract in #1259 links sessions to projects and milestones using explicit
+identifiers. Workspace events describe the terminal environment.
 
 ### 2.6 No second review engine
 Plannotator owns review semantics. `browser.py` `PlannotatorAdapter` preserves

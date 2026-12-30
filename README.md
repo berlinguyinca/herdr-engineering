@@ -528,8 +528,8 @@ The default suite is pure-in-memory (no live Postgres needed in CI). The one
 suite that touches a real database is `tests/control_plane/test_e2e_live_db.py`;
 it **skips unless** you point it at a throwaway Postgres via `HERDR_E2E_PG_DSN`
 (and `asyncpg` is installed). It exercises the full durable round-trip the
-deployed stack uses: `Migrator` applies `deploy/control-plane/migrations`, rows
-are seeded into `sessions`/`services`/`hosts`/`fabric_events`, then
+deployed stack uses: `Migrator` applies `deploy/control-plane/migrations`, the test
+seeds the linked workflow, session, service, host and event records, then
 `PostgresSource`+`load_into` hydrate a `ControlPlaneRepo` and a real
 `ControlPlaneServer` serves it over `/api/v1` (`/health` reports `source: postgres`).
 Teardown drops the schema, so the target database stays reusable and the real

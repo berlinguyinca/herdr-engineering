@@ -17,8 +17,8 @@ classification, TLS/bridge topology (see `docs/specs/herdr-collaboration-network
 Pinned runtime staging, exact live-session discovery, durable maintenance receipts,
 and unattended rollout reconciliation are implemented. See
 [`docs/operations/fleet-runtime-rollout.md`](docs/operations/fleet-runtime-rollout.md).
-Completion requires loaded Host/runtime provenance and worker progress or a valid
-named wait; installing files or changing a dashboard status is insufficient.
+Verify the loaded host and runtime revisions. For eligible work resumed by
+the legacy recovery path, also verify progress or a recorded wait reason.
 
 Native message delivery requires acknowledged durable receipt storage. Unsupported
 session lifecycle actions are refused rather than displayed as successful. Existing
