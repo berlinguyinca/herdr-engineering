@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 _HARNESS = {"pi", "claude", "codex", "opencode"}
 _TRANSITIONS = {
@@ -81,7 +81,7 @@ def _when(text):
         value = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
     except ValueError:
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _is_vision(row):
@@ -222,8 +222,11 @@ class HandoffRegistry:
 
     @staticmethod
     def _node(nodes, descriptor, role):
-        key = descriptor.get("agent_id") or descriptor.get("session_id") or f"unknown:{role}"
-        node_id = f"handoff:{role}:{key}"
+        # A harness can reuse one agent identity across several sessions.
+        # Missing and whitespace-bearing IDs are distinct, including on replay.
+        key = json.dumps([descriptor.get(name) for name in ("harness","agent_id","session_id","model_hint")],
+                         separators=(",",":"), sort_keys=True).encode()
+        node_id = f"handoff:{role}:{hashlib.sha256(key).hexdigest()}"
         nodes.setdefault(node_id, {"id": node_id, "role": role,
                                    "agent_id": descriptor.get("agent_id"),
                                    "session_id": descriptor.get("session_id"),
@@ -242,7 +245,7 @@ class HandoffRegistry:
         return merged
 
     def _workspace(self, row):
-        """The group a handoff belongs to: its source session's repository, else working directory, else its mission.
+        """The group a handoff belongs to: its source session's repository, else workspace or working directory.
         A vision BACK row runs from the new vision session to the text session, so it groups by its target (the text session)
         to share a workspace with its out row; with no target (the pane never started) its source is the text session (H10)."""
         sid = (row.get("source") or {}).get("session_id")
@@ -253,12 +256,11 @@ class HandoffRegistry:
         if session:
             if session.get("repository_id"):
                 return str(session["repository_id"])
+            if session.get("workspace_name") or session.get("workspace_id"):
+                return str(session.get("workspace_name") or session["workspace_id"])
             if session.get("cwd"):
                 return os.path.basename(str(session["cwd"]).rstrip("/")) or UNASSIGNED
-        mission = self.repo.get_mission(row["mission_id"]) if row.get("mission_id") else None
-        if mission and mission.get("title"):
-            return str(mission["title"])
-        return str(row["mission_id"]) if row.get("origin") == "lineage" and row.get("mission_id") else UNASSIGNED
+        return UNASSIGNED
 
     def _stalled(self, row, now):
         updated = _when(row.get("updated_at"))
@@ -287,7 +289,7 @@ class HandoffRegistry:
         return {"handoff_id": row["handoff_id"], "state": row["state"], "workspace": workspace,
                 "source": {k: source.get(k) for k in ("harness", "agent_id", "session_id")},
                 "target": {k: target.get(k) for k in ("harness", "agent_id", "session_id", "model_hint")},
-                "goal": str(row.get("goal") or "")[:240], "mission_id": row.get("mission_id"),
+                "goal": str(row.get("goal") or "")[:240],
                 "updated_at": row.get("updated_at"), "created_at": row.get("created_at"),
                 "completed": len(row.get("completed") or []), "remaining": len(row.get("remaining") or []),
                 "attention": self._needs_attention(row, now), "stalled": self._stalled(row, now),
@@ -301,7 +303,7 @@ class HandoffRegistry:
         """Counts by workspace and the few handoffs that need a human; no rows beyond OVERVIEW_ATTENTION."""
         with self.repo._event_lock:
             rows = self._with(extra)
-            now = _when(self.now()) or datetime.now(timezone.utc)
+            now = _when(self.now()) or datetime.now(UTC)
             groups, attention, states = {}, [], {}
             for row in rows.values():
                 ws = self._workspace(row)
@@ -329,7 +331,7 @@ class HandoffRegistry:
         limit = max(1, min(int(limit), PAGE_MAX))
         with self.repo._event_lock:
             rows = self._with(extra)
-            now = _when(self.now()) or datetime.now(timezone.utc)
+            now = _when(self.now()) or datetime.now(UTC)
             after = None
             if cursor:
                 stamp, _, hid = str(cursor).partition("|")
@@ -369,8 +371,9 @@ class HandoffRegistry:
             row = rows.get(handoff_id)
             if row is None:
                 raise KeyError(handoff_id)
-            now = _when(self.now()) or datetime.now(timezone.utc)
-            key = lambda r: (r.get("created_at") or "", r["handoff_id"])
+            now = _when(self.now()) or datetime.now(UTC)
+            def key(r):
+                return r.get("created_at") or "", r["handoff_id"]
             if _is_vision(row):
                 rid = row["vision"].get("request_id")
                 pair = [row]
