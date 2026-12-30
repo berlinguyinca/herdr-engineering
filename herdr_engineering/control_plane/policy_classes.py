@@ -461,24 +461,36 @@ def _refusals(policy: PolicyClass, request: ActionRequest) -> tuple[str, ...]:
         return ("class is not active",)
     if policy.window.started_at is None:
         return ("the class has no window start, so it is not in force at any instant",)
-    if request.action_type not in policy.action_types:
-        return (f"action type {request.action_type} is not covered by this class",)
-    if not policy.scope.covers(request.target.kind, request.target.name):
-        return (f"target {request.target.as_str()} is outside the class scope",)
+    if not policy.in_force(request.at):
+        return (f"the class window does not cover this moment ({request.at:g})",)
+    return _scope_refusals(
+        policy, request.action_type, request.target, request.project, request.milestone
+    )
+
+
+def _scope_refusals(
+    policy: PolicyClass,
+    action_type: str,
+    target: Target,
+    project: str | None,
+    milestone: str | None,
+) -> tuple[str, ...]:
+    if action_type not in policy.action_types:
+        return (f"action type {action_type} is not covered by this class",)
+    if not policy.scope.covers(target.kind, target.name):
+        return (f"target {target.as_str()} is outside the class scope",)
     for kind, context, restriction, allowed in (
-        ("project", request.project, policy.project, policy.scope.projects),
-        ("milestone", request.milestone, policy.milestone, policy.scope.milestones),
+        ("project", project, policy.project, policy.scope.projects),
+        ("milestone", milestone, policy.milestone, policy.scope.milestones),
     ):
-        if request.target.kind == kind:
-            if context is not None and context != request.target.name:
+        if target.kind == kind:
+            if context is not None and context != target.name:
                 return (f"{kind} context conflicts with target",)
-            context = request.target.name
+            context = target.name
         if restriction is not None and context != restriction:
             return (f"{kind} outside class restriction",)
         if allowed and not _glob_hits(allowed, context):
             return (f"{kind} outside class scope",)
-    if not policy.in_force(request.at):
-        return (f"the class window does not cover this moment ({request.at:g})",)
     return ()
 
 
@@ -1079,7 +1091,7 @@ def propose_from_approval(
         scope=Scope(**fields),
         ceiling=Ceiling(cap=total, currency=approval.get("currency", "USD")),
         window=TimeWindow(seconds=PROPOSAL_WINDOW_SECONDS, started_at=at),
-        created_by=_text(approval.get("actor") or "operator", _ACTOR, "proposal created_by"),
+        created_by=_text(approval.get("actor", "operator"), _ACTOR, "proposal created_by"),
         created_at=at,
         project=project,
         milestone=milestone,
@@ -1109,6 +1121,7 @@ class _Row:
     reasons: tuple[str, ...]
     currency: str
     project: str | None
+    milestone: str | None
 
 
 def _row(raw: Any, where: str) -> _Row:
@@ -1184,6 +1197,7 @@ def _row(raw: Any, where: str) -> _Row:
         tuple(str(r) for r in reasons),
         currency,
         project,
+        raw.get("milestone"),
     )
 
 
@@ -1228,6 +1242,10 @@ def audit_digest(
         if r.outcome == ALLOW and (
             policy is None or (r.at >= policy.created_at and policy.window.covers(r.at))
         ):
+            if policy is not None and _scope_refusals(
+                policy, r.action, Target.parse(r.target), r.project, r.milestone
+            ):
+                raise PolicyClassError("execution conflicts with configured policy scope")
             if total["currency"] is not None and total["currency"] != r.currency:
                 raise PolicyClassError("currency mismatch for class")
             total["currency"] = r.currency

@@ -1559,3 +1559,25 @@ def test_proposal_prices_equivalent_milestone_context(explicit):
     current = approval(target=target, milestone="one" if explicit else None)
     prior = approval(target=target, milestone=None if explicit else "one", cost=9)
     assert pc.propose_from_approval(current, history=[prior], now=T0).ceiling.cap == 9
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"project": "other"},
+        {"milestone": "other"},
+        {"target": "repo:other/app"},
+        {"action": "fleet.write"},
+    ],
+)
+def test_current_usage_rejects_conflicts_with_granted_authority(changes):
+    policy = make(project="one", milestone="two")
+    action = request(project="one", milestone="two")
+    row = pc.audit_record(pc.evaluate([policy], action, at=T0, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_digest([{**row, **changes}], classes=[policy])
+
+
+def test_invalid_actor_cannot_become_operator():
+    with pytest.raises(pc.PolicyClassError):
+        pc.propose_from_approval(approval(actor=""), history=[], now=T0)
