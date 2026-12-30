@@ -90,6 +90,10 @@ class DurableHistoryReader:
         self._conn = conn
         self._table = f'"{events_table}"'
 
+    async def recent_events(self, limit):
+        from .projection_history import recent_public_events
+        return await recent_public_events(self._conn, self._table, limit)
+
     async def weekly_session_history(self):
         from .work_weekly import read_session_history
         return await read_session_history(self._conn, self._table)

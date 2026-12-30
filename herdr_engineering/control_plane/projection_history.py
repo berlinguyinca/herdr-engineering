@@ -315,12 +315,8 @@ class PostgresHistory:
         if type(limit) is not int or limit < 1:
             return []
         pool = await self._get_pool()
-        predicate = "entity_type IS NOT NULL AND entity_id IS NOT NULL AND lower(entity_type)<>ALL($1::text[]) AND lower(entity_type) NOT LIKE 'collab%' AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))"
-        async with pool.acquire(timeout=5) as conn, conn.transaction(isolation='repeatable_read', readonly=True):
-            rows = list(await conn.fetch(f'SELECT * FROM {self.table} WHERE projection_position IS NOT NULL AND {predicate} ORDER BY projection_position DESC LIMIT $3', list(PRIVATE_TYPES), list(ENVELOPE_ONLY), limit))
-            if len(rows) < limit:
-                rows += list(await conn.fetch(f'SELECT * FROM {self.table} WHERE projection_position IS NULL AND {predicate} ORDER BY ingest_timestamp DESC,sequence DESC,event_id DESC LIMIT $3', list(PRIVATE_TYPES), list(ENVELOPE_ONLY), limit-len(rows)))
-        return [public_event(row) for row in rows]
+        async with pool.acquire(timeout=5) as conn:
+            return await recent_public_events(conn, self.table, limit)
 
     def close(self):
         with self._close_lock:
@@ -333,3 +329,23 @@ class PostgresHistory:
                         self._pool.terminate()
                 self.run(close_pool())
             self._closed = True
+
+
+async def recent_public_events(conn, table, limit):
+    """Apply the same public feed boundary with and without checkpoint recovery."""
+    if type(limit) is not int or limit < 1:
+        return []
+    predicate = """entity_type <> '' AND entity_id <> ''
+                   AND lower(entity_type)<>ALL($1::text[]) AND lower(entity_type) NOT LIKE 'collab%'
+                   AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))"""
+    args = list(PRIVATE_TYPES), list(ENVELOPE_ONLY)
+    async with conn.transaction(isolation='repeatable_read', readonly=True):
+        rows = list(await conn.fetch(
+            f'SELECT * FROM {table} WHERE projection_position IS NOT NULL AND {predicate} '
+            'ORDER BY projection_position DESC LIMIT $3', *args, limit))
+        if len(rows) < limit:
+            rows.extend(await conn.fetch(
+                f'SELECT * FROM {table} WHERE projection_position IS NULL AND {predicate} '
+                "ORDER BY ingest_timestamp DESC,sequence DESC,event_id DESC,coalesce(actor->>'id','') DESC LIMIT $3",
+                *args, limit-len(rows)))
+    return [public_event(row) for row in rows]

@@ -21,3 +21,26 @@ def test_compacted_session_keeps_first_completion(planning):  # noqa: F811
         ("started", "2025-01-01T00:00:00Z", "canonical-host"),
         ("finished", "2025-01-02T00:00:00Z", "canonical-host"),
     ]
+
+
+def test_fallback_feed_keeps_finishes_and_excludes_orphans(database):  # noqa: F811
+    from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    from herdr_engineering.control_plane.sink import DurableEventSink
+
+    _, conn, run = database
+    source = PostgresSource(conn=conn, run=run, use_checkpoints=False)
+    repo = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=run), now=lambda: 1735689600)
+    load_into(repo, source)
+    for status in ("completed", "running"):
+        repo.record_event(
+            "session", "valid", "SessionUpdated", {"status": status}, require_durable=True
+        )
+    run(
+        conn.execute("""INSERT INTO fabric_events(event_id,sequence,event_type,entity_type,entity_id,source_timestamp)
+                        VALUES ('orphan',1,'SessionStarted','session',NULL,'2025-01-01T00:00Z'),
+                               ('empty',1,'SessionStarted','session','','2025-01-01T00:00Z')""")
+    )
+    assert [r["payload"]["status"] for r in repo.recent_events(2)] == ["running", "completed"]
+    body = weekly_events(repo, since="2025-01-01T00:00:00Z", until="2025-01-06T00:00:00Z")
+    assert [(e["entity_id"], e["kind"]) for e in body["events"]] == [("valid", "finished")]

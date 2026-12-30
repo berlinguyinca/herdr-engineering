@@ -117,7 +117,7 @@ async def read_session_history(conn, table: str):
     """Read only lifecycle fields, retaining at most one row per kind plus the first stamp and host."""
     query = f"""SELECT entity_id, event_type, event_id, source_timestamp,
                        payload->>'host_id' AS host, payload->>'status' AS status, actor->>'id' AS principal
-                FROM {table} WHERE entity_type='session'
+                FROM {table} WHERE entity_type='session' AND entity_id <> ''
                 ORDER BY entity_id, sequence, ingest_timestamp, event_id, actor->>'id' """
     selected = {}
     async with conn.transaction(readonly=True):
