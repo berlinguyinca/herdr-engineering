@@ -12,7 +12,7 @@ const data = {
   sources: { handoffs: 'ok', tools: 'partial', ci: 'ok' }, learning_record: record,
   phases: [
     { key: 'assigned', title: 'Assigned', state: 'recorded', reason: '', omitted: 0, items: [
-      { kind: 'session_record', at: '2026-10-29T12:00:00Z', name: '<b>Coder</b>', role: 'coder', runtime: 'pi', model: 'gpt-4o', mission_id: 'm 1', rule: 'session_record' },
+      { kind: 'session_record', at: '2026-10-29T12:00:00Z', name: '<b>Coder</b>', role: 'coder', runtime: 'pi', model: 'gpt-4o', repository: 'herdr', branch: 'main', rule: 'session_record' },
       { kind: 'handoff_in', at: '2026-10-29T12:01:00Z', state: 'accepted', goal: '<img src=x onerror=alert(1)>', from: { harness: 'pi', session_id: 'a/b' }, to: { harness: 'claude', session_id: 's1' },
         completed: ['spec'], remaining: ['tests'], decisions: [], time_to_accept_s: 60, rule: 'session_id' }] },
     { key: 'worked', title: 'Worked', state: 'recorded', reason: 'older events were evicted', omitted: 3, undated: { tool_calls: 2, status_events: 0 }, items: [
@@ -27,7 +27,7 @@ const data = {
       { kind: 'pull_request_outcome', ref: 'org/app#7', status: 'merged', trail_lists_this_agent: false, signals: null, caveat: 'The pull request trail does not list this agent, so its signals are not carried here.', rule: 'pr_trail' }] },
     { key: 'cost', title: 'Cost', state: 'unknown', reason: 'No price table is configured.', items: [] },
   ],
-  hints: { same_mission_sessions: [{ session_id: 's<2>', name: 'Other' }] }, derived: { retries: 'a repeat of an errored call' },
+  hints: { same_workspace_sessions: [{ session_id: 's<3>', name: 'Workspace mate' }] }, derived: { retries: 'a repeat of an errored call' },
 };
 
 test('an unknown value says unknown with its reason, and a known zero is not unknown', () => {
@@ -60,8 +60,15 @@ test('everything from the server is escaped and only https or in-app links are m
   assert.doesNotMatch(html, /href="http:\/\/insecure/);
   assert.match(html, /href="#\/pr\/org\/app\/7\?host=github\.com"/);
   assert.match(html, /href="#\/herd\/session\/a%2Fb"/);
-  assert.match(html, /href="#\/missions\/m%201"/);
-  assert.match(html, /href="#\/herd\/session\/s%3C2%3E"/);
+  assert.match(html, /herdr · main/, 'the session record keeps its real repository and branch');
+  assert.match(html, /href="#\/herd\/session\/s%3C3%3E"/);
+});
+
+test('session records and workspace links retain the correct destinations', () => {
+  const html = renderEvolution(data);
+  assert.match(html, /<span class="ev-tag">Started<\/span>/, 'the session record still renders');
+  assert.match(html, /href="#\/herd\/session\/s%3C3%3E"/, 'the workspace-mate hint keeps its real session link');
+  assert.match(html, /Workspace mate/);
 });
 
 test('a pull request trail that does not list this agent is flagged', () => {
@@ -115,7 +122,7 @@ test('withheld signals show the caveat and no cards; a hint without a session id
   const html = renderItem({ kind: 'pull_request_outcome', ref: 'o/a#1', status: 'merged', signals: null, caveat: 'Not listed.', trail_lists_this_agent: false });
   assert.match(html, /data-ev-caveat/);
   assert.doesNotMatch(html, /data-signal=/);
-  const page = renderEvolution({ hints: { same_mission_sessions: [{ name: 'nameless' }] }, phases: [], learning_record: {} });
+  const page = renderEvolution({ hints: { same_workspace_sessions: [{ name: 'nameless' }] }, phases: [], learning_record: {} });
   assert.doesNotMatch(page, /href=""/);
   assert.match(page, /nameless/);
 });

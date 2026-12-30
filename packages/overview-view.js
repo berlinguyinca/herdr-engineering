@@ -1,7 +1,6 @@
 // Read-only overview: lifecycle records and current telemetry are separate evidence.
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { formatDuration } from './herdr-web-components/format.js';
-import { missionEntries } from './mission-catalog-view.js';
 import { recordOutcome, recordVisibility, reportFreshness } from './record-state.js';
 import { serviceState, serviceScope } from './services-view.js';
 import { integrationEntries, integrationTimestamp } from './integrations-view.js';
@@ -31,18 +30,10 @@ const countByOutcome = (list,now) => ({
 });
 
 export function overviewModel(data = {}, received = Date.now(), now = Date.now()) {
-  const entries = missionEntries(data.projections, data.missions, received, now).filter(e => !e.key.startsWith('herdr-ws:'));
-  const missions = {
-    current:entries.filter(e => e.tab === 'current'),
-    unconfirmed:entries.filter(e => e.tab === 'unconfirmed'),
-    failed:entries.filter(e => e.tab === 'failed'),
-    finished:entries.filter(e => e.tab === 'finished'),
-  };
-  for (const group of ['attention','running','lastknown','recorded']) missions[group] = missions.current.filter(e => e.group === group);
   const sessions = countByOutcome(records(data.sessions).sort(recent),now);
   const services = {current:0,unavailable:0,archived:0,unknown:0};
   for (const service of records(data.services)) if (serviceScope(service) === 'herdr') services[serviceState(service,now)]++;
-  return {missions,sessions,services,hosts:records(data.hosts).sort((a,b)=>text(a.host_name || a.host_id).localeCompare(text(b.host_name || b.host_id)))};
+  return {sessions,services,hosts:records(data.hosts).sort((a,b)=>text(a.host_name || a.host_id).localeCompare(text(b.host_name || b.host_id)))};
 }
 
 // A failed CI run only matters until a later run of the same repository and branch has passed.
@@ -75,10 +66,6 @@ export function overviewAttention(data = {}, states = {}, received = Date.now(),
     const item={key,severity,actionability,title:short(title),detail:short(detail),href,updated:integrationTimestamp(updated),source};
     if(!items.has(key) || item.updated>items.get(key).updated)items.set(key,item);
   };
-  for(const entry of [...model.missions.attention,...model.missions.failed]) {
-    if(snoozedUntil(data,entry.key)>now)continue;
-    add(`mission:${entry.key}`,entry.tab==='failed'?'critical':'warning',2,entry.title,human(entry.health || 'failed'),`#/missions/${encodeURIComponent(entry.key)}`,entry.projection?.activity_snapshot_at || entry.recorded?.updated_at,'projections');
-  }
   for(const session of model.sessions.failed)if(session.session_id)add(`session:${session.session_id}`,'critical',1,session.display_name || session.title || session.agent_role || 'Failed agent','Agent reported failed',`#/herd/session/${encodeURIComponent(session.session_id)}`,session.updated_at || session.last_activity,'sessions');
   for(const kind of ['ci','reviews']) {
    const seen=new Set();
@@ -96,7 +83,7 @@ export function overviewAttention(data = {}, states = {}, received = Date.now(),
   for(const host of model.hosts)if(host.host_id && (['unavailable','offline','failed'].includes(host.status) || reportFreshness(host.last_seen || host.updated_at,now)!=='current'))add(`host:${host.host_id}`,'warning',0,host.host_name || host.host_id,'No recent healthy host report',`#/hosts/${encodeURIComponent(host.host_id)}`,host.last_seen || host.updated_at,'hosts');
   if(data.health && data.health.status!=='ok')add('health','critical',2,'Control plane needs attention',human(data.health.status) || 'Status unknown','#/topology',null,'health');
   if(Number.isFinite(data.fleet?.summary?.drifted) && data.fleet.summary.drifted>0)add('fleet:drift','warning',1,'Fleet versions differ',`${data.fleet.summary.drifted} tool or plugin versions differ across hosts`,'#/hosts?drift=1',null,'fleet');
-  const sources=['projections','missions','sessions','services','hosts','ci','reviews','health','fleet'];
+  const sources=['sessions','services','hosts','ci','reviews','health','fleet'];
   const unavailable=sources.filter(key=>!states[key]?.loaded || states[key]?.error || data[key]?.stale || data[key]?.available===false || data[key]?.status==='partial' || data[key]?.partial===true);
   const severity={critical:0,warning:1};
   return {items:[...items.values()].sort((a,b)=>severity[a.severity]-severity[b.severity] || b.actionability-a.actionability || b.updated-a.updated || a.key.localeCompare(b.key)),complete:!unavailable.length,unavailable};
@@ -115,8 +102,6 @@ export function serverAttention(body, now = Date.now()) {
 }
 
 const eventLabels = {
-  MissionStarted:'Mission started', MissionEnded:'Mission finished', MissionFailed:'Mission failed',
-  MissionCompleted:'Mission finished', MissionCancelled:'Mission canceled',
   SessionStarted:'Agent started', SessionTerminated:'Agent stopped', SessionFailed:'Agent failed',
   HostUnavailable:'Host unavailable', ArtifactRegistered:'Artifact saved',
   PlannotatorReviewCompleted:'Review completed', PlannotatorReviewFailed:'Review failed',
@@ -124,10 +109,10 @@ const eventLabels = {
 };
 function eventLabel(event) {
   if (eventLabels[event.event_type]) return eventLabels[event.event_type];
-  if (['MissionUpdated','MissionStageChanged','SessionUpdated'].includes(event.event_type)) {
+  if (event.event_type === 'SessionUpdated') {
     const payload=event.payload || {};
     const outcome=recordOutcome({...payload,status:payload.to || payload.status});
-    if (outcome === 'failed' || outcome === 'finished') return `${event.event_type.startsWith('Session') ? 'Agent' : 'Mission'} reported ${outcome}`;
+    if (outcome === 'failed' || outcome === 'finished') return `Agent reported ${outcome}`;
   }
   return null;
 }
@@ -140,7 +125,7 @@ function ageMarkup(value, now, label = 'Report') {
 }
 const metric = (value, label, href) => `<a class="ov-metric" href="${esc(href)}"><strong>${value}</strong><span>${esc(label)}</span></a>`;
 const empty = label => `<p class="ov-note">${esc(label)}</p>`;
-const SOURCE_LABELS = {projections:'Live mission reports',missions:'Recorded missions',sessions:'Agents',services:'Services',hosts:'Hosts',fleet:'Fleet versions',activity:'Recent activity',health:'Control plane',ci:'CI',reviews:'Reviews',attention:'Attention'};
+const SOURCE_LABELS = {sessions:'Agents',services:'Services',hosts:'Hosts',fleet:'Fleet versions',activity:'Recent activity',health:'Control plane',ci:'CI',reviews:'Reviews',attention:'Attention'};
 function availability(keys, states) {
   return keys.map(key => {
     const state = states[key];
@@ -157,11 +142,10 @@ function availability(keys, states) {
   }).join('');
 }
 function historyLinks(base, counts) {
-  return `<nav class="ov-history" aria-label="${base === 'missions' ? 'Mission' : 'Agent'} history">${link(`#/${base}?tab=unconfirmed`,`${counts.unconfirmed.length} unconfirmed`)}${link(`#/${base}?tab=failed`,`${counts.failed.length} failed`)}${link(`#/${base}?tab=finished`,`${counts.finished.length} finished / closed`)}</nav>`;
+  return `<nav class="ov-history" aria-label="Agent history">${link(`#/${base}?tab=unconfirmed`,`${counts.unconfirmed.length} unconfirmed`)}${link(`#/${base}?tab=failed`,`${counts.failed.length} failed`)}${link(`#/${base}?tab=finished`,`${counts.finished.length} finished / closed`)}</nav>`;
 }
-const snoozedUntil = (data, key) => (data.snoozed instanceof Map ? data.snoozed.get(key) : 0) || 0;
 // WC-003: "This week" card. Pure projection of workSummaries + weeklyActivity; it reads the data the overview already loads.
-const WEEK_SOURCES = ['projections', 'missions', 'sessions'];
+const WEEK_SOURCES = ['sessions'];
 const LIFECYCLE_LABEL = {running:'running', blocked:'blocked', review:'in review', paused_quota:'paused (quota)', finished:'finished', failed:'failed', unconfirmed:'unconfirmed'};
 const NEEDS_ATTENTION = new Set(['blocked', 'review', 'failed']);
 const WEEK_ROW_LIMIT = 5;
@@ -200,7 +184,7 @@ const weekGroup = item => item.lifecycle === 'paused_quota' ? 'paused' : item.li
 export function weekCardModel(data = {}, states = {}, received = Date.now(), now = Date.now()) {
   const timeZone = userTimeZone(data), weekStart = userWeekStart(data);
   const loaded = WEEK_SOURCES.filter(key => states[key]?.loaded), missing = WEEK_SOURCES.filter(key => !states[key]?.loaded);
-  const items = workSummaries({projections: records(data.projections), recorded: records(data.missions).filter(m => !text(m.mission_key || m.mission_id).startsWith('herdr-ws:')), sessions: records(data.sessions), received, now});
+  const items = workSummaries({sessions: records(data.sessions), now});
   const week = weeklyActivity({items, now, timeZone, weekStartsOn: WEEK_STARTS[weekStart], historyComplete: false, serverHistory: data.weeklyHistory ?? null});
   const start = Date.parse(week.window.start), end = Date.parse(week.window.end);
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
@@ -242,7 +226,7 @@ function weekRow(item, m) {
   const progress = item.progress && Number.isFinite(item.progress.percent) ? Math.max(0, Math.min(100, Math.round(item.progress.percent))) : null;
   const attention = NEEDS_ATTENTION.has(item.lifecycle);
   return `<li class="ov-row wk-row" data-work-id="${esc(item.work_id)}"><div>${href ? `<a href="${esc(href)}">${esc(title)}</a>` : `<span class="wk-title">${esc(title)}</span>`}
-    <p>${esc(item.source === 'session' ? 'Agent' : 'Mission')} · ${sessions} ${sessions === 1 ? 'session' : 'sessions'}</p>
+    <p>Agent · ${sessions} ${sessions === 1 ? 'session' : 'sessions'}</p>
     ${progress === null ? '' : `<progress class="wk-progress" max="100" value="${progress}" aria-label="${esc(`Measured progress for ${title}: ${item.progress.label || `${progress}%`}`)}">${progress}%</progress><p>${esc(short(text(item.progress.label), 80))}</p>`}</div>
     <span class="ov-tag ${attention ? 'ov-alert' : ''}">${esc(LIFECYCLE_LABEL[item.lifecycle] || item.lifecycle)}<br>${detailToggle(item, m.detailIds.has(item.work_id))}</span>${m.detailIds.has(item.work_id) ? weekDetails(item, m.timeZone) : ''}</li>`;
 }
@@ -253,10 +237,10 @@ const stampIn = (iso, timeZone) => { try { return new Intl.DateTimeFormat('en-CA
 function weekDetails(item, timeZone) {
   const row = (label, value) => value ? `<dt>${esc(label)}</dt><dd>${value}</dd>` : '';
   const when = value => text(value) ? `<time datetime="${esc(value)}">${esc(stampIn(value, timeZone))} ${esc(timeZone)}</time>` : '';
-  const links = (item.links || []).filter(l => l && l.href).map(l => `<a href="${esc(l.href)}">${esc(l.kind === 'mission' ? 'Mission detail' : l.kind === 'session' ? `Session ${short(String(l.entity_id), 40)}` : cap(String(l.kind)))}</a>`).join(' · ');
+  const links = (item.links || []).filter(l => l && l.href).map(l => `<a href="${esc(l.href)}">${esc(l.kind === 'session' ? `Session ${short(String(l.entity_id), 40)}` : cap(String(l.kind)))}</a>`).join(' · ');
   const evidence = (item.evidence || []).map(e => `${esc(human(e.kind) || e.kind)}${e.timestamp ? ` (${when(e.timestamp)})` : ''}`).join('; ');
   const terminal = item.pane_refs?.length ? 'A verified pane is recorded; open the session page for the copyable attach command.' : '';
-  return `<dl class="wk-details" id="wk-d-${esc(domId(item.work_id))}">${row('Status', esc(LIFECYCLE_LABEL[item.lifecycle] || item.lifecycle))}${row('Coverage', esc(item.coverage || 'unknown'))}${row('Started', when(item.started_at))}${row('Finished', when(item.completed_at))}${row('Updated', when(item.updated_at))}${row('Evidence', evidence)}${row('Pi-reported next action', item.nextAction ? `<span data-next-action>${esc(item.nextAction.text)}</span>${item.nextAction.at ? ` (${when(item.nextAction.at)})` : ''}` : '')}${row('Links', links)}${row('Terminal', esc(terminal))}</dl>`;
+  return `<dl class="wk-details" id="wk-d-${esc(domId(item.work_id))}">${row('Status', esc(LIFECYCLE_LABEL[item.lifecycle] || item.lifecycle))}${row('Coverage', esc(item.coverage || 'unknown'))}${row('Started', when(item.started_at))}${row('Finished', when(item.completed_at))}${row('Updated', when(item.updated_at))}${row('Evidence', evidence)}${row('Links', links)}${row('Terminal', esc(terminal))}</dl>`;
 }
 const chipBar = (active) => `<div class="wk-filters" role="group" aria-label="Filter listed work by metric">${Object.entries(FILTER_LABEL).map(([key, label]) => `<button type="button" class="hd-btn hd-btn--secondary hd-btn--sm wk-chip" data-week-filter="${key}" aria-pressed="${active === key}">${esc(label)}</button>`).join('')}</div>`;
 const cap = word => word[0].toUpperCase() + word.slice(1);
@@ -287,7 +271,7 @@ export function renderWeekCard(data = {}, states = {}, received = Date.now(), no
     <div class="ov-metrics wk-metrics">${weekMetric('Started', w.started, m.timeZone)}${weekMetric('Finished', w.finished, m.timeZone)}${weekMetric('Open', w.open)}${weekMetric('Quota-paused', w.paused_quota)}${weekMetric('Needs attention', w.attention_needed)}</div>
     ${banner}${chipBar(m.filter)}${filterNote}${rows || (m.filter ? '' : empty('No work items are reported yet.'))}
     ${weekControls(m.timeZone, m.weekStart)}
-    <p class="ov-note">Week of ${esc(dayIn(w.window.start, m.timeZone))} (${esc(m.timeZone)}), week starts ${esc(cap(m.weekStart))}, counted from recorded timestamps. Progress is shown only where a mission reports measured evidence.</p>`;
+    <p class="ov-note">Week of ${esc(dayIn(w.window.start, m.timeZone))} (${esc(m.timeZone)}), week starts ${esc(cap(m.weekStart))}, counted from recorded timestamps.</p>`;
 }
 
 export function renderOverviewSection(section, data = {}, states = {}, received = Date.now(), now = Date.now(), { workCenter = true } = {}) {
@@ -300,7 +284,7 @@ export function renderOverviewSection(section, data = {}, states = {}, received 
     return `<div class="ov-heading"><h2 tabindex="-1">Attention</h2><span class="ov-tag">${attention.items.length ? `${attention.items.length}${attention.complete?'':'+'}` : attention.complete?'0':'—'} ${attention.server?'open':'observed'} items</span></div>
       ${mode==='fallback' ? '<p class="ov-warning" role="status">The shared attention list could not be loaded, so this list is computed in this browser and may differ from the Attention page.</p>' : ''}
       ${attention.server ? `<p class="ov-note">${link('#/attention','Open the Attention page →')}${attention.acknowledged || attention.snoozed ? ` · ${attention.acknowledged} acknowledged, ${attention.snoozed} snoozed` : ''}</p>` : ''}
-      ${!attention.complete ? `<p class="ov-warning" role="status">Partial coverage: ${esc(attention.unavailable.map(key=>CARD_LABELS[key] || {projections:'Live missions',health:'Control plane'}[key] || key).join(', '))}. Loading, unavailable, or stale sources may contain more items; retained reports remain visible.</p>` : ''}
+      ${!attention.complete ? `<p class="ov-warning" role="status">Partial coverage: ${esc(attention.unavailable.map(key=>CARD_LABELS[key] || {health:'Control plane'}[key] || key).join(', '))}. Loading, unavailable, or stale sources may contain more items; retained reports remain visible.</p>` : ''}
       ${attention.items.length>limit ? `<div class="ov-attention-controls"><span class="ov-note">Showing ${visible.length} of ${attention.items.length} observed items</span><button type="button" class="hd-btn hd-btn--secondary" data-attention-toggle aria-expanded="${expanded}" aria-controls="ov-attention-items">${expanded?'Show fewer':`Show all ${attention.items.length}`}</button></div>` : ''}
       ${attention.items.length ? `<ul id="ov-attention-items" class="ov-list ov-attention-list${expanded?' is-expanded':''}" aria-label="Attention items"${expanded?' tabindex="0"':''}>${visible.map(item=>`<li class="ov-row" data-attention-key="${esc(item.key)}"${attention.server?' data-attention-origin="server"':''}><div>${link(item.href,item.title)}<p>${esc(item.detail)}</p></div><span class="ov-tag ov-alert">${esc(item.severity)}${item.updated?`<br>${ageMarkup(new Date(item.updated).toISOString(),now)}`:''}</span></li>`).join('')}</ul>` : empty(attention.complete?'No attention items in the received reports.':'Attention is not yet fully known.')}`;
   }
@@ -373,20 +357,11 @@ const styles = `<style>
 @media(prefers-reduced-motion:reduce){.wk-progress{transition:none}}
 </style>`;
 
-const SNOOZE_KEY = 'herdr.snoozedMissions';
-function loadSnoozed(now = Date.now()) {
-  const map = new Map();
-  try {
-    const raw = JSON.parse(localStorage.getItem(SNOOZE_KEY) || '{}');
-    for (const [key, until] of Object.entries(raw)) if (Number.isFinite(until) && until > now) map.set(key, until);
-  } catch { /* storage unavailable: snooze simply lasts until reload */ }
-  return map;
-}
 const toggled=(list,key)=>{const set=new Set(Array.isArray(list)?list:[]);if(!set.delete(key))set.add(key);return [...set];};
 export function mountOverview(container, client, { freshness = () => null, workCenter = false } = {}) {
   const CARDS=overviewCards(workCenter);
   let disposed=false, clock=null, received=Date.now();
-  const data={snoozed:loadSnoozed()}, states={}, signatures=new Map();
+  const data={}, states={}, signatures=new Map();
   // G4: the week's time zone and first day live beside the layout preference (same localStorage pattern, own key).
   let weekStore=null;
   try { weekStore=window.localStorage; } catch { /* Choices then last for this page only. */ }
@@ -397,8 +372,6 @@ export function mountOverview(container, client, { freshness = () => null, workC
   let preferences;
   try { preferences=sanitizeOverviewPreferences(JSON.parse(localStorage.getItem(PREFERENCES_KEY) || 'null'),CARDS); } catch { preferences=sanitizeOverviewPreferences(undefined,CARDS); }
   const sources={
-    projections:signal=>client.listMissionActivity({signal}),
-    missions:signal=>client.listMissions(undefined,{signal}),
     sessions:signal=>client.listSessions(undefined,{signal}),
     services:signal=>client.listServices({signal}),
     hosts:signal=>client.listHosts({signal}),
@@ -431,7 +404,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   const metricKey=el=>{const a=el.closest('.ov-metric');return a?`${a.getAttribute('href')}|${a.querySelector('span')?.textContent}`:null;};
   const PULSE_MS=6000;
   const pulseUntil=new Map();
-  const ATTENTION_SOURCES={mission:'projections',session:'sessions',ci:'ci',reviews:'reviews',service:'services',host:'hosts',health:'health',fleet:'fleet'};
+  const ATTENTION_SOURCES={session:'sessions',ci:'ci',reviews:'reviews',service:'services',host:'hosts',health:'health',fleet:'fleet'};
   let shownCritical=null, loadedAtLastAttention=new Set();
   function markNewCritical(element) {
     const now=Date.now();
@@ -520,11 +493,10 @@ export function mountOverview(container, client, { freshness = () => null, workC
   }
   const polling = createResourcePoller({ attention: sources.attention, ...sources }, {
     apply(key, response) {
-      const field={projections:'activities',activity:'events'}[key] || key;
+      const field={activity:'events'}[key] || key;
       const objectSource=['health','ci','reviews','fleet','attention'].includes(key);
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
-      if(key==='projections')received=Date.now();
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
       chip.ok(key); draw();

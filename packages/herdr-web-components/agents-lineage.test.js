@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lineageModel, commitSteps } from '../agents-lineage.js';
 
-const entry = (id, mission, created, updated, tab = 'current') => ({ id, host: 'h', role: id, tab, mission: mission ? { key: mission, title: mission } : null,
-  record: { created_at: created, updated_at: updated, mission_id: mission } });
+const entry = (id, workspace, created, updated, tab = 'current') => ({ id, host: 'h', role: id, tab, workspace,
+  record: { created_at: created, updated_at: updated } });
 
-test('agents are laid out one lane per mission, newest activity first', () => {
+test('agents are laid out one lane per session, newest activity first', () => {
   const m = lineageModel([entry('a', 'm1', '2026-10-28T10:00:00Z', '2026-10-28T10:30:00Z'), entry('b', 'm2', '2026-10-28T11:00:00Z', '2026-10-28T11:30:00Z'),
     entry('c', 'm1', '2026-10-28T10:40:00Z', '2026-10-28T10:50:00Z')], [], [], Date.parse('2026-10-28T12:00:00Z'));
-  assert.deepEqual(m.lanes.map(l => l.key), ['m2', 'm1']);
-  assert.equal(m.lanes[1].agents.length, 2);
+  assert.deepEqual(m.lanes.map(l => l.key), ['b', 'c', 'a']);
+  assert.equal(m.lanes[1].agents.length, 1);
   assert.equal(m.handoffs.length, 0);
 });
 
@@ -20,7 +20,7 @@ test('a handoff is drawn only when both ends are shown, and node ids resolve to 
   assert.deepEqual(m.handoffs.map(h => [h.from, h.to]), [['a', 'b']]);
 });
 
-test('more than eight missions are capped and counted', () => {
+test('more than eight sessions are capped and counted', () => {
   const es = Array.from({ length: 11 }, (_, i) => entry(`s${i}`, `m${i}`, '2026-10-28T10:00:00Z', `2026-10-28T10:${10 + i}:00Z`));
   const m = lineageModel(es, [], [], Date.parse('2026-10-28T12:00:00Z'));
   assert.equal(m.lanes.length, 8); assert.equal(m.hidden, 3);

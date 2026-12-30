@@ -28,11 +28,9 @@ const STYLE = `<style>
     @media(max-width:650px){.ac-rail{grid-template-columns:minmax(0,1fr)}.ac-row summary{grid-template-columns:minmax(0,1fr);gap:4px;padding:12px}.ac-row summary>*{min-width:0}.ac-kind,.ac-time{grid-column:1}.ac-time{white-space:normal;overflow-wrap:anywhere}.ac-detail{padding:0 12px 8px}.ac-payload{margin:0 12px 12px;overflow-wrap:anywhere}.ac-selected-meta{grid-template-columns:minmax(0,1fr)}.ac-selected-head{display:block}.ac-selected-head time{display:block;margin-top:6px}}
   </style>`;
 
-// missionTitles: async () => {mission_id: title}, best effort.
-export async function loadActivity(client, missionTitles = async () => ({})) {
+export async function loadActivity(client) {
   const { events } = await client.activity(50);
-  const titles = (events || []).length ? (await missionTitles()) || {} : {};
-  return entriesFor(events || [], titles);
+  return entriesFor(events || []);
 }
 
 // event_id is unique only per principal (migration 0005), so the row key is actor id + event_id.
@@ -50,9 +48,9 @@ export function eventKey(event) {
   return `noid|${hash(JSON.stringify(event ?? null))}`;
 }
 
-function entriesFor(events, missionTitles) {
+function entriesFor(events) {
   return events.map((event) => {
-    const description = describeEvent(event, { missionTitles });
+    const description = describeEvent(event);
     const rawPayload = JSON.stringify(event.payload || {}, null, 2);
     return {
       id: eventKey(event),
@@ -71,7 +69,7 @@ const selectedHtml = (e) => `<div class="ac-selected-head"><div><span class="ac-
     <dl class="ac-selected-meta"><div><dt>Type</dt><dd>${esc(e.type || 'Event')}</dd></div><div><dt>Event ID</dt><dd><code>${esc(e.eventId || 'unavailable')}</code></dd></div></dl>
     <p class="ac-selected-detail">${esc(e.detail)}</p><pre class="ac-payload" aria-label="Selected event payload">${esc(e.payload)}</pre>`;
 
-export function mountActivity(container, client, { data = null, missionTitles } = {}) {
+export function mountActivity(container, client, { data = null } = {}) {
   container.innerHTML = `${STYLE}<div class="hd-live-head" style="display:flex;flex-wrap:wrap;align-items:baseline;gap:12px"><h1>Activity</h1><herdr-freshness interval="5000"></herdr-freshness></div>
   <div data-activity-empty></div>
   <div class="ac-workspace" hidden>
@@ -183,7 +181,7 @@ export function mountActivity(container, client, { data = null, missionTitles } 
   pill.addEventListener('click', onPill);
   window.addEventListener('scroll', onScroll, { passive: true });
 
-  const live = liveRefresher(() => loadActivity(client, missionTitles), receive, () => container.querySelector('herdr-freshness'));
+  const live = liveRefresher(() => loadActivity(client), receive, () => container.querySelector('herdr-freshness'));
   if (data) live.applied(data); else live.refresh();
   return {
     refresh: (hint) => live.refresh(hint),

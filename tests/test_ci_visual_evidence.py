@@ -28,7 +28,7 @@ def test_visual_archive_contains_only_failed_views(tmp_path):
     reports = tmp_path / "reports"
     reports.mkdir()
     png = next((ROOT / "tests").rglob("*.png")).read_bytes()
-    files = ("dashboard-missions__desktop.actual.png", "collab-chat--logo__desktop-dark.diff.png")
+    files = ("dashboard-agents__desktop.actual.png", "collab-chat--logo__desktop-dark.diff.png")
     for name in (*files, "baseline.png"):
         (reports / name).write_bytes(png)
     (reports / "evil__mobile.actual.png").symlink_to(reports / "baseline.png")

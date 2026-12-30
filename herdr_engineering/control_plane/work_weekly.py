@@ -1,14 +1,14 @@
 """G1: read-only, cross-entity lifecycle events for a half-open time window (Work Command Center weekly history).
 
-Reads the repo's event streams (mission and session entities only) and returns one canonical started / finished /
+Reads the repo's event streams (session entities only) and returns one canonical started / finished /
 failed / paused_quota event per work item, with an evidence reference to the stored event. It writes nothing and
 exposes no payload content, only ids, kinds and timestamps.
 
 Coverage is deliberately conservative. ``complete`` can only be true when the window starts at or after the
 earliest stored lifecycle event (the horizon) AND event emission is provably complete. Emission is NOT provable in
-this build (``EMISSION_PROVEN``): a start event is written when the control plane first sees a mission or session,
+this build (``EMISSION_PROVEN``): a start event is written when the control plane first sees a session,
 not when the agent really started; the durable sink is best-effort (a failed write is swallowed); events recorded
-while suppressed (rebuilds) are never written; and a mission that never reports an end is never given a finish.
+while suppressed (rebuilds) are never written; and a session that never reports an end is never given a finish.
 So ``complete`` is always false today; the horizon tells the reader how far back the store reaches.
 """
 from __future__ import annotations
@@ -27,8 +27,6 @@ REASONS = (
     "work that never reports an end has no finish event",
 )
 
-MISSION_FINISHED = frozenset({"complete", "cancelled"})
-MISSION_FAILED = frozenset({"failed"})
 SESSION_FINISHED = frozenset({"finished", "complete", "completed", "closed", "stopped", "canceled", "cancelled",
                               "succeeded", "done", "archived", "merged"})
 SESSION_FAILED = frozenset({"failed", "error", "crashed"})
@@ -81,31 +79,6 @@ def _payload(event: dict) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _stage(event: dict) -> str | None:
-    payload = _payload(event)
-    kind = event.get("event_type")
-    value = payload.get("to") if kind == "MissionStageChanged" else payload.get("stage") if kind in (
-        "MissionUpdated", "MissionStarted") else None
-    return value.strip().lower() if isinstance(value, str) else None
-
-
-def _mission_candidates(key: str, stream: list[dict]):
-    """(kind, event) pairs; the caller keeps the earliest per kind."""
-    for event in stream:
-        kind = event.get("event_type")
-        if kind in ("MissionStarted", "MissionCreated"):
-            yield "started", event
-        stage = _stage(event)
-        if stage in MISSION_FINISHED:
-            yield "finished", event
-        elif stage in MISSION_FAILED:
-            yield "failed", event
-        if kind in ("MissionUpdated", "MissionStageChanged"):
-            p = _payload(event)
-            if any(isinstance(p.get(f), str) and _QUOTA.search(p[f]) for f in ("status", "stage", "to")):
-                yield "paused_quota", event
-
-
 def _session_candidates(stream: list[dict]):
     for event in stream:
         kind = event.get("event_type")
@@ -133,22 +106,16 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
     out: list[dict] = []
     horizon: datetime | None = None
     with repo._event_lock:
-        streams = [(k, list(v)) for k, v in repo._events.items() if k[0] in ("mission", "session") and v]
+        streams = [(k, list(v)) for k, v in repo._events.items() if k[0] == "session" and v]
         sessions = {sid: dict(rec) for sid, rec in repo._sessions.items()}
-    for (etype, eid), stream in streams:
+    for (_, eid), stream in streams:
         stamped = [(w, e) for e in stream if (w := _when(e)) is not None]
         if stamped:
             first = min(w for w, _ in stamped)
             horizon = first if horizon is None or first < horizon else horizon
         when = {id(e): w for w, e in stamped}
         best: dict[str, tuple[datetime, dict]] = {}
-        if etype == "mission":
-            if eid.startswith("herdr-ws:"):
-                continue
-            pairs = _mission_candidates(eid, stream)
-        else:
-            pairs = _session_candidates(stream)
-        for kind, event in pairs:
+        for kind, event in _session_candidates(stream):
             w = when.get(id(event))
             if w is None:
                 continue
@@ -156,22 +123,11 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
                 best[kind] = (w, event)
         if not best:
             continue
-        if etype == "mission":
-            for kind, (w, event) in best.items():
-                out.append(_record(kind, event, w, f"mission:{eid}", "mission", eid, mission_key=eid))
-        else:
-            first_event = stream[0]
-            host = next((_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None) \
-                or sessions.get(eid, {}).get("host_id")
-            mkey = next((_payload(e).get("mission_key") for e in reversed(stream) if _payload(e).get("mission_key")), None) \
-                or sessions.get(eid, {}).get("mission_key") or first_event.get("mission_id") or None
-            if mkey is None:
-                mkey = next((_payload(e).get("mission_id") for e in stream if _payload(e).get("mission_id")), None)
-            if isinstance(mkey, str) and mkey.startswith("herdr-ws:"):
-                mkey = None
-            work_id = f"session:{host}/{eid}" if host else f"session:{eid}"
-            for kind, (w, event) in best.items():
-                out.append(_record(kind, event, w, work_id, "session", eid, host_id=host, mission_key=mkey))
+        host = next((_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None) \
+            or sessions.get(eid, {}).get("host_id")
+        work_id = f"session:{host}/{eid}" if host else f"session:{eid}"
+        for kind, (w, event) in best.items():
+            out.append(_record(kind, event, w, work_id, "session", eid, host_id=host))
     return out, horizon
 
 

@@ -1,4 +1,4 @@
-// T16 UI gates: accessibility of the dashboard surfaces that have visual baselines (visual-dashboard.mjs): the Missions page and the
+// T16 UI gates: accessibility of the dashboard surfaces that have visual baselines (visual-dashboard.mjs): the Agents page and the
 // assistant Proposals, Notifications and Approvals tabs. Same audits as ui-gates-states.test.mjs (static rules, focus indicators, reflow at
 // phone width), over the same deterministic fixtures and the same steps the screenshots use. Each state must really render (a floor on
 // audited controls and text nodes), so an empty page cannot pass.
@@ -15,14 +15,14 @@ before(async () => { browser = await launch(); });
 after(async () => { await browser?.close(); });
 
 // least number of controls / text nodes each state must have audited (about 90% of what the audit counted when these were set)
-const FLOOR = { 'dashboard-missions': { controls: 10, text: 40 }, 'dashboard-assistant-proposals': { controls: 25, text: 60 },
+const FLOOR = { 'dashboard-agents': { controls: 10, text: 40 }, 'dashboard-assistant-proposals': { controls: 25, text: 60 },
   'dashboard-assistant-notifications': { controls: 20, text: 45 }, 'dashboard-assistant-approvals': { controls: 20, text: 45 },
   'dashboard-assistant-connectors': { controls: 40, text: 83 } };
 // 2026-11-04: upstream assistant --ok-text/--warn-text improves desktop/phone light contrast; retain all other findings and audit floors.
 const KNOWN = {   // light-theme colour-contrast and focus-indicator-contrast findings cleared by the darker light accent, muted, secondary and status tokens, 2026-11-05; slug -> run label -> rule -> recorded count (measured 2026-10-29; color-contrast lowered by 1 on every state after the shared button style, #406, 2026-10-30; the chat input got a label and the Configure tabs became a real tablist, which removed name-role-value, label and one focus-visible on every assistant tab; the Keys button is hidden on phones, one more focus-visible fewer there, 2026-10-31; the assistant picker became a tab group, which removed the select's one focus-indicator-contrast finding on every assistant surface, 2026-11-01; every focus-visible finding cleared when .hd-btn gained a fallback focus ring outside .cx-page, #723, 2026-11-08)
-  'dashboard-missions': {
+  'dashboard-agents': {
     'desktop light': {},
-    'desktop dark': {'color-contrast': 1},
+    'desktop dark': {},
     'phone (375px) light': {},
   },
   'dashboard-assistant-proposals': {

@@ -1,4 +1,4 @@
-// Shared lifecycle classification for mission/session tabs. Freshness is separate:
+// Shared lifecycle classification for session tabs. Freshness is separate:
 // missing or stale telemetry never implies a terminal outcome.
 const normalize = value => typeof value === 'string' ? value.trim().toLowerCase().replaceAll('-', '_').replaceAll(' ', '_') : '';
 const failed = new Set(['failed', 'error', 'crashed']);

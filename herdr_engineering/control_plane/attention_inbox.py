@@ -19,7 +19,7 @@ from urllib.parse import quote
 ENTITY = "attention"
 STREAM = "operator"
 SEVERITIES = ("critical", "warning", "info")
-KINDS = ("mission_attention", "mission_failed", "agent_failed", "agent_blocked", "ci_failed", "review_changes",
+KINDS = ("agent_failed", "agent_blocked", "ci_failed", "review_changes",
          "service_down", "host_stale", "control_plane", "fleet_drift", "llm_problems", "ci_fix", "deployment_escalation",
          "source_unavailable")
 STATES = ("open", "acknowledged", "snoozed")
@@ -40,10 +40,10 @@ _CI_DONE = frozenset(("success", "passed", "finished", "complete", "completed", 
                       "skipped", "declined", "approved", "closed", "resolved"))
 _REVIEW_CHANGES = frozenset(("changes_requested", "request_changes", "rejected", "annotated", "denied"))
 _CI_OUTAGE = frozenset(("unavailable", "auth_error", "partial"))
-_SOURCE_PAGES = {"missions": "#/missions", "sessions": "#/herd", "summaries": "#/herd", "llm": "#/llm", "ci": "#/ci", "ci_fix": "#/ci", "reviews": "#/reviews",
+_SOURCE_PAGES = {"sessions": "#/herd", "summaries": "#/herd", "llm": "#/llm", "ci": "#/ci", "ci_fix": "#/ci", "reviews": "#/reviews",
                  "services": "#/services", "hosts": "#/hosts", "health": "#/topology", "fleet": "#/hosts",
                  "deployments": "#/deployments"}
-_SOURCE_LABELS = {"missions": "Missions", "sessions": "Agents", "summaries": "Agent summaries", "llm": "LLM usage", "ci": "CI", "ci_fix": "CI fixes", "reviews": "Reviews",
+_SOURCE_LABELS = {"sessions": "Agents", "summaries": "Agent summaries", "llm": "LLM usage", "ci": "CI", "ci_fix": "CI fixes", "reviews": "Reviews",
                   "services": "Services", "hosts": "Hosts", "health": "Control plane", "fleet": "Fleet versions",
                   "deployments": "Deployments"}
 _RANK = {name: index for index, name in enumerate(SEVERITIES)}
@@ -140,29 +140,6 @@ def status_outcome(status, stage=None):
                          or (not state and phase in _CURRENT)) else "unknown"
 
 
-def mission_health(activity, mission):
-    """Port of ``missionHealth`` in packages/mission-live-view.js."""
-    activity = activity if isinstance(activity, dict) else {}
-    status = str((mission or {}).get("status") or "").strip().upper()
-    if status == "COMPLETE":
-        return "complete"
-    if status == "FAILED":
-        return "failed"
-    if status == "CANCELED":
-        return "canceled"
-    if status == "PAUSED" or status.startswith("PAUSED_"):
-        return "paused" if status == "PAUSED" else "paused: " + status[7:].lower().replace("_", " ")
-    health = [activity.get("health")]
-    for worker in activity.get("workerDetails") or ():
-        if isinstance(worker, dict) and not worker.get("endedAt") and worker.get("state") in (
-                "running", "waiting", "stalled", "blocked"):
-            health.append(worker.get("health") or ("active" if worker["state"] == "running" else worker["state"]))
-    for rank in ("failed", "stalled", "blocked", "slow", "waiting", "active", "complete"):
-        if rank in health:
-            return rank
-    return "unknown"
-
-
 def _epoch(value):
     if isinstance(value, int | float) and not isinstance(value, bool):
         return float(value) if value < 1e11 else value / 1000.0
@@ -217,7 +194,7 @@ class AttentionInbox:
         self._first_seen = {}
         self._resolved = collections.deque()
         self._writes = collections.deque()
-        self.sources = {"missions": self._missions, "sessions": self._sessions, "summaries": self._blocked, "ci": self._ci,
+        self.sources = {"sessions": self._sessions, "summaries": self._blocked, "ci": self._ci,
                         "reviews": self._reviews, "services": self._services, "hosts": self._hosts,
                         "health": self._control_plane, "fleet": self._fleet, "llm": self._llm}
         if ci_fix is not None:
@@ -226,45 +203,6 @@ class AttentionInbox:
             self.sources["deployments"] = self._deployments
 
     # ------------------------------------------------------------- sources
-    def _missions(self, now):
-        failed_after = now - float(self.config["thresholds"]["failed_window_hours"]) * 3600
-        recorded = {}
-        for record in self.repo.list_missions():
-            source = record.get("source")
-            key = (record.get("mission_key")
-                   or (f"{source}:{record.get('mission_id')}" if source and source != "herdr" else record.get("mission_id")))
-            if key and not str(key).startswith("herdr-ws:"):
-                recorded[str(key)] = record
-        projections = {str(p.get("mission_key")): p for p in self.repo.mission_activity.list_summaries()
-                       if p.get("mission_key")}
-        items = []
-        for key in sorted({*recorded, *projections}):
-            record, projection = recorded.get(key, {}), projections.get(key)
-            mission = (projection or {}).get("mission") or {}
-            lifecycle = mission if projection else record
-            activity = (projection or {}).get("activity") or {}
-            title = mission.get("title") or record.get("title") or mission.get("id") or key
-            href = f"#/missions/{_enc(key)}"
-            outcome = status_outcome(lifecycle.get("status"), lifecycle.get("stage"))
-            if outcome == "failed":
-                seen = _epoch(record.get("updated_at")) or _epoch((projection or {}).get("activity_snapshot_at"))
-                if seen is not None and seen < failed_after:
-                    continue
-                items.append(_item(f"mission:{key}", "mission_failed", "critical", title, "Mission failed", href,
-                                   "missions", "failed", seen=seen, action="Open mission"))
-                continue
-            if projection is None or outcome != "current":
-                continue
-            fresh = (projection.get("freshness") or {}).get("state")
-            health = mission_health(activity, mission)
-            if fresh == "live" and (health in ("failed", "stalled", "blocked", "slow") or health.startswith("paused")):
-                reason = activity.get("waitingReason")
-                detail = f"Waiting: {_short(reason, 80)}" if reason else health.capitalize()
-                items.append(_item(f"mission:{key}", "mission_attention", "warning", title, detail, href,
-                                   "missions", health, seen=_epoch(projection.get("activity_snapshot_at")),
-                                   action="Open mission"))
-        return items
-
     def _handoff_context(self, session_id):
         """The handoffs that moved work into or out of this agent, newest first, so an item can say how the agent got its task.
 

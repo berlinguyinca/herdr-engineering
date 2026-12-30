@@ -5,7 +5,7 @@ import { searchParams, classify, renderResults, renderDrawer, renderStatus, rend
 // Mode: MOCKED client. Nothing here talks to a control plane or herdr-memory.
 const HOSTILE = '<img src=x onerror=alert(1)>';
 const mem = (over = {}) => ({ memory_id: 'm1', bank_id: 'alpha-facts', scope: 'project', project: 'alpha', revision: 2, kind: 'fact', status: 'verified',
-  text: 'Use the staging queue', untrusted: true, provenance: { session_id: 's-1', mission_id: 'mis-1', pr_ref: 'o/r#12', commit_sha: 'abc123', evidence_refs: ['handoff:h-9', 'file:x'] }, ...over });
+  text: 'Use the staging queue', untrusted: true, provenance: { session_id: 's-1', pr_ref: 'o/r#12', commit_sha: 'abc123', evidence_refs: ['handoff:h-9', 'file:x'] }, ...over });
 
 test('searchParams keeps only filled fields, trims, and pages', () => {
   assert.equal(searchParams({ q: ' hi ', scope: '', host: 'bender' }, 40).toString(), 'q=hi&host=bender&limit=20&offset=40');
@@ -43,7 +43,7 @@ test('paging buttons reflect offset and has_more', () => {
 
 test('links only for ids present in provenance; commit stays text; no edges invented', () => {
   const links = provenanceLinks(mem());
-  assert.deepEqual(links.map((l) => [l.label, l.href]), [['Mission', '#/missions/mis-1'], ['Session', '#/herd/session/s-1'],
+  assert.deepEqual(links.map((l) => [l.label, l.href]), [['Session', '#/herd/session/s-1'],
     ['Pull request', '#/pr/o/r/12'], ['Commit', null], ['Handoff', '#/handoffs?open=h-9']]);
   assert.deepEqual(provenanceLinks(mem({ provenance: {} })), []);
   assert.match(renderDrawer({ phase: 'ok', memory: mem({ provenance: {} }), retrieval_history: {} }), /No linked sessions/);
@@ -136,7 +136,7 @@ for (const [status, red] of [[403, false], [404, false], [503, false], [500, tru
 for (const row of [
   mem({ kind: 'summary', bank_id: 'other-summaries', project: 'other', scope: 'project' }),
   mem({ kind: 'decision', bank_id: 'other-facts', project: 'other', scope: 'project' }),
-  mem({ kind: 'summary', bank_id: 'other-mission-release', project: 'other', scope: 'mission:release' }),
+  mem({ kind: 'summary', bank_id: 'other-subscope-release', project: 'other', scope: 'subscope:release' }),
   mem({ kind: 'decision', bank_id: 'herdr-global', project: 'origin-metadata', scope: 'global' }),
   mem({ kind: 'fact', bank_id: 'herdr-infra', project: 'origin-metadata', scope: 'infra' }),
 ]) {
@@ -157,7 +157,7 @@ for (const row of [
     const params = new URL(request.url, 'http://fixture.test').searchParams;
     assert.equal(params.get('kind'), row.kind === 'summary' ? 'summary' : 'fact');
     assert.equal(params.get('scope'), row.scope);
-    if (row.scope === 'project' || row.scope.startsWith('mission:')) assert.equal(params.get('project'), 'other');
+    if (row.scope === 'project' || row.scope.includes(':')) assert.equal(params.get('project'), 'other');
     else assert.equal(params.has('project'), false);
     assert.match(nodes['[data-mem-drawer]'].innerHTML, /Linked work/);
     view.dispose();

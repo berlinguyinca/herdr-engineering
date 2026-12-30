@@ -82,7 +82,6 @@ export function provenanceLinks(m) {
   const p = m?.provenance || {};
   const out = [];
   const add = (label, kind, id) => { const href = id ? entityHref(kind, id) : null; out.push({ label, id, href }); };
-  if (p.mission_id) add('Mission', 'mission', p.mission_id);
   if (p.session_id) add('Session', 'session', p.session_id);
   if (p.pr_ref) add('Pull request', 'pr', p.pr_ref);
   if (p.commit_sha) out.push({ label: 'Commit', id: p.commit_sha, href: null });
@@ -178,7 +177,7 @@ export function mountMemory(root, client, { query, setQuery = () => {}, freshnes
     const mine = ++detailToken, controller = new AbortController();
     detailController = controller;
     const options = { signal: controller.signal, kind: row.kind === 'summary' ? 'summary' : 'fact', scope: row.scope };
-    if (row.scope === 'project' || row.scope?.startsWith('mission:')) options.project = row.project;
+    if (row.scope === 'project' || row.scope?.includes(':')) options.project = row.project;
     drawer = { phase: 'loading' }; paintDrawer();
     $('#mem-drawer-title')?.focus();
     try {

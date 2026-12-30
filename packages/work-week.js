@@ -42,7 +42,6 @@ export function weekWindow({now, timeZone, weekStartsOn = 1}) {
     end: localMidnight(fmt, e.getUTCFullYear(), e.getUTCMonth() + 1, e.getUTCDate()), timeZone};
 }
 
-const hostOf = i => new Set((i.pane_refs || []).map(p => p.host_id));
 /** Merge duplicate work_ids; a differing timestamp for the same item is a conflict (earliest kept, coverage degraded). */
 function dedupe(items) {
   const byId = new Map();
@@ -62,14 +61,6 @@ function dedupe(items) {
   }
   return [...byId.values()];
 }
-/** A standalone session already owned by a mission (same id, no conflicting host) is the mission's, not separate work. */
-function dropOwnedSessions(items) {
-  const owned = items.filter(i => i.source === 'mission');
-  return items.filter(i => {
-    if (i.source !== 'session') return true;
-    return !(i.session_ids || []).every(id => owned.some(m => (m.session_ids || []).includes(id) && ![...hostOf(i)].some(h => hostOf(m).size && !hostOf(m).has(h))));
-  });
-}
 
 const OPEN = new Set(['running', 'blocked', 'review', 'paused_quota']);
 const quotaEvidenced = i => (i.evidence || []).some(e => e && e.kind === 'quota_status');
@@ -86,20 +77,17 @@ const EVENT_KINDS = new Set(['started', 'finished', 'failed', 'paused_quota']);
 /** Validate and index server lifecycle events by work_id and kind. Malformed rows are ignored, never repaired. */
 function indexServerEvents(history) {
   const byKey = new Map(); // `${work_id}\u0000${kind}` -> {ms, ref, conflict}
-  const ownedSessions = new Set();
   let conflict = false;
   for (const e of Array.isArray(history?.events) ? history.events : []) {
     if (!e || typeof e !== 'object' || typeof e.work_id !== 'string' || !e.work_id || !EVENT_KINDS.has(e.kind)) continue;
     const ms = parseTime(e.occurred_at);
     if (ms === null) continue;
-    // Old servers also sent workspace lifecycle events as missions. Count only the sessions inside them.
-    if (e.source === 'mission' && e.work_id.startsWith('mission:herdr-ws:')) continue;
-    if (e.source === 'session' && typeof e.mission_key === 'string' && e.mission_key && !e.mission_key.startsWith('herdr-ws:')) { ownedSessions.add(e.work_id); continue; }
+    if (e.source !== "session" || !e.work_id.startsWith("session:")) continue;
     const key = `${e.work_id}\u0000${e.kind}`, prev = byKey.get(key);
     if (!prev) byKey.set(key, {ms, ref: e.evidence?.ref});
     else if (prev.ms !== ms) { conflict = true; if (ms < prev.ms) byKey.set(key, {ms, ref: e.evidence?.ref}); }
   }
-  return {byKey, ownedSessions, conflict};
+  return {byKey, conflict};
 }
 /** Complete only on the server's say-so, an untruncated answer, and a horizon at or before the window start. */
 function serverCoverage(history, windowStart, conflict) {
@@ -135,9 +123,8 @@ function serverMetrics(work, index, win, cov) {
 export function weeklyActivity({items = [], now, timeZone, weekStartsOn = 1, historyComplete = false, serverHistory = null}) {
   const win = weekWindow({now, timeZone, weekStartsOn});
   const index = serverHistory && typeof serverHistory === 'object' ? indexServerEvents(serverHistory) : null;
-  let work = dropOwnedSessions(dedupe(Array.isArray(items) ? items : []));
+  let work = dedupe(Array.isArray(items) ? items : []);
   if (index) {
-    work = work.filter(i => !index.ownedSessions.has(i.work_id));
     work = work.map(i => index.byKey.has(`${i.work_id}\u0000paused_quota`) && i.lifecycle === 'paused_quota' && !quotaEvidenced(i)
       ? {...i, evidence: [...(i.evidence || []), {kind: 'quota_status', ref: index.byKey.get(`${i.work_id}\u0000paused_quota`).ref, timestamp: new Date(index.byKey.get(`${i.work_id}\u0000paused_quota`).ms).toISOString()}]} : i);
   }

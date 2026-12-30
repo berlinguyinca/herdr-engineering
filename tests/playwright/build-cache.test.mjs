@@ -81,11 +81,10 @@ test('populated: measured hit rate, labelled write figures, host cache size, 50 
   assert.equal(await page.locator('[data-bc-build="b118"] [data-status=running_or_unknown]').count(), 1);
 }));
 
-test('trace links: build id opens the detail view, session and mission link to their pages', () => withServer('populated', async (page, base) => {
+test('trace links: build id opens the detail view, session links to its page', () => withServer('populated', async (page, base) => {
   await open(page, base); await loaded(page);
   const row = page.locator('[data-bc-build="b115"]');
   assert.equal(await row.locator('a[href="#/herd/session/sess-115"]').count(), 1);
-  assert.equal(await row.locator('a[href="#/missions/msn-115"]').count(), 1);
   await row.locator('th a').click();
   await step('detail', () => page.locator('[data-bc-detail]').waitFor({timeout: WAIT}));
   assert.match(await page.locator('[data-bc-detail-id]').innerText(), /b115/);
@@ -102,8 +101,8 @@ test('hostile server strings are inert text in the list, the detail and the link
   assert.equal(await page.locator('#view img').count(), 0);
   assert.equal(await page.evaluate(() => window.__pwned), undefined);
   assert.match(await page.locator('[data-bc-build="b119"]').innerText(), /<img src=x onerror="window\.__pwned=1">/);
-  // The API refuses trace ids that are not plain identifiers (sanitize_trace_id), so a hostile session/mission never becomes a link.
-  assert.equal(await page.locator('[data-bc-build="b119"] a[href*="/herd/session/"], [data-bc-build="b119"] a[href*="/missions/"]').count(), 0);
+  // The API refuses trace ids that are not plain identifiers (sanitize_trace_id), so a hostile session never becomes a link.
+  assert.equal(await page.locator('[data-bc-build="b119"] a[href*="/herd/session/"]').count(), 0);
   await open(page, base, '#/build-cache/b119');
   await step('detail', () => page.locator('[data-bc-detail]').waitFor({timeout: WAIT}));
   assert.equal(await page.locator('#view img').count(), 0);

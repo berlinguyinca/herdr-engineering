@@ -44,7 +44,7 @@ export function mountSessionWorkspace(host,client,session,{connect=connectEvents
     const link=document.createElement('link');link.rel='stylesheet';link.href=new URL('./session-workspace.css',import.meta.url).href;
     link.dataset.sessionWorkspaceStyle='';document.head.append(link);
   }
-  // session:/mission:/host: references link only entities the dashboard knows now (cross-linking).
+  // session:/host: references link only entities the dashboard knows now (cross-linking).
   const entityIndex=createEntityIndex(client);
   // localhost URLs in agent output resolve to the fabric address of the host the agent ran on (render-time only).
   const fabric=createFabricUrlResolver(client,{sourceMachine:()=>session?.host_id||session?.host||null,onChange:()=>{if(!disposed){summarySignature='';schedulePaint();}}});
