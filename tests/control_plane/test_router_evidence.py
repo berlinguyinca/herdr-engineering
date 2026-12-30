@@ -1,0 +1,191 @@
+"""Trusted adapter inputs on the real operator database and loopback inbox."""
+
+import time
+
+import pytest
+
+from herdr_engineering.control_plane.router_evidence import Attempt, Router, normalize
+from tests.control_plane.test_decision_routes import database, decisions  # noqa: F401
+
+
+@pytest.mark.parametrize(
+    "path,raw,expected",
+    [
+        ("agar", "scheduled", "accepted"),
+        ("agar", "started", "running"),
+        ("agar", "refused", "declined"),
+        ("agar", "read", None),
+        ("agar", "answered", None),
+        ("agar", "run_failed", None),
+        ("muse", "claimed", None),
+        ("muse", "completed", "done"),
+        ("muse", "rejected", "declined"),
+        ("autospec", "conformance", None),
+        ("autospec", "running", "running"),
+        ("agar", "blocked", "blocked"),
+        ("agar", "cancelled", "cancelled"),
+        ("agar", "expired", "expired"),
+    ],
+)
+def test_only_execution_evidence_counts(path, raw, expected):
+    assert normalize(path, raw) == expected
+
+
+def attempt(path="agar", number=1, recipient="worker"):
+    return Attempt(path, "dispatch", number, "task", "sender", recipient, "agar", "router", 60)
+
+
+def test_one_overdue_item_replay_and_acceptance(decisions):  # noqa: F811
+    server, call, conn, run = decisions
+    router = Router(conn)
+    sent = int(time.time() * 1000) - 120_000
+    key = attempt()
+    run(router.send(key, "send", sent))
+    assert call("/count")[1]["count"] == 0
+    for _ in range(2):
+        result = run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))
+        assert result["state"] == "sent"
+    [item] = call()[1]["items"]
+    assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 1
+    run(router.record(key, "scheduled", "scheduled", sent + 5000, actor="worker"))
+    assert call("/count")[1]["count"] == 0
+    assert (
+        call("/" + item["decision_id"] + "/resolve", {"via": "tap", "resolution": "approve"})[0]
+        == 404
+    )
+    assert run(router.read(key, allowed=True))["state"] == "accepted"
+    assert run(conn.fetchval("SELECT count(*) FROM console_resolution")) == 0
+
+
+def test_out_of_order_receipts_revocation_and_freshness(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    router = Router(conn)
+    key = attempt("muse")
+    now = int(time.time() * 1000)
+    run(router.send(key, "dispatch", now - 300_000))
+    assert run(router.refresh(key, allowed=True, as_of_ms=now - 150_000))["state"] == "unknown"
+    assert call("/count")[1]["count"] == 0
+    run(router.refresh(key, allowed=True, as_of_ms=now))
+    assert call("/count")[1]["count"] == 1
+    run(router.refresh(key, allowed=False, as_of_ms=now))
+    assert call("/count")[1]["count"] == 0
+    with pytest.raises(PermissionError):
+        run(router.read(key, allowed=False))
+    run(conn.execute("SELECT pg_sleep(0.002)"))
+    run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))
+    assert call("/count")[1]["count"] == 1
+    with pytest.raises(PermissionError):
+        run(router.record(key, "result", "completed", now - 1000, actor="other"))
+    for _ in range(2):
+        run(router.record(key, "result", "completed", now - 1000, actor="worker"))
+    run(router.record(key, "accept", "accepted", now - 2000, actor="worker"))
+    assert run(router.read(key, allowed=True))["state"] == "done"
+    with pytest.raises(ValueError):
+        run(router.record(key, "result", "failed", now - 1000, actor="worker"))
+    assert call("/count")[1]["count"] == 0
+
+
+def test_superseded_attempt_cannot_alert_or_consume_new_receipts(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    router = Router(conn)
+    first, second = attempt(), attempt(number=2, recipient="replacement")
+    now = int(time.time() * 1000)
+    run(router.send(first, "first", now - 120_000))
+    run(router.refresh(first, allowed=True, as_of_ms=now))
+    assert call("/count")[1]["count"] == 1
+    run(router.send(second, "next", now))
+    assert call("/count")[1]["count"] == 0
+    with pytest.raises(ValueError):
+        run(router.record(first, "event", "accepted", now, actor="worker"))
+    assert (
+        run(router.refresh(second, allowed=True, as_of_ms=int(time.time() * 1000)))["state"]
+        == "sent"
+    )
+    assert call("/count")[1]["count"] == 0
+
+
+def test_current_operator_dispatch_snapshot_and_stream_have_the_same_authority(decisions):  # noqa: F811
+    from urllib.request import Request, urlopen
+
+    server, call, conn, run = decisions
+    router = Router(conn, notify=server._broadcast)
+    key = attempt("muse")
+    now = int(time.time() * 1000)
+    assert run(router.send(key, "new", now))
+    assert not run(router.send(key, "new", now))
+    assert call("/dispatches", who="viewer")[0] == 403
+    assert call("/dispatches")[1]["items"] == []
+    url = f"http://127.0.0.1:{server.port}/api/v1/events/stream"
+    owner = next(k for k, r in server._keys.items() if r == "operator")
+    with urlopen(Request(url, headers={"X-API-Key": owner}), timeout=4) as stream:
+        assert b"StreamConnected" in stream.readline()
+        stream.readline()
+        run(router.refresh(key, allowed=True, as_of_ms=now))
+        assert b"DispatchSnapshotChanged" in stream.readline()
+    [row] = call("/dispatches")[1]["items"]
+    assert row["state"] == "sent" and row["attempt"] == 1
+    run(router.record(key, "work", "in_progress", now, actor="worker"))
+    assert call("/dispatches")[1]["items"][0]["state"] == "running"
+    run(router.refresh(key, allowed=False, as_of_ms=now))
+    assert call("/dispatches")[1]["items"] == []
+
+
+def test_muse_registry_evidence_requires_an_exact_worker_and_attempt(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+    router = Router(conn)
+    key = attempt("muse")
+    sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    actor = {**sender, "id": "worker"}
+    registry = server.handoffs
+    assert run(router.send(key, "send", int(time.time() * 1000) - 5000))
+    name = router.handoff_id(key)
+    registry.create(
+        {
+            "handoff_id": name,
+            "source_harness": "pi",
+            "target_harness": "codex",
+            "source_agent_id": "sender",
+            "target_agent_id": "worker",
+            "goal": "private",
+        },
+        sender,
+    )
+    registry.transition(name, "claimed", actor)
+    run(router.sync_muse(key, registry, allowed=True))
+    assert run(router.read(key, allowed=True))["state"] == "sent"
+    registry.transition(name, "accepted", actor)
+    run(router.sync_muse(key, registry, allowed=True))
+    assert run(router.read(key, allowed=True))["state"] == "accepted"
+
+
+def test_muse_send_commits_before_registry_and_correlates_api_principals(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+    router = Router(conn)
+    key = attempt("muse")
+    now = int(time.time() * 1000)
+    source = {"kind": "operator", "id": "key:123456789abc", "authenticated_by": "api_key"}
+    target = {"kind": "agent", "id": "key:0123456789ab", "authenticated_by": "api_key"}
+    binding = {"sender": source["id"], "worker": target["id"]}
+    request = {"source_harness": "pi", "target_harness": "codex", "goal": "private"}
+    run(router.dispatch_muse(key, "m1", now, server.handoffs, request, source, binding))
+    assert run(conn.fetchval("SELECT count(*) FROM console_router_attempt")) == 1
+    registry_id = router.handoff_id(key)
+    assert server.handoffs.get(registry_id)["state"] == "queued"
+    server.handoffs.transition(registry_id, "claimed", target)
+    server.handoffs.transition(registry_id, "accepted", target)
+    run(router.sync_muse(key, server.handoffs, allowed=True, principals=binding))
+    assert run(router.read(key, allowed=True))["state"] == "accepted"
+    assert "private" not in str(run(router.read(key, allowed=True)))
+
+
+def test_access_revocation_is_not_undone_by_same_generation_refresh(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    router = Router(conn)
+    key = attempt()
+    now = int(time.time() * 1000)
+    run(router.send(key, "d1", now - 90000))
+    run(router.refresh(key, allowed=False, as_of_ms=now))
+    stamp = run(conn.fetchval("SELECT checked_ms FROM console_router_attempt"))
+    with pytest.raises(ValueError):
+        run(router.refresh(key, allowed=True, as_of_ms=stamp))
+    assert call("/count")[1]["count"] == 0

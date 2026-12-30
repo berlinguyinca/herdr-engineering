@@ -1,0 +1,381 @@
+"""Internal adapter for authorized handoff evidence. Never accept grants from a client."""
+
+from __future__ import annotations
+
+import json
+import re
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+
+import asyncpg
+
+from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
+from .decision_routes import DecisionService, _snapshot
+from .project_planning import TENANT
+from .redact import redact_text
+
+TERMINAL = {"done", "declined", "failed", "cancelled", "expired"}
+COMMON = TERMINAL | {"accepted", "running", "blocked"}
+PATHS = {
+    "agar": {"scheduled": "accepted", "started": "running", "refused": "declined"},
+    "muse": {"in_progress": "running", "completed": "done", "rejected": "declined"},
+    "autospec": {},
+}
+WHERE = " WHERE tenant=$1 AND path=$2 AND dispatch=$3 AND attempt=$4"
+TTL_MS = 60_000
+
+
+def normalize(path: str, state: str) -> str | None:
+    if path not in PATHS:
+        raise ValueError("unknown evidence path")
+    return PATHS[path].get(state, state if state in COMMON else None)
+
+
+def _ref(value):
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch("[A-Za-z0-9_-]{1,128}", value)
+        or redact_text(value) != value
+    ):
+        raise ValueError("expected opaque reference")
+    return value
+
+
+@dataclass(frozen=True)
+class Attempt:
+    path: str
+    dispatch: str
+    attempt: int
+    task_ref: str
+    sender: str
+    recipient: str
+    project: str
+    milestone: str
+    threshold_seconds: int = 900
+
+    def __post_init__(self):
+        for value in (
+            self.dispatch,
+            self.task_ref,
+            self.sender,
+            self.recipient,
+            self.project,
+            self.milestone,
+        ):
+            _ref(value)
+        if self.path not in PATHS or type(self.attempt) is not int or not 1 <= self.attempt < 2**31:
+            raise ValueError("invalid path or attempt")
+        if type(self.threshold_seconds) is not int or not 1 <= self.threshold_seconds <= 86400:
+            raise ValueError("invalid threshold")
+
+    @property
+    def key(self):
+        return TENANT, self.path, self.dispatch, self.attempt
+
+
+def _time(value, now):
+    if type(value) is not int or not 0 <= value <= int(now.timestamp() * 1000):
+        raise ValueError("invalid observation time")
+    return value
+
+
+class Router:
+    """Server-only. Source adapters resolve current scope and authenticate actors on each call."""
+
+    def __init__(self, conn: asyncpg.Connection, *, notify=None):
+        self.conn = conn
+        self.notify = notify
+
+    @asynccontextmanager
+    async def _write(self):
+        if self.conn.is_in_transaction():
+            raise RuntimeError("evidence must commit independently")
+        async with self.conn.transaction(isolation="read_committed"):
+            yield
+        if self.notify:
+            self.notify(
+                {
+                    "entity_type": "decision_inbox",
+                    "entity_id": "dispatches",
+                    "event_type": "DispatchSnapshotChanged",
+                    "payload": {},
+                    "sequence": 0,
+                }
+            )
+
+    @staticmethod
+    def handoff_id(key):
+        if key.path != "muse":
+            raise ValueError("not a Muse dispatch")
+        return f"muse:{key.dispatch}:{key.attempt}"
+
+    async def dispatch_muse(self, key, source_event, sent_ms, registry, request, actor, principals):
+        """A trusted adapter supplies the server's current opaque agent-to-principal mapping."""
+        name = self.handoff_id(key)
+        if (
+            not principals.get(key.sender)
+            or not principals.get(key.recipient)
+            or actor.get("id") != principals[key.sender]
+            or actor.get("authenticated_by") != "api_key"
+        ):
+            raise PermissionError("authenticated sender and bound recipient required")
+        body = {
+            **request,
+            "handoff_id": name,
+            "source_agent_id": key.sender,
+            "target_agent_id": key.recipient,
+        }
+        if not await self.send(key, source_event, sent_ms):
+            return False
+        registry.create(body, actor)
+        return True
+
+    async def sync_muse(self, key, registry, *, allowed, principals=None):
+        """Read an authoritative local registry, never a caller-supplied history."""
+        stamp = int((await self.conn.fetchval("SELECT clock_timestamp()")).timestamp() * 1000)
+        row = registry.get(self.handoff_id(key)) if allowed is True else None
+        if principals is None:
+            principals = {key.sender: key.sender, key.recipient: key.recipient}
+        if (
+            not row
+            or row["source"].get("agent_id") != key.sender
+            or row["target"].get("agent_id") != key.recipient
+            or not principals.get(key.sender)
+            or not principals.get(key.recipient)
+            or row["created_by"].get("authenticated_by") != "api_key"
+            or row["created_by"].get("id") != principals[key.sender]
+        ):
+            return await self.refresh(key, allowed=False, as_of_ms=stamp)
+        for seq, event in enumerate(row["history"]):
+            state = event["state"]
+            if not normalize("muse", state):
+                continue
+            actor = event.get("actor") or {}
+            if (
+                actor.get("id") != principals[key.recipient]
+                or actor.get("authenticated_by") != "api_key"
+            ):
+                return await self.refresh(key, allowed=False, as_of_ms=stamp)
+            occurred = datetime.fromisoformat(event["at"])
+            if occurred.utcoffset() is None:
+                raise ValueError("expected UTC timestamp")
+            await self.record(
+                key, f"registry-{seq}", state, int(occurred.timestamp() * 1000), actor=key.recipient
+            )
+        return await self.refresh(key, allowed=True, as_of_ms=stamp)
+
+    async def _head(self, key):
+        await self.conn.execute(
+            "SELECT pg_advisory_xact_lock($1,hashtext($2))", 1273, key.path + ":" + key.dispatch
+        )
+        return await self.conn.fetchrow(
+            """SELECT * FROM console_router_attempt
+             WHERE tenant=$1 AND path=$2 AND dispatch=$3 ORDER BY attempt DESC LIMIT 1 FOR UPDATE""",
+            *key.key[:3],
+        )
+
+    async def _current(self, key):
+        row = await self._head(key)
+        if not row or row["attempt"] != key.attempt:
+            raise ValueError("attempt missing or superseded")
+        if json.loads(row["binding"]) != asdict(key):
+            raise PermissionError("attempt mismatch")
+        return row
+
+    async def _visibility(self, decision, until):
+        if decision:
+            await self.conn.execute(
+                """UPDATE console_decision SET visible_until=COALESCE($3::timestamptz,'-infinity')
+                      WHERE tenant_id=$1 AND decision_id=$2""",
+                TENANT,
+                decision,
+                until,
+            )
+
+    async def send(self, key: Attempt, source_event: str, sent_ms: int):
+        """Commit before any delivery. Duplicate calls do not authorize another send."""
+        if self.conn.is_in_transaction():
+            raise RuntimeError("dispatch must commit independently")
+        _ref(source_event)
+        async with self._write():
+            head = await self._head(key)
+            _time(sent_ms, await self.conn.fetchval("SELECT clock_timestamp()"))
+            if head:
+                if (
+                    head["attempt"] == key.attempt
+                    and head["source_event"] == source_event
+                    and head["sent_ms"] == sent_ms
+                    and json.loads(head["binding"]) == asdict(key)
+                ):
+                    return False
+                if (
+                    key.attempt != head["attempt"] + 1
+                    or sent_ms < head["sent_ms"]
+                    or source_event == head["source_event"]
+                ):
+                    raise ValueError("invalid dispatch sequence")
+                await self._visibility(head["decision_id"], None)
+            elif key.attempt != 1:
+                raise ValueError("missing first attempt")
+            await self.conn.execute(
+                """INSERT INTO console_router_attempt
+                (tenant,path,dispatch,attempt,binding,source_event,sent_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
+                *key.key,
+                json.dumps(asdict(key)),
+                source_event,
+                sent_ms,
+            )
+            return True
+
+    async def record(
+        self, key: Attempt, source_event: str, raw_state: str, occurred_ms: int, *, actor: str
+    ):
+        if actor != key.recipient:
+            raise PermissionError("unrelated worker")
+        _ref(source_event)
+        state = normalize(key.path, raw_state)
+        if not state:
+            return False
+        async with self._write():
+            row = await self._current(key)
+            _time(occurred_ms, await self.conn.fetchval("SELECT clock_timestamp()"))
+            if occurred_ms < row["sent_ms"] or source_event == row["source_event"]:
+                raise ValueError("receipt does not follow dispatch")
+            prev = await self.conn.fetchrow(
+                "SELECT state,occurred_ms FROM console_router_receipt"
+                + WHERE
+                + " AND source_event=$5",
+                *key.key,
+                source_event,
+            )
+            if prev:
+                if (prev["state"], prev["occurred_ms"]) != (state, occurred_ms):
+                    raise ValueError("conflicting evidence")
+                return False
+            await self.conn.execute(
+                """INSERT INTO console_router_receipt
+              (tenant,path,dispatch,attempt,source_event,state,occurred_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
+                *key.key,
+                source_event,
+                state,
+                occurred_ms,
+            )
+            await self._visibility(row["decision_id"], None)
+            return True
+
+    async def _state(self, key):
+        rows = await self.conn.fetch(
+            """SELECT state,max(occurred_ms) AS ts FROM console_router_receipt"""
+            + WHERE
+            + " GROUP BY state",
+            *key.key,
+        )
+        return self._fold({r["state"]: r["ts"] for r in rows})
+
+    @staticmethod
+    def _fold(states):
+        ended = TERMINAL.intersection(states)
+        if ended:
+            return next(iter(ended)) if len(ended) == 1 else "unknown"
+        if "blocked" in states and states["blocked"] >= states.get("running", -1):
+            return "blocked"
+        if "running" in states:
+            return "running"
+        return "accepted" if "accepted" in states else "sent"
+
+    async def refresh(self, key: Attempt, *, allowed: bool, as_of_ms: int):
+        """Called after a complete source read or an explicit revocation."""
+        async with self._write():
+            row = await self._current(key)
+            now = await self.conn.fetchval("SELECT clock_timestamp()")
+            now_ms = int(now.timestamp() * 1000)
+            _time(as_of_ms, now)
+            prior = row["checked_ms"] or 0
+            if allowed is True and (
+                as_of_ms < prior
+                or (
+                    row["checked_ms"] is not None
+                    and row["visible_until"] is None
+                    and as_of_ms == prior
+                )
+            ):
+                raise ValueError("outdated source snapshot")
+            fresh = allowed is True and as_of_ms >= row["sent_ms"] and as_of_ms + TTL_MS > now_ms
+            until = now + timedelta(milliseconds=as_of_ms + TTL_MS - now_ms) if fresh else None
+            state = await self._state(key) if fresh else "unknown"
+            due = row["sent_ms"] + 1000 * key.threshold_seconds
+            decision = row["decision_id"]
+            pending = state == "sent" and as_of_ms >= due
+            if pending and not decision:
+                draft = DecisionDraft(
+                    ItemKind.ESCALATION,
+                    f"Review unaccepted {key.path} dispatch {key.dispatch} (attempt {key.attempt})",
+                    "Decide whether the coordinator should follow up with the assigned worker.",
+                    key.project,
+                    key.milestone,
+                    context={**asdict(key), "sent_ms": row["sent_ms"], "deadline_ms": due},
+                    escalation_reason=EscalationReason.DISPATCH_UNACCEPTED,
+                )
+                item = DecisionInbox().submit(draft, at=now)
+                decision, _ = await DecisionService._insert(
+                    self.conn,
+                    f"dispatch:{key.path}:{key.dispatch}:{key.attempt}",
+                    _snapshot(draft),
+                    item,
+                )
+            await self._visibility(decision, until if pending else None)
+            await self.conn.execute(
+                "UPDATE console_router_attempt SET checked_ms=$5,visible_until=$6,decision_id=$7"
+                + WHERE,
+                *key.key,
+                max(prior, as_of_ms) if allowed is True else now_ms,
+                until,
+                decision,
+            )
+            return {"state": state}
+
+    async def read(self, key: Attempt, *, allowed: bool):
+        if allowed is not True:
+            raise PermissionError("current source grant required")
+        async with self.conn.transaction(isolation="read_committed"):
+            row = await self._current(key)
+            if not row["visible_until"] or row["visible_until"] <= await self.conn.fetchval(
+                "SELECT clock_timestamp()"
+            ):
+                return {"state": "unknown"}
+            return {**asdict(key), "sent_ms": row["sent_ms"], "state": await self._state(key)}
+
+
+async def snapshot(conn):
+    # Select current attempts before applying visibility. Superseded rows
+    # must not reappear if access to the replacement has expired.
+    rows = await conn.fetch(
+        """WITH bounded AS (
+      SELECT a.* FROM console_router_attempt a
+      WHERE a.tenant=$1 AND a.visible_until>statement_timestamp() AND NOT EXISTS (
+        SELECT FROM console_router_attempt b WHERE b.tenant=a.tenant AND b.path=a.path
+          AND b.dispatch=a.dispatch AND b.attempt>a.attempt)
+      ORDER BY a.sent_ms DESC,a.path,a.dispatch LIMIT 101)
+      SELECT a.binding,a.sent_ms,a.visible_until,events.states FROM bounded a
+      LEFT JOIN LATERAL (
+        SELECT json_object_agg(state,ts) states FROM (
+          SELECT state,max(occurred_ms) ts FROM console_router_receipt r
+          WHERE r.tenant=a.tenant AND r.path=a.path AND r.dispatch=a.dispatch AND r.attempt=a.attempt
+          GROUP BY state
+        ) latest
+      ) events ON true ORDER BY a.sent_ms DESC,a.path,a.dispatch""",
+        TENANT,
+    )
+    return {
+        "truncated": len(rows) > 100,
+        "items": [
+            {
+                **json.loads(row["binding"]),
+                "sent_ms": row["sent_ms"],
+                "expires_at": row["visible_until"].isoformat(),
+                "state": Router._fold(json.loads(row["states"] or "{}")),
+            }
+            for row in rows[:100]
+        ],
+    }
