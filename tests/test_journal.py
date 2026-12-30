@@ -58,3 +58,15 @@ def test_no_chain_of_thought_persisted(tmp_path):
                  metadata={"kind": "next"}))
     raw = (tmp_path / "j.jsonl").read_text()
     assert "reasoning" not in raw.lower() and "hidden" not in raw.lower()
+
+
+def test_extra_historical_fields_do_not_hide_session_history(tmp_path):
+    import dataclasses
+    import json
+
+    path = tmp_path / "history.jsonl"
+    row = dataclasses.asdict(_ev("old", "s", "session.started", "started", "2026-09-23T00:00:00Z"))
+    path.write_text(json.dumps({**row, "retired_context": "private"}) + "\n")
+    before = path.read_bytes()
+    assert SessionJournal(path).count() == 1
+    assert path.read_bytes() == before
