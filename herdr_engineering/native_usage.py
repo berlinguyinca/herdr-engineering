@@ -62,8 +62,14 @@ def account_report(
         scope_key = (data.get("project"), data.get("source"), data.get("key_id"))
         if not all(isinstance(x, str) for x in scope_key) or scope_key not in by_scope:
             continue
-        at = datetime.fromisoformat(event["source_timestamp"])
-        if at.tzinfo is None or not start <= at <= end:
+        try:
+            at = datetime.fromisoformat(event.get("source_timestamp"))
+            if at.tzinfo is None:
+                continue
+            at = at.astimezone(UTC)
+        except (OverflowError, ValueError, TypeError):
+            continue
+        if not start <= at <= end:
             continue
         request = data.get("request_id")
         if isinstance(request, str) and 0 < len(request) <= 128:

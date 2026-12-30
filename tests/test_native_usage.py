@@ -364,3 +364,15 @@ def test_single_huge_count_saturates_and_invalid_cache_pricing_is_local():
     assert report["Single"]["input"] == 2**63 - 1 and report["Single"]["estimated_usd"] is None
     assert report["Cache"]["input"] == 2 and report["Cache"]["estimated_usd"] is None
     assert report["Healthy"]["input"] == 1000 and report["Healthy"]["estimated_usd"] == 0.004
+
+
+@pytest.mark.parametrize(
+    "timestamp", [None, "not-a-date", "2026-12-30T12:00:00", "9999-12-31T23:59:59-23:00"]
+)
+def test_unusable_timestamps_do_not_block_other_records(timestamp):
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    repo.record_token_usage("garden", "sample", 10, 5, key_id="private-id")
+    repo.record_token_usage("garden", "sample", 15, 10, key_id="private-id")
+    repo._events[("token_usage", "garden")][0]["source_timestamp"] = timestamp
+    [account] = account_report(repo, [RULE], PRICES, as_of=NOW)
+    assert account["days"][0]["input"] == 15
