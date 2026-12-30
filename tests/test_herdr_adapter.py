@@ -126,7 +126,7 @@ def test_prompt_uses_explicit_target_and_literal_text(target):
     result = NativeHerdrAdapter(runner=runner).send_input(target, text, machine="beast", session="eng")
     assert runner.calls == [["--machine", "beast", "--session", "eng", "agent", "prompt", target, text]]
     assert result["status"] == "delivered"
-    assert result["mission_progress_verified"] is False
+    assert result["progress_verified"] is False
 
 
 def test_prompt_refuses_missing_target_and_unsuccessful_native_receipt():

@@ -63,7 +63,8 @@ def _previous(repo, session_id, operation_id, request):
                     context = {}
         if context.get("request") != request:
             raise ValueError("operation_id already used for a different message")
-        return receipt
+        from .communications import command_receipt
+        return command_receipt(receipt)
     return None
 
 
@@ -174,8 +175,8 @@ def debug_ci(monitor, repo, dispatcher, repository, number, session_id, operatio
     """Submit one bounded, replay-safe handoff; delivered means transport ACK only.
 
     The API caller must enforce operator authorization. Native identity is
-    revalidated by the existing dispatcher at delivery; no missions are created
-    and no terminal contents are scraped or injected through a fallback path.
+    revalidated by the existing dispatcher at delivery. No terminal contents are scraped
+    or injected through a fallback path.
     """
     if mode not in _PREFIXES:
         raise ValueError("mode must be debug, fix or test")
