@@ -9,7 +9,6 @@
         "project",
         "team",
         "room",
-        "mission",
         "issue",
         "task",
         "agent",
@@ -24,7 +23,7 @@
     },
     "urn": {
       "type": "string",
-      "pattern": "^urn:herdr:(project|team|room|mission|issue|task|agent|agent_session|host|artifact|artifact_version|review|decision|external_action):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "pattern": "^urn:herdr:(project|team|room|issue|task|agent|agent_session|host|artifact|artifact_version|review|decision|external_action):[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
       "maxLength": 128
     },
     "timestamp": {
@@ -101,7 +100,7 @@
         "tenant_id",
         "visibility"
       ],
-      "description": "visibility reuses graph.SCOPE_RANK keys (private<mission<room<org); room_id/mission_id/workspace_ids are the contextual label resolved against HCN membership at read time (graph._ctx_visible).",
+      "description": "Room visibility is resolved against current membership and requires a room identifier.",
       "properties": {
         "tenant_id": {
           "type": "string",
@@ -116,16 +115,11 @@
         "visibility": {
           "enum": [
             "private",
-            "mission",
             "room",
             "org"
           ]
         },
         "room_id": {
-          "type": "string",
-          "maxLength": 256
-        },
-        "mission_id": {
           "type": "string",
           "maxLength": 256
         },
@@ -468,106 +462,6 @@
           "maxLength": 256
         },
         "project_id": {
-          "$ref": "#/$defs/urn"
-        }
-      }
-    },
-    "mission": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "kind",
-        "scope",
-        "version",
-        "etag",
-        "created_at",
-        "updated_at",
-        "actor",
-        "title"
-      ],
-      "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^urn:herdr:mission:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-          "maxLength": 128
-        },
-        "kind": {
-          "const": "mission"
-        },
-        "aliases": {
-          "type": "array",
-          "maxItems": 32,
-          "items": {
-            "$ref": "#/$defs/alias"
-          },
-          "description": "External aliases (HCN room id, artifact_id, github issue ref). Native ids win: the urn is uuid5 over (kind,native id)."
-        },
-        "scope": {
-          "$ref": "#/$defs/scope"
-        },
-        "version": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "etag": {
-          "$ref": "#/$defs/etag"
-        },
-        "created_at": {
-          "$ref": "#/$defs/timestamp"
-        },
-        "updated_at": {
-          "$ref": "#/$defs/timestamp"
-        },
-        "trace_id": {
-          "$ref": "#/$defs/traceId"
-        },
-        "correlation_id": {
-          "$ref": "#/$defs/traceId"
-        },
-        "causation_id": {
-          "$ref": "#/$defs/traceId"
-        },
-        "actor": {
-          "$ref": "#/$defs/actor"
-        },
-        "source": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "source_sequence": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "display_name": {
-          "type": "string",
-          "maxLength": 512
-        },
-        "status": {
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
-        },
-        "refs": {
-          "type": "array",
-          "maxItems": 64,
-          "items": {
-            "$ref": "#/$defs/refUri"
-          }
-        },
-        "attributes": {
-          "type": "object",
-          "maxProperties": 64,
-          "description": "Kind-specific extension bag; never holds secrets."
-        },
-        "tombstone": {
-          "$ref": "#/$defs/tombstone"
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 512
-        },
-        "room_id": {
           "$ref": "#/$defs/urn"
         }
       }

@@ -595,7 +595,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     recovery.add_argument("--session", default="default", help="explicit native HerdR server session")
     recovery.set_defaults(func=_cmd_fleet_recover)
 
-    pr = fsub.add_parser("rollout", help="durable Pi runtime update and mission recovery")
+    pr = fsub.add_parser("rollout", help="verified Pi session rollout")
     rsub = pr.add_subparsers(dest="rollout_command", required=True)
     for action in ("plan", "apply", "run", "status", "latest"):
         rp = rsub.add_parser(action)
@@ -2974,7 +2974,11 @@ def _cmd_journal_ingest(args) -> int:
 
     from .contracts import ActivityEvent
     from .journal import SessionJournal
-    ev = ActivityEvent(**_json.loads(args.event_json))
+    try:
+        ev = ActivityEvent(**_json.loads(args.event_json))
+    except (TypeError, ValueError):
+        _print_json({"code": "invalid_event", "message": "Expected a supported activity event with valid fields."})
+        return 1
     new = SessionJournal().ingest(ev)
     _print_json({"ok": True, "newly_recorded": new})
     return 0

@@ -173,7 +173,7 @@ _FEED_TYPES = frozenset({"message", "member_added", "member_removed",
 # Room <-> Herdr workspace links. A link is what room members may SEE of a workspace; the
 # terminal is a separate, explicit grant that is never implied by room membership.
 LINK_VIEW_GRANTS = frozenset({"status", "tabs", "panes"})       # metadata only, never terminal bytes
-LINK_GRANTS = LINK_VIEW_GRANTS | {"terminal"}
+LINK_GRANTS = LINK_VIEW_GRANTS | {"terminal","architecture"}
 DEFAULT_LINK_GRANTS = ("status",)                               # minimal by default
 MAX_LINKS_PER_ROOM = 50
 MAX_MISSIONS_PER_ROOM = 100
@@ -4523,6 +4523,17 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     # -- architecture annotations: a room discusses a stable graph entity of an immutable snapshot
     architecture = None          # set by ControlPlaneServer: the ArchitectureService that stores the links
 
+    def _architecture_workspaces(self, room: dict) -> frozenset:
+        allowed = set()
+        for lid in self._links_by_room.get(room["id"], ()):
+            link = self._links[lid]
+            if not link["is_primary"] or "architecture" not in link["grants"] or not self._proof_ok(link):
+                continue
+            owner = link["host_proof"]["user"]
+            if (self._member(room,owner) or {}).get("role") == "owner" and self._ok(owner):
+                allowed.add((link["host"],link["workspace_id"]))
+        return frozenset(allowed)
+
     def architecture_links(self, pr: Principal, room_id: str) -> dict:
         """Members read the annotations; a guest sees only the notes, never which symbol or snapshot."""
         with self._lock:
@@ -4530,23 +4541,37 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if self.architecture is None or not self.architecture.enabled:
                 raise CollabError(404, "not found")
             guest = not pr.is_agent and (self._member(room, pr.id) or {}).get("role") == "guest"
-        # Resolving the linked nodes may read graph artifacts: never under the collaboration-wide lock.
-        return self.architecture.room_links(room_id, redact=guest)
+            arch = self.architecture
+            workspaces = self._architecture_workspaces(room)
+        # Graph reads happen outside the collaboration lock.
+        repos = arch.room_repositories(workspaces)
+        result = arch.room_links(room_id, redact=guest, repositories=repos)
+        current = arch.room_repositories(workspaces)
+        with self._lock:
+            room, _ = self._authorize(pr,room_id,"read","architecture.links")
+            if (arch is not self.architecture or not arch.enabled or not repos.issubset(current)
+                    or not workspaces.issubset(self._architecture_workspaces(room))
+                    or (not guest and not pr.is_agent and (self._member(room,pr.id) or {}).get("role")=="guest")):
+                raise CollabError(404,"not found")
+            return result
 
     def link_architecture(self, pr: Principal, room_id: str, body: dict) -> dict:
-        """Annotate a node of a snapshot of one of the room's repositories (those of its linked missions'
-        sessions). Authorise under the lock, resolve the target without it, re-authorise and record."""
+        """Resolve the target outside the lock and recheck authority before recording."""
         with self._lock:
-            self._authorize(pr, room_id, "post", "architecture.link")
-            if self.architecture is None or not self.architecture.enabled:
-                raise CollabError(404, "not found")
-            mission_ids = [mid for (rid, mid) in self._missions if rid == room_id]
+            room, _ = self._authorize(pr, room_id, "post", "architecture.link")
+            arch = self.architecture
+            if arch is None or not arch.enabled:
+                raise CollabError(404,"not found")
+            workspaces = self._architecture_workspaces(room)
         from ..architecture.service import ArchitectureError
-        arch = self.architecture
         try:
-            prepared = arch.prepare_room_link(body, arch.room_repositories(mission_ids))
+            prepared = arch.prepare_room_link(body, arch.room_repositories(workspaces))
+            current = arch.room_repositories(workspaces)
             with self._lock:
-                self._authorize(pr, room_id, "post", "architecture.link")   # membership may have changed meanwhile
+                room, _ = self._authorize(pr, room_id, "post", "architecture.link")
+                if (arch is not self.architecture or not arch.enabled or not workspaces.issubset(self._architecture_workspaces(room))
+                        or not arch.room_snapshot_allowed(prepared["snapshot_id"], current)):
+                    raise CollabError(404,"not found")
                 return arch.record_room_link(room_id, prepared, author=pr.id)
         except ArchitectureError as exc:
             raise CollabError(exc.status if exc.status in (400, 404, 409, 413) else 400, str(exc)) from exc
@@ -4782,7 +4807,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
 
     def authorize_workspace(self, pr: Principal, room_id: str, link_id: str, action: str) -> dict:
         """The one place that answers 'may this principal do `action` on the workspace linked to this room?'
-        action is status, tabs, panes or terminal. Fails closed: a principal who cannot manage links gets one
+        action is status, tabs, panes, architecture or terminal. Fails closed: a principal who cannot manage links gets one
         audited 403 for anything not explicitly granted (an unknown link and another room's link look the same);
         only a link manager is told 404 for an unknown link. Every denial is audited. Allowed terminal use is audited too, at most once
         per principal and link per TERMINAL_AUDIT_EVERY seconds, and at once after any denial or change."""
@@ -4807,6 +4832,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 ok = False                                  # same audience as the links in room_state: people, not guests
             else:
                 ok = action in link["grants"]
+                if action == "architecture":
+                    ok = ok and (link["host"],link["workspace_id"]) in self._architecture_workspaces(room)
             if not ok:
                 if action == "terminal":
                     self._term_gate.pop(gate, None)         # only a terminal denial re-arms the allow audit
@@ -4880,7 +4907,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         grants = body.get("grants", list(DEFAULT_LINK_GRANTS))
         if (not isinstance(grants, list) or len(grants) > len(LINK_GRANTS)
                 or not all(isinstance(g, str) and g in LINK_GRANTS for g in grants)):
-            raise CollabError(400, "grants must be a subset of status, tabs, panes, terminal")
+            raise CollabError(400, "grants must be a subset of status, tabs, panes, terminal, architecture")
         grants = sorted(set(grants))
         tp = body.get("terminal_principals", [])
         if (not isinstance(tp, list) or len(tp) > MAX_TERMINAL_PRINCIPALS
@@ -4939,6 +4966,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 raise CollabError(429, "workspace link limit reached for this room")
             self._link_budget(pr, room_id)
             proof, demote = self._proof_for(pr, host), None
+            if "architecture" in grants and (not primary or proof is None):
+                raise CollabError(403,"architecture requires a verified primary workspace")
             if "terminal" in grants and proof is None:
                 raise CollabError(403, "a terminal grant needs a host registered to you")
             if primary:
@@ -5007,8 +5036,10 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             grants, tp = self._grants_body(pr, room, body)
             self._link_budget(pr, room_id)
             extra = {}
-            if "terminal" in grants:
+            if "terminal" in grants or "architecture" in grants:
                 proof = self._proof_for(pr, lk["host"])
+                if "architecture" in grants and (not lk["is_primary"] or proof is None):
+                    raise CollabError(403,"architecture requires a verified primary workspace")
                 if proof is None:
                     raise CollabError(403, "a terminal grant needs a host registered to you")
                 extra["host_proof"] = proof
