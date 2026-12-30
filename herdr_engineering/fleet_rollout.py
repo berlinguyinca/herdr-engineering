@@ -910,6 +910,13 @@ def _operation(plan, state, key, action, fields, transport, target, root, save):
             "attempts": 0,
         }
         operations[key] = operation
+    saved = operation["request"]
+    if (
+        not isinstance(saved, dict)
+        or saved.get("action") != action
+        or any(saved.get(k) != v for k, v in fields.items())
+    ):
+        raise ValueError("saved request is inconsistent with the maintenance plan")
     receipt = operation.get("receipt")
     if receipt and receipt["status"] == "succeeded":
         return receipt
@@ -932,7 +939,7 @@ def _operation(plan, state, key, action, fields, transport, target, root, save):
     receipt = result.get("maintenance") if isinstance(result, dict) else None
     if (
         not isinstance(receipt, dict)
-        or (receipt.get("result") is not None and not isinstance(receipt["result"], dict))
+        or ("result" in receipt and not isinstance(receipt["result"], dict))
         or receipt.get("operationId") != operation["request"]["operationId"]
         or receipt.get("action") != action
         or receipt.get("status") not in ("running", "succeeded", "failed", "skipped")
@@ -1030,7 +1037,7 @@ def _session(plan, state, transport, target, root, save):
             or type(operation.get("attempts")) is not int
             or ("receipt" in operation and not isinstance(operation["receipt"], dict))
             or (
-                operation.get("receipt", {}).get("result") is not None
+                "result" in operation.get("receipt", {})
                 and not isinstance(operation["receipt"]["result"], dict)
             )
             or (
@@ -1045,6 +1052,18 @@ def _session(plan, state, transport, target, root, save):
             )
         ):
             raise ValueError("unsupported maintenance operation in saved rollout")
+        request = operation["request"]
+        expected = {"action", "operationId", "expectedInstanceId"}
+        if key == "reload":
+            expected.update(("expectedCommit", "sourceRoot", "timeoutMs"))
+            if (
+                request.get("expectedCommit") != plan["revision"]
+                or request.get("sourceRoot") != root
+                or request.get("timeoutMs") != 30000
+            ):
+                raise ValueError("saved reload does not match staged release")
+        if set(request) != expected:
+            raise ValueError("unexpected saved operation fields")
     activation_needed = (
         runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False
     )

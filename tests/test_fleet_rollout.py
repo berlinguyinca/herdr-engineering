@@ -3013,3 +3013,26 @@ def test_corrupt_operations_block_only_that_session(tmp_path, bad):
     result = apply(store, plan, wire)
     assert _bender(result)["status"] == "blocked"
     assert result["hosts"]["beast"]["status"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "field,value", [("sourceRoot", "/other"), ("expectedCommit", "b" * 40), ("timeoutMs", 1)]
+)
+def test_saved_reload_is_bound_to_the_release_and_staged_root(tmp_path, field, value):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    state = apply(store, plan, wire)
+    operation = _bender(state)["operations"]["reload"]
+    operation["request"][field] = value
+    store.write(state)
+    assert _bender(apply(store, plan, wire))["status"] == "blocked"
+
+
+@pytest.mark.parametrize("result", [None, ["not an object"]])
+def test_valid_operation_with_invalid_nested_result_is_rejected(tmp_path, result):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    state = apply(store, plan, wire)
+    _bender(state)["operations"]["prepare"]["receipt"]["result"] = result
+    store.write(state)
+    assert _bender(apply(store, plan, wire))["status"] == "blocked"
