@@ -28,7 +28,8 @@ test('Memory Explorer: search, page, open the detail drawer with keyboard, mobil
   assert.equal(await page.locator('.mem-row').count(),5);
   await page.locator('[data-memory="mock-20"]').focus();await page.keyboard.press('Enter');
   await page.getByText('Linked work').waitFor();
-  assert.equal(await page.locator('.mem-links a').count(),3);   // mission, session, handoff: from provenance only
+  assert.deepEqual(await page.locator(".mem-links a").evaluateAll(links=>links.map(a=>a.getAttribute("href"))),
+    ["#/herd/session/mock-session","#/handoffs?open=mock-handoff"]);
   mkdirSync(evidence,{recursive:true});
   await page.screenshot({path:path.join(evidence,'desktop.png')});
   await page.keyboard.press('Escape');
