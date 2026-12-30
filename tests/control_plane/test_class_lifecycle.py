@@ -157,3 +157,45 @@ def test_credentials_are_never_accepted_as_proposal_metadata(controls):
     value = "ghp_" + "A1a2B3b4" * 4
     assert call("", {**RULE, "description": value})[0] == 400
     assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
+
+
+def test_waiting_proposal_has_no_running_budget_clock(controls):
+    call, _, _, _ = controls
+    _, draft = call("", RULE)
+    assert draft["window"] == {"seconds": 3600, "started_at": None, "closed_at": None}
+    _, active = call("/read-status/approve", {"version": 1, "confirmed": True})
+    assert active["window"]["started_at"] >= draft["created_at"]
+    assert active["window"]["closed_at"] == active["window"]["started_at"] + 3600
+
+
+def test_revoked_and_expired_grants_do_not_fill_the_live_class_limit(controls):
+    from herdr_engineering.control_plane.class_lifecycle import _operation
+    from herdr_engineering.control_plane.policy_classes import MAX_ENTRIES
+
+    call, conn, run, actor = controls
+
+    async def fill():
+        for n in range(MAX_ENTRIES):
+            name = f"previous-{n}"
+            await _operation(conn, "propose", name, actor, {**RULE, "name": name})
+            await _operation(
+                conn,
+                "revoke" if n % 2 else "approve",
+                name,
+                actor,
+                {"version": 1, "confirmed": True},
+            )
+        await conn.execute(
+            "UPDATE console_policy_change SET changed_at=changed_at-interval '2 hours'"
+        )
+
+    run(fill())
+    assert call("", RULE)[0] == 201
+
+
+def test_unconfigured_or_invalid_owner_cannot_approve():
+    from herdr_engineering.control_plane.class_lifecycle import check_owner
+
+    assert check_owner(None, {}) is None
+    with pytest.raises(ValueError):
+        check_owner("key:invalid", {})

@@ -78,7 +78,10 @@ def _rebuild(rows):
 
 
 def _view(policy, version, at):
-    return {**pc.class_view(policy, at=at), "version": version}
+    view = pc.class_view(policy, at=at)
+    if policy.state == pc.STATE_PROPOSED or policy.rejected_proposal:
+        view["window"] = {"seconds": policy.window.seconds, "started_at": None, "closed_at": None}
+    return {**view, "version": version}
 
 
 async def load_class(conn, name):
@@ -116,9 +119,20 @@ async def _operation(conn, operation, name, actor, body):
         if operation == "propose":
             if version:
                 raise VersionConflict()
-            count = await conn.fetchval(
-                "SELECT count(*) FROM console_policy_change WHERE tenant_id=$1 AND version=1",
+            # Terminal history stays auditable but cannot consume live slots.
+            entries = await conn.fetch(
+                """SELECT c.* FROM console_policy_change c
+                        WHERE c.tenant_id=$1 AND NOT EXISTS(
+                            SELECT 1 FROM console_policy_change r
+                            WHERE r.tenant_id=c.tenant_id AND r.name=c.name AND r.operation='revoke')
+                        ORDER BY c.name,c.version""",
                 TENANT,
+            )
+            now = (await conn.fetchval("SELECT clock_timestamp()")).timestamp()
+            count = sum(
+                1
+                for item, _ in _rebuild(entries).values()
+                if item.state == pc.STATE_PROPOSED or item.window.covers(now)
             )
             if count >= pc.MAX_ENTRIES:
                 raise ValueError("policy catalog full")
