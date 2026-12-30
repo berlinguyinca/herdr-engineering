@@ -400,3 +400,29 @@ def test_ancestor_session_survives_an_old_unscoped_intermediate_reservation():
     assert child["request_snapshot"]["project_id"] == "team"
     with pytest.raises(PermissionError):
         restored.reserve(dict(body("escape"),parent_agent_id="middle",session_id="other"),"alice")
+
+
+def test_active_child_consumes_inherited_session_capacity_after_restore():
+    repo = setup_repo()
+    service = SchedulerService(repo)
+    parent = service.reserve(dict(body("root"), session_id="original"),"alice")
+    child = service.reserve(dict(body("child"),parent_agent_id="root"),"alice")
+    child["request_snapshot"].pop("session_id")
+    repo.save_scheduler_reservation(child)
+    service.release(parent["reservation_id"])
+    restored = SchedulerService(repo,session_concurrency_limit=1)
+    assert restored.reserve(dict(body("next"),session_id="original"),"bob")["state"] == "queued"
+
+
+@pytest.mark.parametrize("action", ["commit","claim_execution"])
+def test_incompatible_ancestor_blocks_execution(action):
+    repo = setup_repo()
+    service = SchedulerService(repo)
+    parent = service.reserve(body("root"),"alice")
+    child = service.reserve(dict(body("child"),parent_agent_id="root"),"alice")
+    if action == "claim_execution":
+        service.commit(child["reservation_id"])
+    parent["request_snapshot"]["other_scope"] = "unknown"
+    repo.save_scheduler_reservation(parent)
+    with pytest.raises(RuntimeError, match="reconciliation"):
+        getattr(SchedulerService(repo), action)(child["reservation_id"])

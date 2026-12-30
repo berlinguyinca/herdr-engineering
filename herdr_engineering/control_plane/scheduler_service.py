@@ -379,16 +379,15 @@ class SchedulerService:
             row = next((row for row in rows if row.get("reservation_id") == reservation_id), None)
             if row is None:
                 raise KeyError(reservation_id)
-            if not current_snapshot(row.get("request_snapshot")):
-                raise RuntimeError("legacy reservation requires operator reconciliation")
+            self.scheduler = self._fresh_scheduler()
+            self.scheduler.restore(rows)
+            self.scheduler.restored_request(row.get("request_snapshot"))
             if row.get("state") == "committed":
                 lease = next((lease for lease in self.repo.list_scheduler_leases()
                               if lease.get("lease_id") == row.get("lease_id")), None)
                 if lease is not None and lease.get("state") != "running":
                     raise RuntimeError("execution requires reconciliation before commit retry")
                 return row
-            self.scheduler = self._fresh_scheduler()
-            self.scheduler.restore(rows)
             return self._commit(reservation_id)
 
     def _commit(self, reservation_id):
@@ -473,6 +472,7 @@ class SchedulerService:
                 raise RuntimeError("policy changed before execution claim")
             self.scheduler = self._fresh_scheduler()
             self.scheduler.restore(rows)
+            self.scheduler.restored_request(row.get("request_snapshot"))
             self.scheduler.validate_execution_capacity(row["host_uid"])
             row = dict(row, execution_claimed=True,
                        execution_claimed_at=datetime.now(UTC).isoformat())

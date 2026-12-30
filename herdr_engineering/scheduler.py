@@ -191,6 +191,15 @@ class Scheduler:
                        session_id=inherited.get("session_id") or request.session_id,
                        project_id=inherited.get("project_id") or request.project_id)
 
+    def restored_request(self, snapshot):
+        normalized = current_snapshot(snapshot)
+        if normalized is not None:
+            try:
+                return self.contextualize(PlacementRequest(**normalized))
+            except (PermissionError, ValueError, TypeError):
+                pass
+        raise RuntimeError("reservation ancestry requires operator reconciliation")
+
     def _snapshot(self):
         return list(self._hosts())
 
@@ -243,14 +252,18 @@ class Scheduler:
             for reservation in self._reservations.values())
         active = [reservation for reservation in self._reservations.values()
                   if reservation.request_id != request.request_id and reservation.state in {"reserved", "committed"}]
+        contexts = []
+        for held in active:
+            try:
+                contexts.append(self.restored_request(held.request_snapshot))
+            except RuntimeError:
+                legacy_context = True
         owner_full = sum((reservation.request_snapshot or {}).get("owner_id") == request.owner_id
                          for reservation in active) >= self.owner_concurrency_limit
         project_full = request.project_id is not None and sum(
-            (reservation.request_snapshot or {}).get("project_id") == request.project_id
-            for reservation in active) >= self.project_concurrency_limit
+            context.project_id == request.project_id for context in contexts) >= self.project_concurrency_limit
         session_full = request.session_id is not None and sum(
-            (reservation.request_snapshot or {}).get("session_id") == request.session_id
-            for reservation in active) >= self.session_concurrency_limit
+            context.session_id == request.session_id for context in contexts) >= self.session_concurrency_limit
         owned = [reservation for reservation in active
                  if (reservation.request_snapshot or {}).get("owner_id") == request.owner_id]
         owner_resources_full = (sum(reservation.requested_cpu for reservation in owned) + request.cpu > self.owner_cpu_limit
@@ -365,8 +378,7 @@ class Scheduler:
     def commit(self, reservation_id: str) -> Reservation:
         with self._lock:
             reservation = self._reservations[reservation_id]
-            if not current_snapshot(reservation.request_snapshot):
-                raise RuntimeError("legacy reservation requires operator reconciliation")
+            self.restored_request(reservation.request_snapshot)
             if reservation.state == "committed":
                 return reservation
             if reservation.state != "reserved":
