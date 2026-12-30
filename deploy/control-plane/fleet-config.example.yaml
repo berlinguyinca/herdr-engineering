@@ -12,6 +12,8 @@ sections:
     roles: [control-plane]          # must not be "all"
     values:
       pg_dsn: "postgresql://REDACTED:REDACTED@postgres:5432/REDACTED"
+      # Optional. Set job and restart the worker to release replay memory after each checkpoint.
+      checkpoint_publisher: worker  # worker (default) or job
       host_aliases: {}              # e.g. {bender: "bender.example.test"}
       # {} = open on the tailnet (the default `fleet config init` writes; the web port is
       # bound to the tailnet interface and runs --allow-open).
