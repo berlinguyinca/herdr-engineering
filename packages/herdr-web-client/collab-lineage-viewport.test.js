@@ -1,4 +1,4 @@
-// The Mission Workbench lineage graph as a viewport, and the inspector's measured facts (S5).
+// The Session Workbench lineage graph as a viewport, and the inspector's measured facts (S5).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpuMs } from '../test-cpu-time.js';
@@ -182,27 +182,27 @@ test('the status strip reports measured counts, what needs attention and waiting
 test('a node with nothing reported says "not reported" and shows no invented value', () => {
   const g = mergePages([{ nodes: [node('task:t', { state: 'running' })], edges: [] }]);
   const f = inspectorFacts(g, 'task:t');
-  assert.equal(f.missionStatus, null);
+  assert.equal(f.node.state, "running");
   assert.deepEqual(f.blockers, []);
   assert.equal(f.nextAction, null);
   assert.deepEqual(f.artifacts, []);
   assert.deepEqual(f.delivery, { pr: [], ci: [], review: [] });
   assert.equal(f.handoff, null);
   const html = renderInspector(g, 'task:t');
-  assert.equal(count(html, /<span class="lin-nr">not reported<\/span>/g), 7, 'mission, blockers, next action, artifacts, PR, CI, review');
+  assert.equal(count(html, /<span class="lin-nr">not reported<\/span>/g), 6, 'blockers, next action, artifacts, PR, CI, review');
   assert.ok(!/\d+\s*%/.test(html), 'no percentage anywhere');
   assert.equal(NOT_REPORTED, 'not reported');
 });
 
-test('mission status, blockers and next action come from attrs and links, and nothing else', () => {
-  const g = mergePages([{ nodes: [node('mission:m', { state: 'running', label: 'Parser mission', state_reason: 'on track' }), node('task:t', { state: 'blocked', state_reason: 'waiting for review', attrs: { mission_id: 'm', next_action: 'Merge once CI is green', blockers: ['needs API key', HOSTILE] } }), node('task:dep', { state: 'running', label: 'Dep' })],
+test('selected status, blockers and next action come from attrs and links, and nothing else', () => {
+  const g = mergePages([{ nodes: [node('task:t', { state: 'blocked', state_reason: 'waiting for review', attrs: { next_action: 'Merge once CI is green', blockers: ['needs API key', HOSTILE] } }), node('task:dep', { state: 'running', label: 'Dep' })],
     edges: [edge('blocked_by', 'task:t', 'task:dep')] }]);
   const f = inspectorFacts(g, 'task:t');
-  assert.equal(f.missionStatus.label, 'Parser mission');
+  assert.equal(f.node.state, 'blocked');
   assert.equal(f.nextAction, 'Merge once CI is green');
   assert.deepEqual(f.blockers.map((b) => b.why), ['blocked by', 'reported blocker', 'reported blocker', 'state is blocked']);
   const html = renderInspector(g, 'task:t');
-  assert.match(html, /Parser mission: ● running \(on track\)/);
+  assert.match(html, /<dt>Status<\/dt><dd>.*blocked/);
   assert.match(html, /Merge once CI is green/);
   assert.ok(!html.includes('<img') && html.includes('&lt;img'));
   assert.ok(!html.includes('"onmouseover="'));
