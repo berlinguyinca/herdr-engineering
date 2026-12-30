@@ -520,3 +520,12 @@ def test_audit_records_fork_and_promote_without_free_text(fk):
     confirm(fk, fk.alice, st)
     audit = repr(fk.s.audit(fk.alice, fk.s._rooms[fk.room]["project_id"], 0, 200))
     assert "steer.propose" in audit and "SECRET-LABEL" not in audit
+
+
+def test_comparison_uses_only_explicit_issue_and_worker_identity(fk):
+    named = mkfork(fk, 1, issue_id="org/project#7", worker_session_id="worker-03")
+    unnamed = mkfork(fk, 2, branch="issue-99")
+    rows = {c["approach_id"]: c["candidate"] for c in compare(fk, fk.carol, named)["forks"]}
+    assert rows[named]["issue_id"] == "org/project#7"
+    assert rows[named]["worker_session_id"] == "worker-03"
+    assert rows[unnamed]["issue_id"] is None and rows[unnamed]["worker_session_id"] is None
