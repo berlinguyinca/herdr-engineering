@@ -1757,3 +1757,17 @@ def test_repeated_ceiling_increase_does_not_move_retained_charges():
     assert report["totals"][0]["spend"] == 40
     ledger.record(policy.name, 20, T0 + 4)
     assert pc.evaluate([policy], action, at=T0 + 10, spend=ledger.spend_now).may_run_without_a_card
+
+
+def test_opening_balance_is_a_floor_until_first_increase():
+    policy = make(ceiling=pc.Ceiling(25, spent_before=7))
+    action = request(estimated_cost=7)
+    decision = pc.evaluate([policy], action, at=T0, spend=charges(7))
+    assert decision.may_run_without_a_card
+    report = pc.audit_digest([pc.audit_record(decision, action)], classes=[policy])
+    assert report["totals"][0]["spend"] == 7
+    assert not any("retained" in a for a in report["anomalies"])
+    wider = pc.widen(policy, "ceiling", 40, actor="operator", at=T0 + 1, reason="extra spend")
+    assert pc.class_view(wider, spend=7, at=T0 + 2)["remaining"] is None
+    assert pc.class_view(wider, spend=7, retained_subtotal=7, at=T0 + 2)["remaining"] == 33
+    assert pc.class_view(wider, spend=7, retained_subtotal=8, at=T0 + 2)["remaining"] is None

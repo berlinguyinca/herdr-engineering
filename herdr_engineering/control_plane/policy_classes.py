@@ -414,12 +414,12 @@ class PolicyClass:
             raise PolicyClassError("stop predates the latest activation")
 
     @property
-    def retained_boundary(self) -> float:
+    def retained_boundary(self) -> float | None:
         """The first cap increase retaining this balance. Later increases preserve it unchanged."""
         for grant, following in zip(self.prior_grants, (*self.prior_grants[1:], self)):
             if grant.ceiling.cap != following.ceiling.cap:
                 return grant.until
-        return self.created_at
+        return None  # Before any increase the opening balance is a floor on total spend.
 
     @property
     def last_change(self) -> float:
@@ -732,9 +732,12 @@ def _ceiling_refusal(
             "recorded spend",
         )
         retained = policy.ceiling.spent_before
-        if retained:
+        boundary = policy.retained_boundary
+        if spent < retained:
+            return "the spend reader is missing retained charges"
+        if retained and boundary is not None:
             since = max(policy.created_at, policy.window.started_at or 0)
-            before = math.nextafter(policy.retained_boundary, -math.inf)
+            before = math.nextafter(boundary, -math.inf)
             if before < since:
                 return "retained charges have no verifiable historical interval"
             subtotal = _amount(spend(policy.name, at=before, since=since), "retained subtotal")
@@ -1047,6 +1050,7 @@ def class_view(
     policy: PolicyClass,
     *,
     spend: float | None = None,
+    retained_subtotal: float | None = None,
     at: float | None = None,
     cap: float | None = None,
 ) -> dict:
@@ -1056,7 +1060,20 @@ def class_view(
     active = at is not None and policy.in_force(at)
     spend = None if spend is None else _amount(spend, "recorded spend")
     remaining = None
-    if active and spend is not None and spend >= policy.ceiling.spent_before:
+    boundary = policy.retained_boundary
+    verified = (
+        not policy.ceiling.spent_before
+        or boundary is None
+        or (
+            boundary > max(policy.created_at, policy.window.started_at or 0)
+            and retained_subtotal is not None
+            and spend is not None
+            and policy.ceiling.spent_before
+            <= _amount(retained_subtotal, "retained subtotal")
+            <= spend
+        )
+    )
+    if active and verified and spend is not None and spend >= policy.ceiling.spent_before:
         exact = max(0, Fraction(str(effective)) - Fraction(str(spend)))
         remaining = float(exact)
         if Fraction(str(remaining)) > exact:
@@ -1399,7 +1416,9 @@ def _digest(
             total["currency"] = r.currency
             total["executions"] += 1
             total["spend"] += Fraction(str(r.cost))
-            if policy is not None and r.at < boundaries[policy.name]:
+            if policy is not None and (
+                boundaries[policy.name] is None or r.at < boundaries[policy.name]
+            ):
                 before_raise[policy.name] = total["spend"]
             if grant is not None and total["spend"] > Fraction(str(grant.ceiling.cap)):
                 historical_overruns.add(r.class_name)
