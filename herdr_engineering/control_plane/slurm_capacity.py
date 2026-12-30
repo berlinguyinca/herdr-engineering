@@ -45,7 +45,7 @@ def observe(text: str) -> dict[str, Any]:
     """Free capacity in one ``sinfo`` answer. A node in several partitions counts once for the cluster.
 
     Only responding ``idle`` and ``mixed`` nodes in an open partition count. The suffix ``-`` marks a node planned for
-    a queued job: its idle CPUs are real and counted, and ``nodes.planned`` says how many. Lines that cannot be read
+    a queued job, and Slurm may print an idle one as ``planned``: its idle CPUs are real and counted, and ``nodes.planned`` says how many. Lines that cannot be read
     or contradict themselves add nothing and are counted in ``skipped_rows``. Raises ValueError when the answer
     confirms neither free nor used capacity, because that is not a zero.
     """
@@ -61,7 +61,7 @@ def observe(text: str) -> dict[str, Any]:
             foreign += 1
             continue
         part = partitions.setdefault(row.partition, {"up": row.up, "nodes": {}, "doubtful": 0})
-        if not row.up or row.state.removesuffix("-") not in ("idle", "mixed"):
+        if not row.up or row.state.removesuffix("-") not in ("idle", "mixed", "planned"):
             known.add(row.node)
             continue
         free = _free(row)
@@ -70,7 +70,7 @@ def observe(text: str) -> dict[str, Any]:
             continue
         known.add(row.node)
         part["nodes"][row.node] = usable[row.node] = free
-        if row.state.endswith("-"):
+        if row.state == "planned" or row.state.endswith("-"):
             planned.add(row.node)
         if row.allocated:
             unconfirmed[row.node] = row.gpu_total

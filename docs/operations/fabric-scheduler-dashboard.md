@@ -121,8 +121,8 @@ reservation the same alias as the cluster `id` to see both together.
 | `not_configured` | There is a reservation but no cluster to read |
 
 - A node in several partitions counts once in the cluster total.
-- Only responding `idle` and `mixed` nodes in an open partition count.
-- A node planned for a queued job (`mixed-`, `idle-`) counts, and the page says how
+- Only responding `idle`, `mixed` and `planned` nodes in an open partition count.
+- A node planned for a queued job (`mixed-`, `idle-`, `planned`) counts, and the page says how
   many there are. Their idle CPUs may be taken soon.
 - GPUs on a node with allocated CPUs are listed as unconfirmed, because `sinfo`
   does not say which are in use.

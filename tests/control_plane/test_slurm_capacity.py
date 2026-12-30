@@ -94,6 +94,19 @@ def test_planned_nodes_and_every_gpu_type_count():
     assert seen["nodes"] == {"usable": 2, "planned": 1, "total": 2}
 
 
+@pytest.mark.parametrize("state", ["idle-", "planned"])
+def test_an_idle_node_planned_for_a_job_is_free_capacity(state):
+    # Slurm has both spellings: the suffix and the PLANNED state of its own.
+    seen = sc.observe(f"p|up|n1|{state}|0/4/0/4|900|1000|(null)")
+    assert seen["free"] == {"cpus": 4, "memory_mib": 900, "gpus": 0}
+    assert seen["nodes"] == {"usable": 1, "planned": 1, "total": 1}
+
+
+def test_a_planned_node_that_does_not_respond_is_not_free():
+    seen = sc.observe("p|up|n1|planned*|0/4/0/4|900|1000|(null)")
+    assert seen["free"]["cpus"] == 0 and seen["nodes"]["usable"] == 0
+
+
 def test_failed_refresh_is_stale_then_unavailable(capture):
     now = [datetime(2026, 12, 30, tzinfo=UTC)]
     reader = sc.CapacityReader(CLUSTERS, runner=lambda _: capture.read_text(), clock=lambda: now[0])
