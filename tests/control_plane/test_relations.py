@@ -522,3 +522,37 @@ def test_dotted_namespace_with_clone_links_session_and_pull_request():
     for kind, key, group in [("session", "s", "agents"), ("pr", "p", "pr")]:
         assert _ids(relations.related(repo, kind, key), "ci") == {"7:1"}
         assert _ids(relations.related(repo, "ci", "7:1"), group) == {key}
+
+
+def test_qualified_id_can_resolve_dotted_namespace_without_clone():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="gitlab.com/team.dev/sub/app", commit_sha="a" * 40)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "team.dev/sub/app",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "revision": "a" * 40,
+            "repository_id": "gitlab.com/team.dev/sub/app",
+            "forge_host": "gitlab.com",
+            "ref": "refs/merge-requests/7/head",
+        }
+    )
+    assert _ids(relations.related(repo, "session", "s"), "ci") == {"7:1"}
+
+
+def test_unrelated_provider_collision_preserves_unambiguous_project():
+    repo = ControlPlaneRepo()
+    for name in ("one", "two"):
+        repo.observe_ci_pipeline(
+            {
+                "repository": "github.com/org/" + name,
+                "provider_url": f"https://{name}.test",
+                "provider_repo_id": 7,
+                "run_number": 1,
+            }
+        )
+    repo.observe_ci_pipeline(
+        {"repository": "github.com/org/sub", "provider_repo_id": 9, "run_number": 1}
+    )
+    assert _ids(relations.related(repo, "project", "9"), "ci") == {"9:1"}

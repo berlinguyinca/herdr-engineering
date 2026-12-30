@@ -109,7 +109,8 @@ def _run_context(row):
         run["repository_identity_conflict"] = True
     elif numbers:
         run["pull_request_number"] = next(iter(numbers))
-    advertised = project_links._identity({**row, "forge_url": None})
+    qualified = project_links.canonical_repository(row.get("repository_id"))
+    advertised = qualified or project_links._identity({**row, "forge_url": None})
     explicit = {
         identity.split("/", 1)[0]
         for field in (
@@ -269,11 +270,16 @@ def related(repo, kind, entity_id, *, now_llm=True):
             partial.append(name)
             return []
 
+    collisions = set()
+
     def pipelines():
         try:
             rows = [_run_context(row) for row in repo.ci_reports()["pipelines"]]
             counts = Counter(map(_ci_id, rows))
             if any(count > 1 for count in counts.values()):
+                collisions.update(
+                    str(r.get("provider_repo_id")) for r in rows if counts[_ci_id(r)] > 1
+                )
                 partial.append("ci")
             return [row for row in rows if counts[_ci_id(row)] == 1]
         except Exception:  # noqa: BLE001
@@ -480,7 +486,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
         }
         if numbered and (
             len(unique) != 1
-            or "ci" in partial
+            or entity_id in collisions
             or any(r.get("repository_identity_conflict") for r in numbered)
         ):
             return None
