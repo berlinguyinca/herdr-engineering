@@ -300,7 +300,24 @@ class Subscriber:
 # step in bridge.py, V2_COLUMNS). A stored snapshot is the fold of the code that wrote it, so a snapshot from another fold version
 # is refused and every row is hydrated. ``tests/control_plane/test_inspector_fold_version.py`` pins a digest of that code and
 # fails, naming this constant, when the digest moves.
-FOLD_VERSION = 1
+FOLD_VERSION = 2
+
+_ASSOCIATION_TEXT = ("handoff_id", "handoff_from", "parent_session_id", "worktree", "branch")
+_ASSOCIATION_KEYS = frozenset((*_ASSOCIATION_TEXT, "pr", "issue", "_flags"))
+
+
+def _check_association(row):
+    _checkpoint_require(type(row) is dict and row.keys() <= _ASSOCIATION_KEYS)
+    if "_flags" in row:
+        _checkpoint_require(type(row["_flags"]) is dict and row["_flags"].keys() <= {"redacted","truncated"}
+                            and all(type(v) is bool for v in row["_flags"].values()))
+    for ref in ("pr", "issue"):
+        if ref in row:
+            _checkpoint_require(type(row[ref]) is dict and row[ref].keys() <= {"number", "url", "repo"})
+    for key in _ASSOCIATION_TEXT:
+        if key in row:
+            _checkpoint_require(type(row[key]) is str)
+
 
 
 class InspectorStore:
@@ -433,6 +450,7 @@ class InspectorStore:
             _checkpoint_require(type(row["assoc"]) is dict and type(row["models"]) is list
                                 and len(row["models"]) <= 20 and all(type(v) is dict for v in row["models"])
                                 and (row["usage_latest"] is None or type(row["usage_latest"]) is dict))
+            _check_association(row["assoc"])
             sess.capabilities, sess.assoc = row["capabilities"], row["assoc"]
             sess.models = deque(row["models"], maxlen=20)
             _checkpoint_object(row["usage_totals"], usage_keys)
@@ -457,6 +475,8 @@ class InspectorStore:
                                     and entry["rev"] <= sess.rev and type(entry["kind"]) is str
                                     and entry["kind"] in KINDS
                                     and type(entry["data"]) is dict)
+                if entry["kind"] == "association":
+                    _check_association(entry["data"])
                 previous = entry["seq"]
                 _checkpoint_time(entry["recv"])
                 _checkpoint_stamp(entry["ts"])
@@ -835,8 +855,7 @@ class InspectorStore:
                     d[k] = v
             sstr("model", 256)
         elif kind == "association":
-            for k in ("mission_id", "handoff_id", "handoff_from", "parent_session_id",
-                      "worktree", "branch"):
+            for k in _ASSOCIATION_TEXT:
                 sstr(k, 512)
             for key in ("pr", "issue"):
                 ref = ev.get(key)
@@ -1604,8 +1623,11 @@ class InspectorStore:
             sessions: OrderedDict[str, _Session] = OrderedDict()
             for row in state["sessions"]:
                 sess = _Session(row["session_id"])
+                _check_association(row["assoc"])
                 sess.events = deque(row["events"])
                 for entry in sess.events:
+                    if entry["kind"] == "association":
+                        _check_association(entry["data"])
                     context = AdmissionContext.from_private(entry.get("admission"))
                     if "admission" not in entry or (entry["admission"] is not None and (
                             context is None or context.entity_id != sess.session_id)):
