@@ -282,4 +282,19 @@ def verify_recovery(
             return plan
     except BlockingIOError:
         plan = store.read(run_id)
+        if plan.get("recoveryMode") != "session":
+            count = 0
+            for entry in plan["sessions"]:
+                if entry.get("status") != "excluded":
+                    count += 1
+                    entry["verification"] = {"state": "manual_pending"}
+                    if entry.get("status") == "progress_verified":
+                        entry["status"] = "verification_unknown"
+            plan["verificationSummary"] = {
+                "checked": 0,
+                "deferred": count,
+                "progressVerified": 0,
+                "inferenceFailed": 0,
+            }
+            plan["status"] = "needs_verification" if count else "settled"
         return {**plan, "verificationDeferred": "recovery_in_progress"}

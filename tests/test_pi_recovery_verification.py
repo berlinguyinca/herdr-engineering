@@ -482,3 +482,18 @@ def test_previous_verification_cannot_clear_manual_review(tmp_path):
     result = verify(store, plan, Observer())
     assert result["status"] == "needs_verification"
     assert result["verificationSummary"]["progressVerified"] == 0
+
+
+def test_contended_legacy_status_is_never_verified(tmp_path):
+    store, plan = setup(tmp_path)
+    plan.pop("recoveryMode")
+    plan["sessions"][0]["status"] = "progress_verified"
+    plan["status"] = "verified"
+    plan["verificationSummary"] = {"progressVerified": 1}
+    store.write(plan)
+    with store.lock():
+        result = verify(store, plan, Observer())
+    assert result["status"] == "needs_verification"
+    assert result["verificationSummary"]["progressVerified"] == 0
+    assert result["sessions"][0]["verification"]["state"] == "manual_pending"
+    assert store.read(plan["id"])["status"] == "verified"
