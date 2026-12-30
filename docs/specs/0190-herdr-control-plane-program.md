@@ -51,7 +51,7 @@ an orchestration authority.
 | 4 | Live HerdR/Pi interaction | §43–45, §52, §62 | session streaming (SSE/WS), message send, approve/reject, steer/interrupt/resume/stop, tool/log/diff/test views | **done (SSE + messages/actions)** |
 | 5 | Artifacts | §56–74, §102 | RustFS integration, drag/drop/paste, routing, per-host cache, session materialization, Pi notification, generated artifacts | **done (upload/download + materialize)** |
 | 6 | Host & fabric telemetry | §23–25, §89, §105 | CPU/RAM/disk/network/GPU, host+service health, leases, control-plane health, attention queue | **done (telemetry + leases + health)** |
-| 7 | Analytics | §75–84, §96 | token + resource accounting, session durations, duration/token histograms, model analytics, repair/retry analytics | **done (session, model and host analytics)** |
+| 7 | Analytics | §75–84, §96 | token and resource accounting, session counts by status, model and host analytics | **done (session, model and host analytics)** |
 | 8 | Hardening | §87–88, §96–104, §106, §110 | permissions, secret redaction, retention, backups, restore tests, failure recovery, performance, a11y, mobile | **done (RBAC, redaction, retention, backup/restore, reduced-motion)** |
 
 **Durable bridge (§106, §114-115)** — `control_plane/bridge.py` hydrates the
@@ -65,7 +65,7 @@ fake-tested; asyncpg lazy/graceful.
   SSE implemented; transport wiring to a live session is operator-run).
 - RustFS production image swap (MinIO S3 drop-in stands in).
 
-## Route inventory (Spec §5)
+## Target navigation (Spec §5)
 
 ```
 /                    /overview
