@@ -254,13 +254,16 @@ test('quota pauses require a current report, and paused rows agree with the coun
   const model = weekCardModel({sessions,weekFilter:'paused'},loaded,now,now);
   assert.equal(model.week.paused_quota.count,1);
   assert.deepEqual(group(model,'paused').items.map(i=>i.title),['Paused']);
+  assert.equal(group(model,"paused_other").items.length,0);
+  assert.match(render({sessions,weekFilter:"paused"}),/Filter: Quota-paused/);
 });
 
 test('finished rows use the matching stored finish event, never the latest report time', () => {
   const sessions = ['a','b'].map(id=>agent(id,id,{status:'completed',host_id:'h'}));
-  const weeklyHistory = history([startedEv('h/a',iso(now-2000),{kind:'finished'}),startedEv('another/b',iso(now-2000),{kind:'finished'})]);
+  const weeklyHistory = history([startedEv('h/a',iso(now-2000),{kind:'finished',entity_id:'a',host_id:'h'}),startedEv('another/c',iso(now-2000),{kind:'finished',entity_id:'c',host_id:'another'})]);
   const model = weekCardModel({sessions,weeklyHistory,weekFilter:'finished'},loaded,now,now);
   assert.equal(group(model,'completed').items.length,1);
+  assert.equal(group(model,'completed').items[0].work_id,'session:h/a');
   assert.equal(group(model,'completed').items[0].completed_at,iso(now-2000));
 });
 
@@ -308,4 +311,47 @@ test('stale history after reassignment counts one start and preserves unrelated 
  assert.equal(model.week.started.count,2);
  assert.equal(model.week.started.coverage,'partial');
  assert.equal(model.groups[0].items[0].work_id,'session:new/agent%2Fone');
+});
+
+test('expanded weekly details have distinct targets for escaped and literal punctuation',()=>{
+ const sessions=[agent('a/b'),agent('a_2Fb')];
+ const html=render({sessions,weekDetails:['session:a%2Fb','session:a_2Fb']});
+ const controls=[...html.matchAll(/aria-controls="(wk-d-[^"]+)"/g)].map(m=>m[1]);
+ assert.equal(new Set(controls).size,2);
+ for(const id of controls)assert.equal(html.split('id="'+id+'"').length,2);
+});
+
+test('ordinary pauses stay open without claiming a quota cause or running status',()=>{
+ const sessions=['paused','paused_user','Paused for review'].map(status=>agent(status,status,{status}));
+ const model=weekCardModel({sessions},loaded,now,now);
+ assert.equal(model.week.paused_quota.count,0);
+ assert.equal(model.week.open.count,3);
+ assert.deepEqual(group(model,'paused_other').items.map(item=>item.lifecycle),['paused','paused','paused']);
+});
+
+test('current non-running agent states stay distinct and remain open',()=>{
+ const states=['queued','idle','planned','pending','waiting','ready','created','starting'];
+ const sessions=states.map(status=>agent(status,status,{status}));
+ const model=weekCardModel({sessions,weekFilter:'open'},loaded,now,now);
+ assert.equal(model.week.open.count,states.length);
+ assert.deepEqual(group(model,'active').items.map(i=>i.lifecycle),states);
+});
+
+test('a restarted session keeps its earlier finish and remains open now',()=>{
+ const sessions=[agent('a','Worker',{host_id:'h'})];
+ const weeklyHistory=history([startedEv('h/a',iso(now-5000),{kind:'finished',host_id:'h',entity_id:'a'})]);
+ const model=weekCardModel({sessions,weeklyHistory,weekFilter:'finished'},loaded,now,now);
+ assert.equal(model.week.finished.count,1);
+ assert.equal(model.week.open.count,1);
+ const [item]=group(model,'active').items;
+ assert.equal(item.lifecycle,'running');
+ assert.equal(item.completed_at,iso(now-5000));
+});
+
+test('Started includes a stopped agent whose finish time is unknown',()=>{
+ const sessions=[agent('a','Stopped',{status:'stopped',created_at:iso(now-5000)})];
+ const model=weekCardModel({sessions,weekFilter:'started'},loaded,now,now);
+ assert.equal(model.week.started.count,1);
+ assert.equal(model.groups.flatMap(g=>g.items).length,1);
+ assert.equal(model.groups.flatMap(g=>g.items)[0].completed_at,undefined);
 });

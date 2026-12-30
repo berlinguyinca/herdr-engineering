@@ -10,7 +10,7 @@ import { createResourcePoller } from './refresh-bus.js';
 import { requestErrorDetail } from './dashboard-load-state.js';
 import { morph, handOff } from './patch.js';
 import { workSummaries } from './work-summary.js';
-import { weeklyActivity, weekWindow, withWeeklyEvidence } from './work-week.js';
+import { isOpen, needsAttention, weeklyActivity, weekWindow, withWeeklyEvidence } from './work-week.js';
 
 const records = value => Array.isArray(value) ? value.filter(v => v && typeof v === 'object' && !Array.isArray(v)) : [];
 const text = value => typeof value === 'string' ? value : '';
@@ -146,8 +146,8 @@ function historyLinks(base, counts) {
 }
 // WC-003: "This week" card. Pure projection of workSummaries + weeklyActivity; it reads the data the overview already loads.
 const WEEK_SOURCES = ['sessions'];
-const LIFECYCLE_LABEL = {running:'running', blocked:'blocked', review:'in review', paused_quota:'paused (quota)', finished:'finished', failed:'failed', unconfirmed:'unconfirmed'};
-const NEEDS_ATTENTION = new Set(['blocked', 'review', 'failed']);
+const LIFECYCLE_LABEL = {running:'running', blocked:'blocked', review:'in review', paused:'paused', paused_quota:'paused (quota)', finished:'finished', failed:'failed', unconfirmed:'unconfirmed'};
+const NEEDS_ATTENTION = new Set(['blocked', 'stalled', 'review', 'failed']);
 const WEEK_ROW_LIMIT = 5;
 const browserZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
 const validZone = zone => { if (typeof zone !== 'string' || !zone) return false; try { new Intl.DateTimeFormat('en-US', {timeZone: zone}); return true; } catch { return false; } };
@@ -170,17 +170,16 @@ export function saveWeekPreferences(storage, prefs) {
   try { storage.setItem(WEEK_PREFS_KEY, JSON.stringify(sanitizeWeekPreferences(prefs))); } catch { /* The choice then lasts for this page only. */ }
 }
 export const userWeekStart = (data = {}) => sanitizeWeekPreferences({weekStart: data.weekStart}).weekStart;
-const OPEN_LIFECYCLES = new Set(['running', 'blocked', 'review', 'paused_quota']);
 // Row predicates mirror the headline metric rules in work-week.js; they only choose which rows to list.
 const WEEK_FILTERS = {
   started: inWindow => item => inWindow(item.started_at),
-  finished: inWindow => item => item.lifecycle === 'finished' && inWindow(item.completed_at),
-  open: () => item => OPEN_LIFECYCLES.has(item.lifecycle),
+  finished: inWindow => item => inWindow(item.completed_at),
+  open: () => isOpen,
   paused: () => item => item.lifecycle === 'paused_quota',
-  attention: inWindow => item => item.lifecycle === 'blocked' || item.lifecycle === 'review' || (item.lifecycle === 'failed' && inWindow(item.updated_at)),
+  attention: inWindow => item => needsAttention(item) || (item.lifecycle === 'failed' && inWindow(item.updated_at)),
 };
-const FILTER_LABEL = {started: 'Started', finished: 'Finished', open: 'Open', paused: 'Paused', attention: 'Needs attention'};
-const weekGroup = item => item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';
+const FILTER_LABEL = {started: 'Started', finished: 'Finished', open: 'Open', paused: 'Quota-paused', attention: 'Needs attention'};
+const weekGroup = item => item.lifecycle === 'paused' ? 'paused_other' : item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';
 // The server groups by session identity and decorates events with the current
 // host. A cached response can predate reassignment. Retain events for sessions
 // missing from the snapshot and never guess between duplicate identities.
@@ -210,7 +209,11 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const week = weeklyActivity({items, now, timeZone, weekStartsOn: WEEK_STARTS[weekStart], historyComplete: false, serverHistory: evidence ?? null});
   const start = Date.parse(week.window.start), end = Date.parse(week.window.end);
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
+  const filter = typeof data.weekFilter === 'string' && Object.hasOwn(WEEK_FILTERS, data.weekFilter) ? data.weekFilter : null;
+  const groupFor = item => weekGroup(item) === 'completed' && !inWindow(item.completed_at)
+      && !(item.lifecycle === 'failed' && inWindow(item.updated_at)) ? 'ended' : weekGroup(item);
   const visible = items.filter(item => {
+    if (filter === 'started' && inWindow(item.started_at)) return true;
     const group = weekGroup(item);
     if (group === 'completed') return inWindow(item.completed_at) || (item.lifecycle === 'failed' && inWindow(item.updated_at));
     return true;
@@ -219,12 +222,11 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const sorted = [...visible].sort((a, b) => rank(a) - rank(b) || (Date.parse(b.updated_at || '') || 0) - (Date.parse(a.updated_at || '') || 0));
   // G5: a filter narrows the listed rows only. Headline counts come from `week` (untouched); the Unconfirmed group is never filtered,
   // because its state is unknown and a metric cannot rule it out.
-  const filter = typeof data.weekFilter === 'string' && Object.hasOwn(WEEK_FILTERS, data.weekFilter) ? data.weekFilter : null;
   const keep = filter ? WEEK_FILTERS[filter](inWindow) : () => true;
   const expandedKeys = new Set(Array.isArray(data.weekExpanded) ? data.weekExpanded : data.weekExpanded instanceof Set ? [...data.weekExpanded] : []);
   const detailIds = new Set(Array.isArray(data.weekDetails) ? data.weekDetails : data.weekDetails instanceof Set ? [...data.weekDetails] : []);
-  const groups = ['active', 'paused', 'completed', 'unconfirmed'].map(key => {
-    const all = sorted.filter(item => weekGroup(item) === key);
+  const groups = ['active', 'paused', 'paused_other', 'completed', 'ended', 'unconfirmed'].map(key => {
+    const all = sorted.filter(item => groupFor(item) === key);
     const items = key === 'unconfirmed' ? all : all.filter(keep);
     const expanded = expandedKeys.has(key) && items.length > WEEK_ROW_LIMIT;
     return {key, items, total: all.length, expanded, shown: expanded ? items : items.slice(0, WEEK_ROW_LIMIT)};
@@ -253,7 +255,7 @@ function weekRow(item, m) {
     <span class="ov-tag ${attention ? 'ov-alert' : ''}">${esc(LIFECYCLE_LABEL[item.lifecycle] || item.lifecycle)}<br>${detailToggle(item, m.detailIds.has(item.work_id))}</span>${m.detailIds.has(item.work_id) ? weekDetails(item, m.timeZone) : ''}</li>`;
 }
 const detailToggle = (item, open) => `<button type="button" class="hd-btn hd-btn--quiet hd-btn--sm wk-detail-toggle" data-week-detail="${esc(item.work_id)}" aria-expanded="${open}" aria-controls="wk-d-${esc(domId(item.work_id))}">${open ? 'Hide details' : 'Details'}</button>`;
-const domId = value => String(value).replace(/[^A-Za-z0-9_-]/g, '_');
+const domId = value => encodeURIComponent(value);
 const stampIn = (iso, timeZone) => { try { return new Intl.DateTimeFormat('en-CA', {timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false}).format(new Date(iso)); } catch { return String(iso); } };
 // Only fields that exist on the WorkSummary: lifecycle, coverage, timestamps, evidence entries, links, session ids.
 function weekDetails(item, timeZone) {
@@ -272,7 +274,7 @@ function weekControls(zone, weekStart) {
   if (!zones.includes(zone)) zones = [zone, ...zones];
   return `<div class="wk-controls"><label>Time zone <select data-week-zone>${zones.map(z => `<option value="${esc(z)}"${z === zone ? ' selected' : ''}>${esc(z)}</option>`).join('')}</select></label> <label>Week starts <select data-week-start>${Object.keys(WEEK_STARTS).map(k => `<option value="${k}"${k === weekStart ? ' selected' : ''}>${cap(k)}</option>`).join('')}</select></label></div>`;
 }
-const GROUP_LABEL = {active:'Active', paused:'Paused', completed:'Completed this week', unconfirmed:'Unconfirmed'};
+const GROUP_LABEL = {active:'Active', paused:'Paused by quota', paused_other:'Other pauses', completed:'Completed this week', ended:'Ended without a finish recorded this week', unconfirmed:'Unconfirmed'};
 export function renderWeekCard(data = {}, states = {}, received = Date.now(), now = Date.now()) {
   const heading = '<div class="ov-heading"><h2 tabindex="-1">This week</h2></div>';
   const failed = WEEK_SOURCES.filter(key => states[key]?.error);
@@ -285,7 +287,7 @@ export function renderWeekCard(data = {}, states = {}, received = Date.now(), no
   const historyNote = m.historyFailed && m.history ? 'History refresh failed. Showing the last available events while retrying. ' : historyComplete ? ''
     : m.history ? `History is read from stored start and finish events since ${w.started.horizon ? esc(dayIn(w.started.horizon, m.timeZone)) : 'the first stored event'}; work before that, or work the control plane never saw start or finish, is not counted, so Started and Finished are lower bounds. `
     : `${m.historyFailed ? 'The weekly history could not be read, so ' : ''}Started and Finished only count work with recorded timestamps in the current snapshot, so they are lower bounds. `;
-  const banner = m.partial ? `<p class="ov-warning wk-banner" role="status">Partial data: ${m.missing.length ? `still waiting for ${esc(m.missing.map(key => SOURCE_LABELS[key].toLowerCase()).join(', '))}. ` : ''}${historyNote}${data.weeklyHistory?.coverage?.truncated ? 'More events are available. This view includes only the first page. ' : ''}Open, Paused and Needs attention are snapshots of right now.</p>` : '';
+  const banner = m.partial ? `<p class="ov-warning wk-banner" role="status">Partial data: ${m.missing.length ? `still waiting for ${esc(m.missing.map(key => SOURCE_LABELS[key].toLowerCase()).join(', '))}. ` : ''}${historyNote}${data.weeklyHistory?.coverage?.truncated ? 'More events are available. This view includes only the first page. ' : ''}Open, Quota-paused and Needs attention are snapshots of right now.</p>` : '';
   const count = group => group.items.length === group.total ? `${group.total}` : `${group.items.length} of ${group.total}`;
   const rows = m.groups.filter(group => group.items.length).map(group => `<h3 class="ov-sub">${GROUP_LABEL[group.key]} <span class="wk-count">(${count(group)})</span></h3><ul class="ov-list" aria-label="${esc(GROUP_LABEL[group.key])} work">${group.shown.map(item => weekRow(item, m)).join('')}</ul>${group.items.length > WEEK_ROW_LIMIT ? `<p class="ov-note wk-more">Showing ${group.shown.length} of ${group.items.length}. <button type="button" class="hd-btn hd-btn--quiet hd-btn--sm" data-week-more="${group.key}" aria-expanded="${group.expanded}">${group.expanded ? 'Show fewer' : `Show all ${group.items.length}`}</button></p>` : ''}`).join('');
   const filterNote = m.filter ? `<p class="ov-note wk-filter-note" role="status">Filter: ${esc(FILTER_LABEL[m.filter])}. It only narrows the rows below; the counts above are unchanged.${m.groups.some(group => group.key === 'unconfirmed') ? ' Unconfirmed work is always listed, because its state is not known.' : ''}</p>${m.groups.some(group => group.key !== 'unconfirmed' && group.items.length) ? '' : empty('No listed work matches this filter.')}` : '';
@@ -524,6 +526,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const now=Date.now();
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
+  let reconcileHistory = false;
   const polling = createResourcePoller({ attention: sources.attention, ...sources }, {
     apply(key, response) {
       const field={activity:'events'}[key] || key;
@@ -531,15 +534,16 @@ export function mountOverview(container, client, { freshness = () => null, workC
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
       // Query history after the first successful snapshot, so its finish
       // evidence cannot predate the terminal state we have just observed.
-      const refreshHistory = key==='sessions' && (!states.sessions?.loaded ||
+      const refreshHistory = key==='sessions' && (reconcileHistory || !states.sessions?.loaded ||
           hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt);
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
-      if (refreshHistory) loadWeekly();
+      if (refreshHistory) {reconcileHistory=false;loadWeekly();}
       chip.ok(key); draw();
     },
     onError(key, error) {
+      if (key==='sessions') reconcileHistory=true;
       const detail = requestErrorDetail(error);
       states[key]={...states[key],error:`Could not refresh: ${detail}`};
       chip.fail(key,/too many requests|rate.?limit|429/i.test(detail)?`${SOURCE_LABELS[key]} rate limited`:`${SOURCE_LABELS[key]}: ${String(detail).split(/\s*·\s*Request\b/)[0].slice(0,80)}`); draw();
@@ -549,6 +553,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   function visibility() {
     clearInterval(clock);
     if(document.hidden){polling.pause();return;}
+    reconcileHistory=true;
     draw();polling.resume();clock=setInterval(draw,1000);
   }
   container.addEventListener('change',event=>{

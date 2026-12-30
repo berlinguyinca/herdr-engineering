@@ -29,7 +29,7 @@ test('the workspace label comes from workspace_name, then workspace_id, and noth
     {session_id:'named',workspace_name:'Desktop',workspace_id:'w1'},
     {session_id:'id-only',workspace_id:'w2'},
     {session_id:'none',status:'active'},
-    {session_id:'title-only',title:'Desktop',workspace_name:' ',workspace_id:''},
+    {session_id:'title-only',title:'Desktop',workspace_name:' ',workspace_id:'',mission_key:'herdr-ws:Desktop'},
   ], now);
   assert.equal(entries.find(e=>e.id==='named').workspace,'Desktop');
   assert.equal(entries.find(e=>e.id==='id-only').workspace,'w2');
@@ -44,7 +44,7 @@ test('a workspace row offers session detail and LLM usage links', () => {
 });
 test('unrecognized association metadata cannot change the published session row', () => {
   const session={session_id:'s',status:'active'};
-  const [entry]=sessionEntries([{...session,external_key:'archive:old',parent_id:'private'}],now);
+  const [entry]=sessionEntries([{...session,mission_key:'pi:old',mission_id:'old'}],now);
   assert.equal(compactSessionRow(entry,now),compactSessionRow(sessionEntries([session],now)[0],now));
   const html=compactSessionRow(entry,now);
   assert.doesNotMatch(html,/not resolved/i);
