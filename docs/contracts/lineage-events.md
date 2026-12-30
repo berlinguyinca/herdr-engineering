@@ -931,8 +931,11 @@ Fixes for the T16 security audit. Each has a regression test in `tests/control_p
   Where `flock` is unsupported (ENOLCK/ENOSYS/EOPNOTSUPP/EBADF on some NFS/FUSE mounts) a cooperative `<log>.lock` pid file takes over with an
   ERROR log line; if even that cannot be created the server still starts (ERROR: not protected) and the repair refuses ("supports no lock").
   **Postgres mode** locks the table against writers for one short transaction, plans inside it, and moves rows by
-  `ctid` bound as (block, offset) tuples; on a database without migration 0003 it stops with "run migrate first"; it is covered by a test against a real throwaway PostgreSQL (`test_t16_collab_repair_postgres.py`;
-  skipped only if no server binaries are installed). A forger who copied the payload shape AND the log's own sequence beyond its real end
+  `ctid` bound as (block, offset) tuples. The source requires migration 0003. A quarantine table
+  created before migrations 0033 or 0046 may lack `trace_id` or `projection_position`. Repair names
+  incompatible columns and rolls back the transaction. Have the operator reconcile the archive schema
+  before retrying. The PostgreSQL tests cover complete rows, missing columns, locking and rollback
+  (`test_quarantine_columns.py` and `test_t16_collab_repair_postgres.py`). A forger who copied the payload shape AND the log's own sequence beyond its real end
   is caught by the timestamp rule; the allow-list closes new cases.
 * **A full log still revokes (H2).** `max_log_events` is protected by *pre-paid revocation*. Creating something revocable (member, agent, agent
   grant, join token, cross link, workspace link) is admitted only while `len(log) + outstanding + 2 <= 95 %`, where `outstanding`

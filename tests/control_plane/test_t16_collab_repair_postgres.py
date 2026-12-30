@@ -1,7 +1,7 @@
 """T16 H1, MAJOR B: ``collab-repair --apply`` against a REAL PostgreSQL (a throwaway cluster on a unix socket).
 
-The fake-connection test in test_t16_security.py cannot see driver binding errors (asyncpg binds a ``tid`` as a
-(block, offset) tuple, not as the text ``ctid::text`` returns). This file starts a real server with the repo's own
+This suite verifies asyncpg binding of a PostgreSQL ``tid`` as a (block, offset) tuple.
+This file starts a real server with the repo's own
 migrations, writes a real collaboration log through the durable sink, adds pre-fix forgeries, and runs the repair.
 It skips when no PostgreSQL binaries are installed (the acceptance config lists the same bin dirs).
 """
