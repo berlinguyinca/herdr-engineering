@@ -7,6 +7,7 @@ No hidden chain-of-thought is ever persisted.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import threading
@@ -47,11 +48,12 @@ class SessionJournal:
     def _load(self) -> None:
         if not self._path.exists():
             return
+        accepted = {f.name for f in dataclasses.fields(ActivityEvent)}
         for line in self._path.read_text().splitlines():
             if not line.strip():
                 continue
             try:
-                ev = ActivityEvent(**json.loads(line))
+                ev = ActivityEvent(**{k: v for k, v in json.loads(line).items() if k in accepted})
                 self._events[ev.id] = ev
             except Exception:
                 continue  # skip corrupt tail entries without failing the journal
@@ -59,7 +61,6 @@ class SessionJournal:
     def _append(self, ev: ActivityEvent) -> None:
         with self._lock:
             try:
-                import dataclasses
                 with open(self._path, "a") as f:
                     # persist raw dataclass fields (asdict) so the event can
                     # be reconstructed on load; to_dict() adds derived views

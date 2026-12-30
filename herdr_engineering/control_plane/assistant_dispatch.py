@@ -1,11 +1,11 @@
-"""Consumer for queued assistant delegations (kind ``mission`` / ``branch``).
+"""Consumer for queued assistant delegations (kind ``handoff`` / ``branch``).
 
-An approved ``request_mission`` / ``propose_branch`` ends as a ``queued`` DelegationRequest (see
+An approved ``propose_handoff`` / ``propose_branch`` ends as a ``queued`` DelegationRequest (see
 ``AssistantService.execute_approved_proposal``). This module turns such a record into a *handoff* in the existing
 ``HandoffRegistry`` (the control plane's durable Pi/Claude/Codex work queue: ``/api/v1/handoffs`` with its
 claim/accept/start/complete transitions). It adds no scheduler and no store.
 
-Honest scope: the handoff is the request. Nothing here writes code, opens a branch or starts a mission: a Pi-side
+Honest scope: the handoff is the request. Nothing here writes code, opens a branch or starts a worker: a Pi-side
 executor claims the handoff (``POST /api/v1/handoffs/<id>/claim``) and does the work. Until it does, the delegation
 is ``running`` only in the sense of "handed to the queue"; ``reconcile`` mirrors the handoff's state back.
 
@@ -34,7 +34,7 @@ from .assistant import (
 )
 
 _log = logging.getLogger(__name__)
-KINDS = ("mission", "branch")
+KINDS = ("handoff", "branch")
 HARNESSES = ("pi", "claude", "codex", "opencode")
 SYSTEM_ACTOR = "system:delegation-consumer"
 STALE_CLAIM = timedelta(minutes=5)
@@ -53,7 +53,7 @@ def handoff_id_for(delegation_id: str) -> str:
 
 def adapter_owned(d: DelegationRequest) -> bool:
     """Records the scoped runtime adapter owns (a role binding or an external task) never enter the engineering
-    handoff queue: that path is for approved mission/branch proposals only."""
+    handoff queue: that path is for approved handoff/branch proposals only."""
     return bool(d.role_ref or d.external_id)
 
 
@@ -88,7 +88,7 @@ class DelegationConsumer:
         x = self._store.proposals.get(pid) if pid else None
         if x is None or x.tenant_id != d.tenant_id or x.user_id != d.user_id:
             return None, "no approved proposal behind this delegation"
-        if x.kind not in ("propose_branch", "request_mission") or x.status != "approved" or not x.decided_by:
+        if x.kind not in ("propose_branch", "propose_handoff") or x.status != "approved" or not x.decided_by:
             return None, "the proposal behind this delegation is not approved"
         if hashlib.sha256(canonical_json([x.kind, x.payload]).encode()).hexdigest() != x.payload_sha256:
             return None, "the proposal payload changed after approval"
@@ -234,12 +234,43 @@ class DelegationConsumer:
     def on_cancel(self, d: DelegationRequest, actor: str) -> None:
         """Called by ``cancel_delegation`` after the delegation is ``cancelled``. A queued/claimed/accepted handoff is
         cancelled too. If a hand-off is in flight, the dispatcher sees ``cancelled`` and cancels it itself."""
-        if d.kind in KINDS and not adapter_owned(d) and (d.correlation or {}).get("dispatch"):
-            self._cancel_handoff(handoff_id_for(d.delegation_id), actor)
+        dispatch = (d.correlation or {}).get("dispatch") or {}
+        hid = handoff_id_for(d.delegation_id)
+        # A retired producer cannot dispatch new work. Preserve the owner's
+        # ability to stop a handoff already issued for this exact record.
+        if not dispatch or adapter_owned(d):
+            return
+        if d.kind in KINDS or self._owned_handoff(d):
+            self._cancel_handoff(hid, actor)
+
+    def _owned_handoff(self, d):
+        row = self.handoffs.get(handoff_id_for(d.delegation_id))
+        provenance = (row or {}).get("provenance") or {}
+        expected = {"source": "personal-assistant", "tenant_id": d.tenant_id, "user_id": d.user_id,
+                    "assistant_id": d.assistant_id, "delegation_id": d.delegation_id,
+                    "proposal_id": (d.correlation or {}).get("proposal_id")}
+        return row if expected["proposal_id"] and all(provenance.get(k) == v for k, v in expected.items()) else None
+
+    def _recover_claim(self, d):
+        """Mirror an issued handoff after a crash between persistence steps. Never enqueue."""
+        row = self._owned_handoff(d)
+        if not row:
+            return
+        hid = row["handoff_id"]
+        with self._store._lock:
+            if d.status != "queued" or adapter_owned(d):
+                return
+            d.status = "running"
+            d.correlation = {**d.correlation, "dispatch": {"state": "handed_off", "handoff_id": hid,
+                             "by": SYSTEM_ACTOR, "replayed": True, "at": self.svc.now().isoformat()}}
+            if f"handoff:{hid}" not in d.artifact_refs:
+                d.artifact_refs = [*d.artifact_refs, f"handoff:{hid}"]
+        self._store.put_delegation(d)
+        self._safe_audit(d, SYSTEM_ACTOR, "assistant.delegation.synced", "recovered existing handoff")
 
     # -- background ----------------------------------------------------------------------------------------
     def sweep(self, *, limit: int = 50) -> dict[str, int]:
-        """Dispatch queued mission/branch delegations for EVERY tenant (each stays in its own tenant: the handoff
+        """Dispatch queued handoff/branch delegations for EVERY tenant (each stays in its own tenant: the handoff
         carries the tenant in provenance and the audit entry lands in that tenant's chain), then mirror handoff
         state back. One bad delegation never stops the others; the start rotates so none is starved."""
         out = {"dispatched": 0, "failed": 0, "deferred": 0, "errors": 0, "reconciled": 0}
@@ -277,6 +308,9 @@ class DelegationConsumer:
         n = 0
         for d in list(self._store.delegations.values()):
             disp = (d.correlation or {}).get("dispatch") or {}
+            if d.kind not in KINDS and not adapter_owned(d) and d.status == "queued" and disp.get("state") == "claiming":
+                self._recover_claim(d)
+                disp = (d.correlation or {}).get("dispatch") or {}
             if adapter_owned(d) or d.status != "running" or disp.get("state") != "handed_off":
                 continue
             row = self.handoffs.get(disp.get("handoff_id", ""))

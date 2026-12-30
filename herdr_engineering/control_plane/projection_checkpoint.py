@@ -20,21 +20,28 @@ from .stream_policy import CORE_TYPES
 
 # NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # Projection schema version (W3). The stable build identity for projection
+# NO_STATE_CHANGE: local artifact provenance and CLI options are outside journal replay.
 # checkpoints: bump ONLY when the reducers or the capsule format change in a
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
+# NO_STATE_CHANGE: board summaries are read-only and use existing session and host records.
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
+# NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.
 # v4 preserves native workspace identity and label on session replay.
+# NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
+# NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
+# NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: the standalone snapshot helper and unused worker step are outside projection checkpoints.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
+# NO_STATE_CHANGE: optional account exports read existing events without changing replay.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.

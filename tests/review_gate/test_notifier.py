@@ -74,7 +74,7 @@ def snap(state=State.CHANGES_REQUESTED, sha=A, findings=(FINDING,), reason=None,
 def make(*, session=True, kind="collab", fixer=FIXER, notify=(), dispatcher=None, run=None):
     cp = ControlPlaneRepo(sink=OkSink())
     if session:
-        extra = {"pane_id": "p1"} if kind == "collab" else {"source": "pi", "mission_id": "m1"}
+        extra = {"pane_id": "p1"} if kind == "collab" else {"agent_role": "pi"}
         cp.upsert_session("s1", host_id="h1", branch=BRANCH, cwd="/w/widgets", **extra)
     dispatcher = dispatcher or Dispatcher()
     run = run or Runner()

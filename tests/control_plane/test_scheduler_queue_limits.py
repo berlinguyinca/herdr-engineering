@@ -138,3 +138,32 @@ def test_full_queue_does_not_block_immediately_placeable_work(repo):
     assert service.reserve(request("waiting"), "alice")["state"] == "queued"
     capacity(repo, 2)
     assert service.reserve(request("placeable"), "alice")["state"] == "reserved"
+
+
+def test_recovered_queue_counts_parent_constraints_on_replay_and_admission(repo):
+    first=SchedulerService(repo)
+    first.reserve(dict(request("parent"),session_id="s"),"alice")
+    incoming=dict(request("child"),parent_agent_id="parent")
+    child=first.reserve(incoming,"alice")
+    child["request_snapshot"].pop("project_id")
+    child["request_snapshot"].pop("session_id")
+    repo.save_scheduler_reservation(child)
+    restored=SchedulerService(repo,project_queue_limit=2)
+    with pytest.raises(RuntimeError,match="project queue cap"):
+        restored.reserve(request("new"),"another")
+    replay=restored.reserve(incoming,"alice")
+    assert replay["reservation_id"]==child["reservation_id"]
+    assert replay["request_snapshot"]["session_id"]=="s"
+
+
+def test_older_child_is_ranked_with_its_active_project(repo):
+    capacity(repo, 4)
+    service=SchedulerService(repo)
+    service.reserve(request("a"),"alice")
+    capacity(repo,0)
+    child=service.reserve(dict(request("a-child"),parent_agent_id="a"),"alice")
+    child["request_snapshot"].pop("project_id")
+    repo.save_scheduler_reservation(child)
+    service.reserve(request("b","other"),"bob")
+    capacity(repo,4)
+    assert [row["request_id"] for row in SchedulerService(repo).drain_queue(limit=1)]==["b"]

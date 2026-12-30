@@ -13,7 +13,7 @@ from herdr_engineering.browser import (
 def test_noop_browser_fallback_is_safe():
     adapter = NoopBrowserAdapter()
     assert adapter.available is False
-    cap = adapter.capture("http://127.0.0.1:9999/x", project="p", mission="m")
+    cap = adapter.capture("http://127.0.0.1:9999/x", project="p", session_id="s")
     assert cap.ok is False
     assert "fallback" in cap.error
 
@@ -21,7 +21,7 @@ def test_noop_browser_fallback_is_safe():
 def test_playwright_reports_unavailable_when_missing():
     adapter = PlaywrightBrowserAdapter()
     if not adapter.available:
-        cap = adapter.capture("http://127.0.0.1/x", project="p", mission="m")
+        cap = adapter.capture("http://127.0.0.1/x", project="p", session_id="s")
         assert cap.ok is False  # graceful degradation
 
 
@@ -40,9 +40,10 @@ def test_playwright_capture_publishes_artifact(tmp_path):
         import pytest
         pytest.skip("playwright browser not available")
     cap = adapter.capture("data:text/html,<h1>herdr</h1>", viewport="desktop",
-                          project="p", mission="m")
+                          project="p", session_id="s")
     assert cap.ok is True, cap.error
     assert cap.artifact is not None
+    assert cap.artifact.producer_session_id == "s"
     assert cap.artifact.kind == "screenshot"
     data = ws.read(cap.artifact)
     assert data is not None

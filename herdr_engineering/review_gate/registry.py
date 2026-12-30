@@ -4,7 +4,7 @@ Rules (sessions record no repo, so these are heuristics):
 - candidates are sessions whose ``branch`` equals the PR head ref; when a
   session has a ``cwd``, its basename must equal the repo name of the PrKey;
 - several candidates -> the most recently active one (``updated_at``);
-- kind: ``mission_source == "pi"`` -> ``"pi"``; otherwise a session bound to a
+- kind: ``agent_role == "pi"`` -> ``"pi"``; otherwise a session bound to a
   herdr pane (``pane_id`` set, the ``pane:<host>:<pane>`` link collab agents
   use) -> ``"collab"``; no matching session -> ``"unknown"``. A matching
   session with neither marker is also ``"unknown"`` but keeps its identifiers;
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import asdict
+from dataclasses import asdict, fields
 
 from herdr_engineering.control_plane.redact import redact_text
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
@@ -47,7 +47,8 @@ class AuthorRegistry:
         # First-wins on read as well as on write: a later pin event is ignored.
         for event in self._repo.stream(ENTITY, str(key)):
             if event["event_type"] == "author_pinned":
-                return Author(**_payload(event))
+                accepted = {f.name for f in fields(Author)}
+                return Author(**{k: v for k, v in _payload(event).items() if k in accepted})
         return None
 
     def pin(self, key: PrKey, author: Author) -> None:
@@ -78,7 +79,7 @@ class AuthorRegistry:
             if not matches:
                 return Author(kind="unknown")
             s = max(matches, key=lambda x: x.get("updated_at") or "")
-            if s.get("mission_source") == "pi":
+            if s.get("agent_role") == "pi":
                 kind = "pi"
             elif s.get("pane_id"):
                 kind = "collab"
@@ -90,5 +91,4 @@ class AuthorRegistry:
                 host_id=s.get("host_id"),
                 pane_id=s.get("pane_id"),
                 session_id=s.get("session_id"),
-                mission_id=s.get("mission_id"),
             )

@@ -53,14 +53,14 @@ const FAKE_BACKEND = async () => {
     approvals: [{ approval_id: 'appr_1', assistant_id: 'asst_1', decision: 'pending', policy_snapshot: 'request_review:claude', tool_id: 'request_review',
       action_status: 'requested', executable: true, requested_by: 'key:alice', dry_run: 'Ask claude to review pr:o/r#7; records a request only', expires_at: '2026-10-29T11:00:00Z', result: {} }],
     proposals: [
-      { proposal_id: 'prop_1', assistant_id: 'asst_1', kind: 'request_mission', title: 'Add health endpoint', status: 'awaiting_approval', execution: 'not_started', requested_by: 'assistant:asst_1', decided_by: '', result_ref: '', execution_error: '' },
+      { proposal_id: 'prop_1', assistant_id: 'asst_1', kind: 'propose_handoff', title: 'Add health endpoint', status: 'awaiting_approval', execution: 'not_started', requested_by: 'assistant:asst_1', decided_by: '', result_ref: '', execution_error: '' },
       { proposal_id: 'prop_2', assistant_id: 'asst_1', kind: 'propose_branch', title: 'Fix flaky test', status: 'approved', execution: 'not_started', requested_by: 'assistant:asst_1', decided_by: 'key:boss', result_ref: '', execution_error: '' },
-      { proposal_id: 'prop_3', assistant_id: 'asst_1', kind: 'request_mission', title: 'Old mission', status: 'approved', execution: 'executed', requested_by: 'assistant:asst_1', decided_by: 'key:boss', result_ref: 'dlg_9', execution_error: '' },
-      { proposal_id: 'prop_4', assistant_id: 'asst_1', kind: 'request_mission', title: '<img src=x onerror="window.pwned=1">', status: 'awaiting_approval', execution: 'not_started', requested_by: 'key:alice', decided_by: '', result_ref: '', execution_error: '' },
+      { proposal_id: 'prop_3', assistant_id: 'asst_1', kind: 'propose_handoff', title: 'Previous handoff', status: 'approved', execution: 'executed', requested_by: 'assistant:asst_1', decided_by: 'key:boss', result_ref: 'dlg_9', execution_error: '' },
+      { proposal_id: 'prop_4', assistant_id: 'asst_1', kind: 'propose_handoff', title: '<img src=x onerror="window.pwned=1">', status: 'awaiting_approval', execution: 'not_started', requested_by: 'key:alice', decided_by: '', result_ref: '', execution_error: '' },
     ],
     notifications: [
       { notification_id: 'ntf_1', key: 'ci-fail:1', priority: 'urgent', text: 'CI failed on main', link: '#/ci', state: 'ready', channel: 'dashboard', external: false, created_at: now },
-      { notification_id: 'ntf_2', key: 'proposal-executed:3', priority: 'normal', text: 'Handed off: Old mission', link: '', state: 'acknowledged', channel: 'dashboard', external: false, created_at: now },
+      { notification_id: 'ntf_2', key: 'proposal-executed:3', priority: 'normal', text: 'Handed off: Previous handoff', link: '', state: 'acknowledged', channel: 'dashboard', external: false, created_at: now },
     ],
     connectorMode: 'approval_needed',
   };
@@ -78,7 +78,7 @@ const FAKE_BACKEND = async () => {
     if (method === 'GET' && path === '/api/v1/assistant-proposals') return reply(200, { proposals: db.proposals });
     if (method === 'GET' && path === '/api/v1/assistant-notifications') return reply(200, { notifications: db.notifications });
     if (method === 'GET' && /\/threads$/.test(path)) return reply(200, { threads: [] });
-    if (method === 'GET' && (m = /^\/api\/v1\/assistant-proposals\/([^/]+)\/preview$/.exec(path))) return reply(200, { dry_run: true, description: `Queue a mission for pi: ${m[1]}. Writes no code and merges nothing.`, payload_intact: true });
+    if (method === 'GET' && (m = /^\/api\/v1\/assistant-proposals\/([^/]+)\/preview$/.exec(path))) return reply(200, { dry_run: true, description: `Queue a handoff for pi: ${m[1]}. Writes no code and merges nothing.`, payload_intact: true });
     if (method === 'POST' && (m = /^\/api\/v1\/assistant-proposals\/([^/]+)\/decision$/.exec(path))) {
       const x = db.proposals.find((p) => p.proposal_id === m[1]);
       if (x.requested_by === 'key:alice' && body.decision === 'approved') return reply(403, { error: 'the approver must differ from the requester', code: 'forbidden' });
@@ -126,7 +126,7 @@ test('proposals are grouped pending, approved and executed; preview is a dry run
   assert.equal(await page.evaluate(() => window.pwned), undefined);                 // hostile title is inert text
   assert.equal(await page.locator('#pa-panel img').count(), 0);
   await page.getByRole('button', { name: 'Preview Add health endpoint' }).click();
-  await page.getByText(/Dry run: Queue a mission for pi: prop_1/).waitFor();
+  await page.getByText(/Dry run: Queue a handoff for pi: prop_1/).waitFor();
   assert.equal((await page.evaluate(() => window.__calls)).filter((c) => c.method !== 'GET' && c.path.includes('assistant-proposals')).length, 0);   // preview mutates nothing
   await page.getByRole('button', { name: 'Approve Add health endpoint' }).click();
   await page.getByText('Approved and handed off.').waitFor();

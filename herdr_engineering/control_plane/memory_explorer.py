@@ -36,13 +36,12 @@ MAX_OFFSET = 500
 MAX_PROJECT_CALLS = 8
 MAX_LOOKUP_CALLS = MAX_PROJECT_CALLS + 2
 RECALL_CAP = 200
+ENGINEERING_SCOPES = ("project", "global", "infra")
 STATUSES = ("candidate", "verified", "superseded", "retracted")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
-_MISSION_SCOPE = re.compile(r"^mission:[a-z0-9][a-z0-9_-]{0,63}$")
 _DENIED_PREFIXES = ("rakazo", "personal", "assistant")   # private assistant memory is never an engineering bank
-PROVENANCE_KEYS = ("source_system", "actor_id", "harness_id", "host_id", "repo_id", "mission_id", "session_id",
+PROVENANCE_KEYS = ("source_system", "actor_id", "harness_id", "host_id", "repo_id", "session_id",
                    "execution_id", "commit_sha", "pr_ref")
 
 
@@ -153,12 +152,6 @@ class Viewer:
         for suffix in ("-facts", "-summaries"):
             if bank_id.endswith(suffix) and self.may_read_project(bank_id[:-len(suffix)]):
                 return ("project", bank_id[:-len(suffix)])
-        if "-mission-" in bank_id:
-            # try every split, so a project name that itself contains "-mission-" still resolves exactly
-            for m in re.finditer("-mission-", bank_id):
-                project, mission = bank_id[:m.start()], bank_id[m.end():]
-                if _SLUG.match(mission) and self.may_read_project(project):
-                    return (f"mission:{mission}", project)
         return None
 
     @property
@@ -280,7 +273,7 @@ class MemoryExplorer:
         """Only granted targets; finite project grants never use the CLI's implicit project."""
         calls = []
         for scope in dict.fromkeys(scopes):
-            if (scope == "project" or scope.startswith("mission:")) and not project and not viewer.all_projects:
+            if scope == "project" and not project and not viewer.all_projects:
                 projects = [name for name in sorted(viewer.projects) if viewer.may_read_project(name)]
                 calls.extend((scope, name) for name in projects[:MAX_PROJECT_CALLS])
             else:
@@ -337,13 +330,13 @@ class MemoryExplorer:
             return "forbidden"
         raw_scopes = [s for s in (query.get("scope") or "").split(",") if s]
         for s in raw_scopes:
-            if s not in ("project", "global", "infra") and not _MISSION_SCOPE.match(s):
+            if s not in ENGINEERING_SCOPES:
                 return "bad scope"
             if s in ("global", "infra") and s not in viewer.scopes:
                 return "forbidden"
-            if (s == "project" or s.startswith("mission:")) and not (viewer.all_projects or viewer.projects):
+            if s == "project" and not (viewer.all_projects or viewer.projects):
                 return "forbidden"
-        scopes = raw_scopes or [s for s in ("project", "global", "infra")
+        scopes = raw_scopes or [s for s in ENGINEERING_SCOPES
                                 if s in viewer.scopes or (s == "project" and (viewer.all_projects or viewer.projects))]
         return scopes, project
 

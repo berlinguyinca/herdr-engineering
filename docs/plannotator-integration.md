@@ -26,7 +26,6 @@ herdr-plannotator plan \
   --plan-file ./plan.md \
   --repository owner/backend \
   --project-id shared-product \
-  --mission-id mission-id \
   --session-id session-id \
   --url-host bender.lan
 
@@ -34,7 +33,6 @@ herdr-plannotator code \
   --cwd /path/to/worktree \
   --repository owner/frontend \
   --project-id shared-product \
-  --mission-id mission-id \
   --url-host bender.lan
 ```
 
@@ -56,7 +54,7 @@ Plan reviews use a private immutable input copy and upstream
 worktree. The commit is an association with that checkout's HEAD; uncommitted code
 may also be displayed by upstream and is not represented as a committed artifact.
 The final JSON is returned to the invoking agent, which remains responsible for
-acting on review feedback. This bridge does not automatically steer a mission.
+acting on review feedback. This bridge does not automatically steer a session.
 
 A heartbeat means the launcher is alive, not that the human has made progress.
 After 90 seconds without one, HerdR reports stale transport. It does not invent a
@@ -80,7 +78,7 @@ All routes use the control plane's normal authentication and write protections.
 - `GET /api/v1/reviews/{id}`: the persisted subject and outcome.
 - `POST /api/v1/reviews`: register `review_id`, `instance_id`, `kind` (`plan` or
   `code`), `title`, optional `plan`, `repository`, `project_id`, `revision`,
-  `mission_id`, `session_id`, `host_id`, and `review_url`.
+  `session_id`, `host_id`, and `review_url`.
 - `POST /api/v1/reviews/{id}/heartbeat`: bound launch identity plus optional current
   `review_url`.
 - `POST /api/v1/reviews/{id}/result`: bound identity plus upstream JSON `result`
