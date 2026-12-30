@@ -1,7 +1,10 @@
-# Historical Pi snapshots
+# Pi session snapshots
 
-The automatic snapshot publisher is retired. See [collector retirement](live-mission-inspection.md).
-The `control-plane feed-pi` command remains for explicit imports from older runtimes.
-Only use a snapshot you are authorized to publish.
+The automatic snapshot publisher is retired. The dashboard uses agent sessions,
+workspace metadata and repository revisions. Workspace focus and close events
+do not establish project status.
 
-Stopping publication does not stop Pi sessions or remove existing records.
+Keep the host, session and service metadata feeds running. Stopping a retired
+collector leaves Pi sessions and historical records intact. Before disabling
+any legacy collector, confirm that no active producer depends on it and keep
+the installed service definition for rollback.

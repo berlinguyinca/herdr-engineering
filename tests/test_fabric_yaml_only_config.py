@@ -6,7 +6,7 @@ FILES = [
     "ansible/tasks/fabric-agent.yml",
     "ansible/tasks/fabric-systemd.yml",
     "ansible/tasks/herdr-eng-fabric-enroll-sync.service.j2",
-    "deploy/mission-feed/herdr-service-metadata.service",
+    "deploy/service-metadata/herdr-service-metadata.service",
     "scripts/herdr-eng-fabric-agent.service",
     "scripts/fabric-agent.sh",
     "scripts/fabric-agent-macos.sh",
