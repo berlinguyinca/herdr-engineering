@@ -654,14 +654,19 @@ class ArchitectureService:
                 + ["attribution is commit-level, not per-agent authorship"]}
 
     # ----------------------------------------------------------- room annotations
-    def room_repositories(self, mission_ids) -> frozenset:
-        """The repositories a room may annotate: those of the sessions of the missions linked to the room."""
-        mids = set(mission_ids or ())
-        if not mids:
+    def room_repositories(self, workspaces) -> frozenset:
+        """A workspace ID alone is not unique across hosts."""
+        if not workspaces:
             return frozenset()
-        return frozenset(r for sess in self.repo.list_sessions()
-                         if (sess.get("mission_key") in mids or sess.get("mission_id") in mids)
-                         and (r := ov.pl._identity(sess)))
+        workspaces = {(self.repo._canonical_host(host),workspace) for host,workspace in workspaces}
+        return frozenset((sess["host_id"], repo) for sess in self.repo.list_sessions()
+                         if isinstance(sess.get("host_id"), str) and isinstance(sess.get("workspace_id"), str)
+                         and (sess["host_id"], sess["workspace_id"]) in workspaces
+                         and (repo := ov.pl._identity(sess)))
+
+    def room_snapshot_allowed(self, sid: str, repositories) -> bool:
+        meta = self._meta.get(sid)
+        return bool(meta and (self.repo._canonical_host(meta["host_id"]),meta["repository_id"]) in repositories)
 
     def prepare_room_link(self, body: dict, repositories) -> dict:
         """Validate a link and resolve its target; takes no collaboration lock (it may read a graph artifact).
@@ -678,8 +683,7 @@ class ArchitectureService:
             raise ArchitectureError("note must be at most 500 characters")
         if key is not None and not (isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key)):
             raise ArchitectureError("invalid idempotency_key")
-        meta = self._meta.get(sid)
-        if meta is None or meta["repository_id"] not in (repositories or ()):
+        if not self.room_snapshot_allowed(sid,repositories or ()):
             raise KeyError(sid)
         if nid not in self._load(sid).nodes:     # KeyError -> 404
             raise KeyError(nid)
@@ -707,11 +711,13 @@ class ArchitectureService:
     def add_room_link(self, room_id: str, body: dict, author: str, repositories) -> dict:
         return self.record_room_link(room_id, self.prepare_room_link(body, repositories), author)
 
-    def room_links(self, room_id: str, redact: bool = False) -> dict:
+    def room_links(self, room_id: str, redact: bool = False, *, repositories=None) -> dict:
         out = []
         with self._lock:
             rows = list(self._links.get(room_id, []))
         for r in rows:
+            if repositories is not None and not self.room_snapshot_allowed(r["snapshot_id"],repositories):
+                continue
             row = {"link_id": r["link_id"], "note": r["note"], "created_at": r["created_at"]}
             if not redact:
                 meta = self._meta.get(r["snapshot_id"])

@@ -74,7 +74,7 @@ STREAM_ID = "log"
 # nothing when repeated, so they cannot fill the log either.
 SAFETY_EVENTS = frozenset({
     "member_removed", "agent_revoked", "user_decided", "join_token_revoked",
-    "xlink_revoked", "workspace_unlinked", "mission_unlinked", "agent_grant_revoked",
+    "xlink_revoked", "workspace_unlinked", "agent_grant_revoked",
     "helpers_paused", "helper_cancelled", "egress_removed",
     # ADR-0008 P2: the pre-paid revocations of a room share and of an enabled federation peer
     "federation_share_revoked", "federation_peer_disabled",
@@ -102,7 +102,7 @@ AGENT_FEED_EVENTS = frozenset({"agent_revoked", "user_decided", "agent_enrolled"
 # creation event -> kind (what is outstanding is recomputed from state, see _recount)
 REVOCABLE_CREATE = {"member_added": "member", "agent_granted": "grant", "agent_enrolled": "agent",
                     "join_token_created": "join", "xlink_created": "xlink", "workspace_linked": "workspace",
-                    "mission_linked": "mission", "helper_requested": "helper",
+                    "helper_requested": "helper",
                     "egress_decided": "egress", "egress_promoted": "egress", "room_profile_set": "egress",
                     "federation_share_granted": "fedshare", "federation_peer_enabled": "fedpeer",
                     "team_attached": "teamattach", "team_role_assigned": "teamrole",
@@ -111,7 +111,7 @@ REVOCABLE_CREATE = {"member_added": "member", "agent_granted": "grant", "agent_e
 # every event that can change what _recount() returns (the cache is cleared when one is committed)
 COUNT_EVENTS = frozenset(REVOCABLE_CREATE) | {
     "member_removed", "agent_grant_revoked", "agent_grant_expired", "agent_revoked", "join_token_revoked",
-    "xlink_revoked", "workspace_unlinked", "mission_unlinked",
+    "xlink_revoked", "workspace_unlinked",
     "helper_started", "helper_finished", "helper_cancelled", "helper_expired", "egress_removed",
     "federation_share_revoked", "federation_peer_disabled", "team_detached", "team_role_cleared",
     "team_coordinator_cleared"}
@@ -173,10 +173,9 @@ _FEED_TYPES = frozenset({"message", "member_added", "member_removed",
 # Room <-> Herdr workspace links. A link is what room members may SEE of a workspace; the
 # terminal is a separate, explicit grant that is never implied by room membership.
 LINK_VIEW_GRANTS = frozenset({"status", "tabs", "panes"})       # metadata only, never terminal bytes
-LINK_GRANTS = LINK_VIEW_GRANTS | {"terminal"}
+LINK_GRANTS = LINK_VIEW_GRANTS | {"terminal","architecture"}
 DEFAULT_LINK_GRANTS = ("status",)                               # minimal by default
 MAX_LINKS_PER_ROOM = 50
-MAX_MISSIONS_PER_ROOM = 100
 MAX_TERMINAL_PRINCIPALS = 20
 TERMINAL_ROLES = frozenset({"owner", "contributor"})            # viewers and guests never get a terminal
 MAX_ALIASES = 5                  # old names an agent keeps answering to; the oldest goes first
@@ -600,7 +599,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         self._hosts: dict[str, dict] = {}                    # host registry: host -> {owners, gen}
         self._term_gate: dict[tuple, tuple] = {}             # (principal, link) -> (last audited allow, fingerprint); memory only
         self._room_link_seq: dict[str, int] = {}             # room id -> sequence of its latest link change (people only)
-        self._missions: dict[tuple, dict] = {}               # (room id, mission id) -> scoped mission link
         self._housekept = 0.0
         self._room_seq: dict[str, int] = {}                  # room id -> sequence of its latest change
         self._egress: dict[str, dict] = {}                   # request id -> host-access request
@@ -711,7 +709,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         out["join"] = sum(1 for j in self._joins.values() if not j["revoked"])   # revoking a used-up/expired token is an event
         out["xlink"] = sum(1 for x in self._xlinks.values() if x["state"] == "active")
         out["workspace"] = len(self._links)
-        out["mission"] = len(self._missions)
         out["helper"] = sum(1 for h in self._helpers.values() if h["status"] in _HELPER_LIVE)
         # every (room, host) an operator Remove would still commit for: permanent hosts and approvals, also lapsed
         # ones (over-reserving until the next recount is safe; under-reserving is not)
@@ -794,7 +791,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             ev = {"event_id": ids.new_id("event"), "schema_version": SCHEMA_VERSION,
                   "source_timestamp": now, "ingest_timestamp": now,
                   "entity_type": ENTITY, "entity_id": STREAM_ID,
-                  "mission_id": None, "session_id": None,
+                  "session_id": None,
                   "sequence": self._seq + 1, "event_type": event_type, "payload": payload}
             if self._sink is not None:
                 try:
@@ -821,8 +818,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             return ev
 
     _LINK_EVENTS = frozenset({"workspace_linked", "workspace_unlinked", "workspace_link_updated",
-                              "workspace_primary_set", "workspace_primary_cleared",
-                              "mission_linked", "mission_unlinked"})
+                              "workspace_primary_set", "workspace_primary_cleared"})
 
     def _touch_rooms(self, p: dict, seq: int, event_type: str = "") -> None:
         """Remember which rooms an event changed, so a room's long-poll wakes only for its own news."""
@@ -1317,12 +1313,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             for lk in self._links.values():          # a primary whose host proof no longer holds is gone
                 if lk["host"] == p["host"] and lk["is_primary"] and not self._proof_ok(lk):
                     self._demote(lk["link_id"])
-        elif t == "mission_linked":
-            self._missions[(p["room_id"], p["mission_id"])] = {
-                "mission_id": p["mission_id"], "room_id": p["room_id"], "members": list(p["members"]),
-                "linked_by": p["actor_user_id"], "created_at": p["created_at"]}
-        elif t == "mission_unlinked":
-            self._missions.pop((p["room_id"], p["mission_id"]), None)
         elif t == "egress_requested":
             self._egress[p["request_id"]] = {
                 "id": p["request_id"], "room_id": p["room_id"], "agent_id": p["agent_id"],
@@ -4507,7 +4497,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 visible = not pr.is_agent and not guest
                 room_now = self._rooms[room_id]
                 out["links"] = self._links_visible(pr, room_now) if visible else None
-                out["missions"] = self._missions_visible(pr, room_now) if visible else None
             with self._lock:                      # ask quietly: a denied call would log an event and wake every waiter
                 eff = self._effective(pr, self._rooms[room_id])
                 may_review = not pr.is_agent and bool(eff and "invite" in eff[0])
@@ -4523,6 +4512,17 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
     # -- architecture annotations: a room discusses a stable graph entity of an immutable snapshot
     architecture = None          # set by ControlPlaneServer: the ArchitectureService that stores the links
 
+    def _architecture_workspaces(self, room: dict) -> frozenset:
+        allowed = set()
+        for lid in self._links_by_room.get(room["id"], ()):
+            link = self._links[lid]
+            if not link["is_primary"] or "architecture" not in link["grants"] or not self._proof_ok(link):
+                continue
+            owner = link["host_proof"]["user"]
+            if (self._member(room,owner) or {}).get("role") == "owner" and self._ok(owner):
+                allowed.add((link["host"],link["workspace_id"]))
+        return frozenset(allowed)
+
     def architecture_links(self, pr: Principal, room_id: str) -> dict:
         """Members read the annotations; a guest sees only the notes, never which symbol or snapshot."""
         with self._lock:
@@ -4530,23 +4530,37 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             if self.architecture is None or not self.architecture.enabled:
                 raise CollabError(404, "not found")
             guest = not pr.is_agent and (self._member(room, pr.id) or {}).get("role") == "guest"
-        # Resolving the linked nodes may read graph artifacts: never under the collaboration-wide lock.
-        return self.architecture.room_links(room_id, redact=guest)
+            arch = self.architecture
+            workspaces = self._architecture_workspaces(room)
+        # Graph reads happen outside the collaboration lock.
+        repos = arch.room_repositories(workspaces)
+        result = arch.room_links(room_id, redact=guest, repositories=repos)
+        current = arch.room_repositories(workspaces)
+        with self._lock:
+            room, _ = self._authorize(pr,room_id,"read","architecture.links")
+            if (arch is not self.architecture or not arch.enabled or not repos.issubset(current)
+                    or not workspaces.issubset(self._architecture_workspaces(room))
+                    or (not guest and not pr.is_agent and (self._member(room,pr.id) or {}).get("role")=="guest")):
+                raise CollabError(404,"not found")
+            return result
 
     def link_architecture(self, pr: Principal, room_id: str, body: dict) -> dict:
-        """Annotate a node of a snapshot of one of the room's repositories (those of its linked missions'
-        sessions). Authorise under the lock, resolve the target without it, re-authorise and record."""
+        """Resolve the target outside the lock and recheck authority before recording."""
         with self._lock:
-            self._authorize(pr, room_id, "post", "architecture.link")
-            if self.architecture is None or not self.architecture.enabled:
-                raise CollabError(404, "not found")
-            mission_ids = [mid for (rid, mid) in self._missions if rid == room_id]
+            room, _ = self._authorize(pr, room_id, "post", "architecture.link")
+            arch = self.architecture
+            if arch is None or not arch.enabled:
+                raise CollabError(404,"not found")
+            workspaces = self._architecture_workspaces(room)
         from ..architecture.service import ArchitectureError
-        arch = self.architecture
         try:
-            prepared = arch.prepare_room_link(body, arch.room_repositories(mission_ids))
+            prepared = arch.prepare_room_link(body, arch.room_repositories(workspaces))
+            current = arch.room_repositories(workspaces)
             with self._lock:
-                self._authorize(pr, room_id, "post", "architecture.link")   # membership may have changed meanwhile
+                room, _ = self._authorize(pr, room_id, "post", "architecture.link")
+                if (arch is not self.architecture or not arch.enabled or not workspaces.issubset(self._architecture_workspaces(room))
+                        or not arch.room_snapshot_allowed(prepared["snapshot_id"], current)):
+                    raise CollabError(404,"not found")
                 return arch.record_room_link(room_id, prepared, author=pr.id)
         except ArchitectureError as exc:
             raise CollabError(exc.status if exc.status in (400, 404, 409, 413) else 400, str(exc)) from exc
@@ -4693,7 +4707,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                                 **({"coordinator": _coordinator_view(g)} if g.get("coordinate_team") else {})})
         return {"agents": out}
 
-    # -- room <-> workspace and mission links
+    # -- room <-> workspace links
     # Room access NEVER implies workspace access. A link only says which metadata scopes room members
     # may see; the terminal needs its own explicit grant on the link, and the effective permission is
     # the intersection of user/agent role, room grant, link grant, the named terminal principals and a
@@ -4782,7 +4796,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
 
     def authorize_workspace(self, pr: Principal, room_id: str, link_id: str, action: str) -> dict:
         """The one place that answers 'may this principal do `action` on the workspace linked to this room?'
-        action is status, tabs, panes or terminal. Fails closed: a principal who cannot manage links gets one
+        action is status, tabs, panes, architecture or terminal. Fails closed: a principal who cannot manage links gets one
         audited 403 for anything not explicitly granted (an unknown link and another room's link look the same);
         only a link manager is told 404 for an unknown link. Every denial is audited. Allowed terminal use is audited too, at most once
         per principal and link per TERMINAL_AUDIT_EVERY seconds, and at once after any denial or change."""
@@ -4807,6 +4821,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 ok = False                                  # same audience as the links in room_state: people, not guests
             else:
                 ok = action in link["grants"]
+                if action == "architecture":
+                    ok = ok and (link["host"],link["workspace_id"]) in self._architecture_workspaces(room)
             if not ok:
                 if action == "terminal":
                     self._term_gate.pop(gate, None)         # only a terminal denial re-arms the allow audit
@@ -4847,24 +4863,12 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 for lid in self._links_by_room.get(room["id"], ())
                 if (lk := self._links[lid]) and (manager or lk["grants"])]
 
-    def _missions_visible(self, pr: Principal, room: dict) -> list[dict]:
-        manager = self._is_link_manager(pr, room)
-        out = []
-        for (rid, mid), ms in self._missions.items():
-            if rid != room["id"]:
-                continue
-            if manager or pr.id in ms["members"]:
-                out.append({"mission_id": mid, "room_id": rid, "linked_by": ms["linked_by"],
-                            "created_at": ms["created_at"],
-                            **({"members": list(ms["members"])} if manager else {})})
-        return out
-
     def _no_guest(self, pr: Principal, room: dict) -> None:
         if (self._member(room, pr.id) or {}).get("role") == "guest":
             raise CollabError(403, "forbidden")
 
     def _link_budget(self, pr: Principal, room_id: str) -> None:
-        """Every mutating link/mission call spends from a per-person and a per-room budget, so one owner
+        """Every mutating workspace link call spends from a per-person and a per-room budget, so one owner
         cannot fill the shared log."""
         self._throttle("wslink:" + pr.id, 120, 600.0, "workspace link")
         self._throttle("wsroom:" + room_id, 300, 3600.0, "workspace link changes for this room")
@@ -4880,7 +4884,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         grants = body.get("grants", list(DEFAULT_LINK_GRANTS))
         if (not isinstance(grants, list) or len(grants) > len(LINK_GRANTS)
                 or not all(isinstance(g, str) and g in LINK_GRANTS for g in grants)):
-            raise CollabError(400, "grants must be a subset of status, tabs, panes, terminal")
+            raise CollabError(400, "grants must be a subset of status, tabs, panes, terminal, architecture")
         grants = sorted(set(grants))
         tp = body.get("terminal_principals", [])
         if (not isinstance(tp, list) or len(tp) > MAX_TERMINAL_PRINCIPALS
@@ -4939,6 +4943,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                 raise CollabError(429, "workspace link limit reached for this room")
             self._link_budget(pr, room_id)
             proof, demote = self._proof_for(pr, host), None
+            if "architecture" in grants and (not primary or proof is None):
+                raise CollabError(403,"architecture requires a verified primary workspace")
             if "terminal" in grants and proof is None:
                 raise CollabError(403, "a terminal grant needs a host registered to you")
             if primary:
@@ -5007,8 +5013,10 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             grants, tp = self._grants_body(pr, room, body)
             self._link_budget(pr, room_id)
             extra = {}
-            if "terminal" in grants:
+            if "terminal" in grants or "architecture" in grants:
                 proof = self._proof_for(pr, lk["host"])
+                if "architecture" in grants and (not lk["is_primary"] or proof is None):
+                    raise CollabError(403,"architecture requires a verified primary workspace")
                 if proof is None:
                     raise CollabError(403, "a terminal grant needs a host registered to you")
                 extra["host_proof"] = proof
@@ -5022,9 +5030,8 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
 
     def graph_access(self, pr: Principal) -> dict | None:
         """Snapshot of what ``pr`` may read in the lineage graph, taken NOW under the service lock
-        (so a removal, mission unlink or link-grant change is effective on the next request).
-        A person who is a non-guest member of a room sees `room`-scoped lineage that names it; a
-        mission member sees `mission`-scoped lineage that names the mission; an event that also
+        (so a removal or link-grant change is effective on the next request).
+        A person who is a non-guest member of a room sees `room`-scoped lineage that names it. An event that also
         names a workspace additionally needs a link granting status/tabs/panes from that room.
         Guests, agents and people with no non-guest membership get ``None`` (no graph at all):
         room access never implies more than the metadata the room's links grant."""
@@ -5045,11 +5052,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         room_ws.add((rid, lk["workspace_id"]))
             if not rooms:
                 return None
-            # a mission is readable only through the room that linked it, by the people that link lists
-            room_missions = {(rid, mid) for (rid, mid), ms in self._missions.items()
-                             if rid in rooms and pr.id in ms["members"]}
-            return {"rooms": frozenset(rooms), "room_ws": frozenset(room_ws),
-                    "room_missions": frozenset(room_missions)}
+            return {"rooms":frozenset(rooms),"room_ws":frozenset(room_ws)}
 
     def graph_read(self, pr: Principal, parts: list[str], query: dict) -> dict:
         """Lineage graph read for a signed-in person. Hidden, missing and 'no graph for you' all
@@ -5107,14 +5110,12 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         if parts[:1] == ["lineage"]:
             return self._lineage_read(pr, graph, access, parts[1:], query)
         if parts == ["nodes"]:
-            # a listing is always ONE room's view (its own scope plus the missions it linked that this person
-            # belongs to), so its cost never depends on other rooms' data
+            # A listing covers only one room.
             if room_id is None:
                 raise CollabError(400, "room_id is required")
             if room_id not in access["rooms"]:
                 raise CollabError(404, "not found")
-            contexts = frozenset({("room", room_id, None), *(("mission", m, r) for r, m in access["room_missions"]
-                                                             if r == room_id)})
+            contexts = frozenset({("room", room_id, None)})
         try:
             return read_graph(graph, principal, parts, lambda name: query.get(name), contexts=contexts)
         except KeyError:
@@ -5133,8 +5134,7 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
             raise CollabError(400, "room_id is required")
         if room_id not in access["rooms"]:
             raise CollabError(404, "not found")
-        contexts = frozenset({("room", room_id, None), *(("mission", m, r) for r, m in access["room_missions"]
-                                                         if r == room_id)})
+        contexts = frozenset({("room", room_id, None)})
         principal = {"kind": "member", "id": f"user:{pr.id}", "authenticated_by": "collab", "access": access}
         since = None
         if self.replay_history == "since_join":
@@ -5192,51 +5192,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
         except ValueError as exc:
             raise CollabError(400, str(exc)) from None
         raise CollabError(404, "not found")
-
-    def list_room_missions(self, pr: Principal, room_id: str) -> dict:
-        self._require_user(pr)
-        with self._lock:
-            room, _ = self._authorize(pr, room_id, "read", "mission.list")
-            self._no_guest(pr, room)
-            return {"missions": self._missions_visible(pr, room)}
-
-    def link_mission(self, pr: Principal, room_id: str, body: dict) -> dict:
-        """Tie a room to a mission id (an opaque string from Pi). Only the listed room members see the link."""
-        self._require_user(pr)
-        with self._lock:
-            room, _ = self._authorize(pr, room_id, "invite", "mission.link")
-            mid, members = body.get("mission_id"), body.get("members", [])
-            if not isinstance(mid, str) or not _KEY_RE.fullmatch(mid):
-                raise CollabError(400, "invalid mission_id")
-            if (not isinstance(members, list) or len(members) > self.max_members_per_room
-                    or not all(isinstance(u, str) for u in members)):
-                raise CollabError(400, "members must be a list of user ids")
-            for u in members:
-                m = self._member(room, u)
-                if not m or m["role"] == "guest":
-                    raise CollabError(400, "mission members must be non-guest members of the room")
-            if (room_id, mid) in self._missions:
-                raise CollabError(409, "this mission is already linked to the room")
-            if sum(1 for r, _ in self._missions if r == room_id) >= MAX_MISSIONS_PER_ROOM:
-                raise CollabError(429, "mission link limit reached for this room")
-            self._link_budget(pr, room_id)
-            self._commit("mission_linked", self._actor(
-                pr, project_id=room["project_id"], room_id=room_id, mission_id=mid, members=sorted(set(members)),
-                action="mission.link", outcome="allowed", project_ids=[room["project_id"]], resource_id=mid))
-            return {"mission_id": mid, "room_id": room_id, "members": sorted(set(members))}
-
-    def unlink_mission(self, pr: Principal, room_id: str, mission_id: str) -> dict:
-        self._require_user(pr)
-        with self._lock:
-            room, _ = self._authorize(pr, room_id, "invite", "mission.unlink")
-            if (room_id, mission_id) not in self._missions:
-                raise CollabError(404, "not found")
-            self._link_budget(pr, room_id)
-            self._commit("mission_unlinked", self._actor(
-                pr, project_id=room["project_id"], room_id=room_id, mission_id=mission_id,
-                action="mission.unlink", outcome="allowed", project_ids=[room["project_id"]],
-                resource_id=mission_id))
-        return {"ok": True}
 
     # -- tasks (work for agents)
     def _task_status(self, t: dict) -> str:
@@ -7458,8 +7413,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         return 200, self.room_flow(pr, rid)
                     if parts[2:] == ["workspaces"]:
                         return 200, self.list_workspace_links(pr, rid)
-                    if parts[2:] == ["missions"]:
-                        return 200, self.list_room_missions(pr, rid)
                     if parts[2:] == ["architecture-links"]:
                         return 200, self.architecture_links(pr, rid)
                     if parts[2:] == ["state"]:
@@ -7614,10 +7567,6 @@ class CollabService(WorkbenchMixin, ContextMixin, AttentionMixin, FederationMixi
                         return 200, self.set_workspace_grants(pr, rid, parts[3], body)
                     if n == 5 and parts[2] == "workspaces" and parts[4] == "authorize":
                         return 200, self.authorize_workspace(pr, rid, parts[3], str(body.get("action", "")))
-                    if parts[2:] == ["missions"]:
-                        return 201, self.link_mission(pr, rid, body)
-                    if n == 5 and parts[2] == "missions" and parts[4] == "unlink":
-                        return 200, self.unlink_mission(pr, rid, parts[3])
                     if parts[2:] == ["tasks"]:
                         return 201, self.create_task(pr, rid, body)
                     if parts[2:] == ["consultations"]:

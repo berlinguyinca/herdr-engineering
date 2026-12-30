@@ -116,54 +116,13 @@ def test_a_room_that_does_not_exist_grants_nothing(fab):
         assert not visible(fab, who, "task:ghost")
 
 
-# ------------------------------------------------------------------------------ missions
-def test_mission_scope_needs_the_explicit_mission_member_list(fab):
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-1", "members": ["bob"]})
-    put(fab.feed, "task:m1", "mission", room_id=fab.room, mission_id="m-1")
-    assert visible(fab, fab.bob, "task:m1")
-    assert not visible(fab, fab.carol, "task:m1")    # room member, not a mission member
-    assert not visible(fab, fab.alice, "task:m1")    # the owner is not on the list either
-    assert not visible(fab, fab.mallory, "task:m1")
-    fab.s.unlink_mission(fab.alice, fab.room, "m-1")
-    assert not visible(fab, fab.bob, "task:m1")
-    # an unlinked mission id names nobody
-    put(fab.feed, "task:m2", "mission", room_id=fab.room, mission_id="m-unlinked")
-    assert not visible(fab, fab.bob, "task:m2")
-
-
-def test_losing_the_room_ends_mission_visibility(fab):
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-1", "members": ["bob"]})
-    put(fab.feed, "task:m1", "mission", room_id=fab.room, mission_id="m-1")
-    fab.s.remove_member(fab.alice, fab.room, "bob")
-    assert not visible(fab, fab.bob, "task:m1")
-
-
-def test_a_mission_id_linked_in_two_rooms_stays_bound_to_each_room(fab):
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-1", "members": ["bob"]})
-    fab.s.link_mission(fab.alice, fab.room2, {"mission_id": "m-1", "members": ["alice"]})
-    put(fab.feed, "task:m1", "mission", room_id=fab.room, mission_id="m-1")
-    put(fab.feed, "task:m2", "mission", room_id=fab.room2, mission_id="m-1")
-    assert visible(fab, fab.bob, "task:m1") and not visible(fab, fab.bob, "task:m2")
-    assert visible(fab, fab.alice, "task:m2") and not visible(fab, fab.alice, "task:m1")   # not on room 1's list
-    assert not visible(fab, fab.carol, "task:m1")
-
-
-def test_a_mission_id_linked_by_someone_elses_room_grants_nothing(fab):
-    """Review M1: any room owner can link any mission id; the label is bound to the linking room."""
-    put(fab.feed, "task:secret", "mission", room_id=fab.room, mission_id="m-secret")
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-secret", "members": ["bob"]})
-    assert visible(fab, fab.bob, "task:secret") and not visible(fab, fab.mallory, "task:secret")
-    pid = fab.s.create_project(fab.mallory, {"name": "evil"})["project_id"]
-    rid = fab.s.create_room(fab.mallory, pid, {"name": "evil"})["room_id"]
-    fab.s.link_mission(fab.mallory, rid, {"mission_id": "m-secret", "members": ["mallory"]})
-    assert not visible(fab, fab.mallory, "task:secret")
-    # her own room can only ever see events that name HER room
-    put(fab.feed, "task:hers", "mission", room_id=rid, mission_id="m-secret")
-    assert visible(fab, fab.mallory, "task:hers") and not visible(fab, fab.bob, "task:hers")
-    # a mission event without a room is the bare operator-only scope
-    put(fab.feed, "task:norom", "mission", mission_id="m-secret")
-    assert not visible(fab, fab.bob, "task:norom") and not visible(fab, fab.mallory, "task:norom")
-    assert fab.repo.graph.get_node(OPERATOR, "task:norom")["node"]["visibility_scope"] == "mission"
+@pytest.mark.parametrize("who",["alice","bob","carol","dave","mallory"])
+def test_retired_parent_context_never_grants_lineage_to_members_or_outsiders(fab,who):
+    for name,room in [("first",fab.room),("other",fab.room2),("bare",None)]:
+        put(fab.feed, "task:"+name,"mission",room_id=room,mission_id="m-1")
+        assert not visible(fab,getattr(fab,who),"task:"+name)
+    link(fab,ws="m-1")
+    assert not visible(fab,getattr(fab,who),"task:first")
 
 
 # ---------------------------------------------------------------------- workspace links
@@ -189,12 +148,11 @@ def test_an_event_naming_a_workspace_needs_a_viewing_link_from_that_room(fab):
     assert not visible(fab, fab.bob, "task:w1")
 
 
-def test_mission_events_with_a_workspace_need_the_mission_room_link(fab):
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-1", "members": ["bob"]})
+def test_retired_events_with_a_workspace_remain_invisible(fab):
     put(fab.feed, "task:mw", "mission", room_id=fab.room, mission_id="m-1", workspace_id="ws-1")
     assert not visible(fab, fab.bob, "task:mw")
     link(fab, ws="ws-1")
-    assert visible(fab, fab.bob, "task:mw")
+    assert not visible(fab, fab.bob, "task:mw")
 
 
 # --------------------------------------------------------------------- graph-level rules
@@ -320,12 +278,12 @@ def test_the_keyed_fabric_api_is_unchanged_for_room_scopes(fab):
 # ----------------------------------------------------------------- rebuild == live
 def test_rebuild_equals_live_for_every_reader_across_grant_and_revoke(fab):
     f = fab.feed
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-1", "members": ["bob"]})
     link(fab, ws="ws-1")
     put(f, "task:org", "org")
     put(f, "task:r1", "room", room_id=fab.room)
     put(f, "task:r2", "room", room_id=fab.room2)
-    put(f, "task:m1", "mission", room_id=fab.room, mission_id="m-1")
+    narrow = link(fab,ws="ws-only")
+    put(f,"task:m1","room",room_id=fab.room,workspace_id="ws-only")
     put(f, "task:w1", "room", room_id=fab.room, workspace_id="ws-1")
     put(f, "task:w2", "room", room_id=fab.room, workspace_id="ws-2")
     put(f, "task:x", "room", room_id=fab.room)
@@ -378,14 +336,14 @@ def test_rebuild_equals_live_for_every_reader_across_grant_and_revoke(fab):
     first = same("initial")
     # the matrix is not vacuous: members see some of it, others none
     assert first["bob", "task:r1"] != 404 and first["mallory", "task:r1"] == 404
-    assert first["bob", "task:m1"] != 404 and first["carol", "task:m1"] == 404
+    assert first["bob", "task:m1"] != 404 and first["dave", "task:m1"] == 404
     assert first["bob", "task:w1"] != 404 and first["bob", "task:w2"] == 404
     assert first["bob", "task:x"] == 404 and first["bob", "task:r2"] == 404
     assert first["bob", "list", fab.room] != 404 and first["mallory", "list", fab.room] == 404
     # membership changes flow through both projections identically
     fab.s.add_member(fab.alice, fab.room, {"user_id": "mallory", "role": "viewer"})
     fab.s.remove_member(fab.alice, fab.room, "carol")
-    fab.s.unlink_mission(fab.alice, fab.room, "m-1")
+    fab.s.unlink_workspace(fab.alice,fab.room,narrow["link_id"])
     changed = same("after grant/revoke")
     assert changed["mallory", "task:r1"] != 404 and changed["carol", "task:r1"] == 404
     assert changed["bob", "task:m1"] == 404
@@ -487,15 +445,15 @@ def test_the_label_meet_is_a_semilattice_and_never_widens_anyone():
 
 
 # ------------------------------------------------------------------------- listing one room
-def test_listing_agents_is_scoped_to_one_room_and_its_missions(fab):
+def test_listing_agents_is_scoped_to_one_room_and_its_workspaces(fab):
     f = fab.feed
-    fab.s.link_mission(fab.alice, fab.room, {"mission_id": "m-1", "members": ["bob"]})
     put(f, "agent:lead", "room", room_id=fab.room)
-    put(f, "agent:kid", "mission", room_id=fab.room, mission_id="m-1")                   # a mission-scoped event, bound to the room that linked it
+    narrow = link(fab,ws="ws-agent")
+    put(f,"agent:kid","room",room_id=fab.room,workspace_id="ws-agent")
     put(f, "agent:elsewhere", "room", room_id=fab.room2)
     put(f, "agent:fleet", "org")
     put(f, "agent:bare", "room")
-    f.edge("spawn", "agent:lead", "agent:kid", scope="mission", room_id=fab.room, mission_id="m-1", nodes=False)
+    f.edge("spawn", "agent:lead", "agent:kid", scope="room", room_id=fab.room, workspace_id="ws-agent", nodes=False)
     f.edge("spawn", "agent:lead", "agent:elsewhere", scope="room", room_id=fab.room2, nodes=False)
 
     def listing(who, room=None):
@@ -505,8 +463,7 @@ def test_listing_agents_is_scoped_to_one_room_and_its_missions(fab):
     bob = listing(fab.bob, fab.room)
     assert ids(bob) == {"agent:lead", "agent:kid"}
     assert [(e["from_id"], e["to_id"]) for e in bob["edges"]] == [("agent:lead", "agent:kid")]
-    # carol is in the room but not on the mission list: only the room's own agents
-    assert ids(listing(fab.carol, fab.room)) == {"agent:lead"}
+    assert ids(listing(fab.carol, fab.room)) == {"agent:lead","agent:kid"}
     # alice belongs to both rooms; asking for room2 gives room2's agents only, and no org or bare ones
     assert ids(listing(fab.alice, fab.room2)) == {"agent:elsewhere"}
     with pytest.raises(CollabError) as e:
@@ -526,8 +483,8 @@ def test_listing_agents_is_scoped_to_one_room_and_its_missions(fab):
     g = fab.repo.graph
     assert ids(g.list_nodes(OPERATOR, "agent")) == {"agent:lead", "agent:kid", "agent:elsewhere", "agent:fleet", "agent:bare"}
     assert ids(g.list_nodes(VIEWER, "agent")) == {"agent:fleet"}
-    # revoking the mission list takes the mission's agents out of the next listing
-    fab.s.unlink_mission(fab.alice, fab.room, "m-1")
+    # Revocation takes effect on the very next listing.
+    fab.s.unlink_workspace(fab.alice,fab.room,narrow["link_id"])
     assert ids(listing(fab.bob, fab.room)) == {"agent:lead"}
 
 

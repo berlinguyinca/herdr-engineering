@@ -331,8 +331,8 @@ def _ctx_visible(principal: dict, label: tuple) -> bool:
     scope, cid, rid, wss = label
     if scope == "room":
         return cid in access["rooms"] and all((cid, w) in access["room_ws"] for w in wss)
-    # a mission is readable through THE room that linked it, and only by the people that link lists
-    return (rid, cid) in access["room_missions"] and all((rid, w) in access["room_ws"] for w in wss)
+    # Room membership cannot revive a retired scope.
+    return False
 
 
 def _widen_labels(cur: tuple, label) -> tuple:

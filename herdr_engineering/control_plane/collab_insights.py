@@ -46,7 +46,7 @@ SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 MAX_EVIDENCE_PER_TASK = 8
 MAX_LINKED_PRS = 10
 MAX_TASKS_SHOWN = 300
-MAX_MISSION_GROUPS = 40
+
 MAX_LABEL = 160
 _CTRL = re.compile("[\x00-\x1f\x7f-\x9f​-‏ -‮⁠-⁩﻿]")
 METHOD = "completion_interval_quantiles_v1"
@@ -85,10 +85,8 @@ def suppressed(k: int) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------- the snapshot
-def take_snapshot(graph, reader: dict, contexts: frozenset, since: float | None, *, max_pages: int,
-                  mission_ctxs: list[tuple]) -> dict:
-    """What ``reader`` may see of one room: nodes, live edges, per-node timeline lanes and edge markers, and which
-    visible tasks belong to which linked mission. Every call below is the reader-filtered read T09 built; a page
+def take_snapshot(graph, reader: dict, contexts: frozenset, since: float | None, *, max_pages: int) -> dict:
+    """What ``reader`` may see of one room: nodes, live edges, per-node timeline lanes and edge markers, and task evidence. Every call below is the reader-filtered read T09 built; a page
     boundary hands the projection lock back, and ``reason`` names the budget that cut the read short (it counts only
     the reader's own visible items, never hidden ones)."""
     nodes: dict[str, dict] = {}
@@ -114,17 +112,9 @@ def take_snapshot(graph, reader: dict, contexts: frozenset, since: float | None,
     else:
         reason = reason or "page_limit"
     tl = graph.room_timeline(reader, contexts, since=since)
-    missions: dict[str, set] = {}
-    if len(mission_ctxs) > MAX_MISSION_GROUPS:
-        reason = reason or "mission_limit"
-    for ctx in mission_ctxs[:MAX_MISSION_GROUPS]:
-        got = graph.list_nodes(reader, "task", contexts=frozenset({ctx}), limit=MAX_NODES)
-        missions[ctx[1]] = {n["id"] for n in got["nodes"]}
-        if got["truncated"]:
-            reason = reason or "mission_listing"
     return {"nodes": nodes, "edges": list(edges.values()), "reason": reason,
             "lanes": {lane["node_id"]: lane for lane in tl["lanes"]}, "markers": tl["markers"],
-            "timeline_reason": tl["truncated_reason"], "missions": missions,
+            "timeline_reason": tl["truncated_reason"],
             "as_of": tl["as_of"], "range": tl["range"]}
 
 
@@ -351,16 +341,8 @@ def evidence_time(task: dict, snap: dict, writers: frozenset, room_id: str) -> f
 
 
 # ----------------------------------------------------------------------------------------------- progress
-def _group_label(mid: str, snap: dict) -> str | None:
-    for cand in (f"mission:{mid}", mid):
-        n = snap["nodes"].get(cand)
-        if n and n.get("label"):
-            return clip(n["label"])
-    return None
-
-
 def progress(snap: dict, cfg: dict, room_id: str, now: float, quorum=None, *, keep_rows: bool = False) -> dict:
-    """Room and per-milestone (linked mission) progress from evidence only, with an explicit, labelled estimate."""
+    """Room progress from evidence only, with an explicit, labelled estimate."""
     writers = frozenset(cfg["evidence_writers"])
     k = cfg["eta_min_samples"]
     # service-generated delegation tasks are bookkeeping of the room's own service, not work items: they are reported
@@ -385,14 +367,6 @@ def progress(snap: dict, cfg: dict, room_id: str, now: float, quorum=None, *, ke
         t["evidence_at"] = evidence_time(t, snap, writers, room_id) if t["stage"] == "complete" else None
         lane = snap["lanes"].get(t["task_id"])
         t["started_at"] = epoch(lane["first_at"]) if lane else None
-    where = {}
-    for mid, ids in snap["missions"].items():
-        for i in ids:
-            where.setdefault(i, mid)
-    groups: dict[str | None, list[dict]] = {}
-    for t in tasks:
-        groups.setdefault(where.get(t["task_id"]), []).append(t)
-
     def summarize(rows: list[dict]) -> dict:
         counted = [t for t in rows if not t["excluded"]]
         done = sum(1 for t in counted if t["stage"] == "complete")
@@ -418,16 +392,6 @@ def progress(snap: dict, cfg: dict, room_id: str, now: float, quorum=None, *, ke
         return sorted(t["evidence_at"] for t in rows if t["evidence_at"] is not None and not t["excluded"])
     pool = _times(tasks)
     out_groups = []
-    for mid in sorted(g for g in groups if g is not None):
-        rows = groups[mid]
-        g = {"milestone": f"mission:{mid}", "label": _group_label(mid, snap), **summarize(rows)}
-        g["estimate"] = estimate(_times(rows), g["tasks"] - g["complete"], k, now, cfg, snap, summary=g)
-        out_groups.append(g)
-    room_rows = groups.get(None, [])
-    if room_rows and out_groups:
-        out_groups.append({"milestone": "room", "label": "Not tied to a mission", **summarize(room_rows)})
-        out_groups[-1]["estimate"] = estimate(_times(room_rows), out_groups[-1]["tasks"] - out_groups[-1]["complete"], k, now,
-                                              cfg, snap, summary=out_groups[-1])
     all_summary["estimate"] = estimate(pool, all_summary["tasks"] - all_summary["complete"], k, now, cfg, snap, summary=all_summary)
     by_stage = {"complete": 0, "verified": 1, "none": 2}
     shown = sorted(tasks, key=lambda t: (by_stage[t["stage"]], t["task_id"]))[:MAX_TASKS_SHOWN]
@@ -611,10 +575,10 @@ def analytics_of(snap: dict, cfg: dict, room_id: str, now: float, quorum=None) -
         if n["node_type"] == "task":
             s = clip(n.get("state"), 32) or "unknown"
             mix[s] = mix.get(s, 0) + 1
-    by_mission = []
+    by_milestone = []
     small = []
     for g in prog["milestones"]:
-        (by_mission if g["tasks"] >= k else small).append(g)
+        (by_milestone if g["tasks"] >= k else small).append(g)
     return {
         "scope": {"room_id": room_id, "reader_view_only": True, "per_person_metrics": False,
                   "min_group_size": k, "note": "Computed only from items you can see now. Nothing is broken down by person or agent."},
@@ -631,7 +595,7 @@ def analytics_of(snap: dict, cfg: dict, room_id: str, now: float, quorum=None) -
         "completion": {"complete": prog["room"]["complete"], "of": prog["room"]["tasks"], "status": prog["room"]["status"]},
         "state_mix": _merge_small(mix, k),
         "milestones": [{"milestone": g["milestone"], "label": g["label"], "tasks": g["tasks"], "complete": g["complete"],
-                        "completion": g["completion"]} for g in by_mission],
+                        "completion": g["completion"]} for g in by_milestone],
         "milestones_small_groups_hidden": bool(small),
         "cost": ({"self_reported": True, "currency": "USD", "reporting_nodes": reporters, "of_nodes": eligible,
                   "usd": round(spend, 4), "tokens": tokens} if reporters >= k else

@@ -267,7 +267,7 @@ def test_non_safety_writes_stop_before_safety_writes_and_the_tiers_are_ordered()
     assert bulk < ordinary < safety == 1000
     assert "message" in BULK_EVENTS and not (BULK_EVENTS & SAFETY_EVENTS)
     assert SAFETY_EVENTS == {"member_removed", "agent_revoked", "user_decided", "join_token_revoked", "xlink_revoked",
-                             "workspace_unlinked", "mission_unlinked", "agent_grant_revoked",
+                             "workspace_unlinked", "agent_grant_revoked",
                              "helpers_paused", "helper_cancelled", "egress_removed",
                              "federation_share_revoked", "federation_peer_disabled",      # ADR-0008 P2
                              "team_detached",                                              # team rooms slice 1
@@ -325,9 +325,9 @@ def _flow_workspace(w):
     return lambda: w.s.unlink_workspace(w.alice, w.room, lk["link_id"])
 
 
-def _flow_mission(w):
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-1", "host": "bender"})
-    return lambda: w.s.unlink_mission(w.alice, w.room, "m-1")
+def _flow_secondary_workspace(w):
+    lid = w.s.link_workspace(w.alice,w.room,{"workspace_id":"secondary","host":"bender"})["link_id"]
+    return lambda: w.s.unlink_workspace(w.alice,w.room,lid)
 
 
 def _flow_role(w):
@@ -352,7 +352,7 @@ def _flow_team(w):
 
 
 @pytest.mark.parametrize("flow", [_flow_member, _flow_agent, _flow_external, _flow_join_token, _flow_workspace,
-                                  _flow_mission, _flow_team, _flow_role])
+                                  _flow_secondary_workspace, _flow_team, _flow_role])
 def test_every_revoke_flow_completes_on_a_log_that_refuses_ordinary_writes(w, flow):
     revoke = flow(w)
     _at_the_ordinary_limit(w.s)
@@ -897,7 +897,7 @@ def test_presence_flips_are_logged_while_the_log_has_room(w, svc):
 
 
 def test_create_then_revoke_cycles_cannot_drain_the_reserve(w, svc):
-    """The audit's a3 probe: a user links missions (ordinary) up to the limit, then unlinks them (safety)."""
+    """The audit's a3 probe: a user links workspaces (ordinary) up to the limit, then unlinks them (safety)."""
     s = w.s
     s.max_log_events = 400
     base = s._outstanding()
@@ -908,8 +908,8 @@ def test_create_then_revoke_cycles_cannot_drain_the_reserve(w, svc):
     try:
         while True:
             r = rooms[i % 10]
-            s.link_mission(m, r, {"mission_id": f"m{i}", "host": "bender"})
-            linked.append((r, f"m{i}"))
+            lid=s.link_workspace(m,r,{"workspace_id":f"w{i}","host":"bender"})["link_id"]
+            linked.append((r,lid))
             i += 1
             if i % 40 == 0:
                 s.clock.t += 3700
@@ -917,7 +917,7 @@ def test_create_then_revoke_cycles_cannot_drain_the_reserve(w, svc):
         assert exc.status == 503
     assert linked
     for k, (r, mid) in enumerate(linked):
-        s.unlink_mission(m, r, mid)
+        s.unlink_workspace(m,r,mid)
         if k % 40 == 0:
             s.clock.t += 3700
     assert len(s._log) <= s.max_log_events - s.max_log_events // 20          # the reserve was not touched
@@ -930,9 +930,10 @@ def test_a_full_set_of_outstanding_creations_still_leaves_room_to_revoke_each_of
     s.max_log_events = 300
     base = s._outstanding()
     n = 0
+    links = []
     try:
         while True:
-            s.link_mission(w.alice, w.room, {"mission_id": f"mm{n}", "host": "bender"})
+            links.append(s.link_workspace(w.alice,w.room,{"workspace_id":f"w{n}","host":"bender"})["link_id"])
             n += 1
             if n % 40 == 0:
                 s.clock.t += 3700
@@ -940,7 +941,7 @@ def test_a_full_set_of_outstanding_creations_still_leaves_room_to_revoke_each_of
         pass
     assert n > 0 and len(s._log) + s._outstanding() <= s.max_log_events
     for k in range(n):
-        s.unlink_mission(w.alice, w.room, f"mm{k}")
+        s.unlink_workspace(w.alice,w.room,links[k])
         if k % 40 == 0:
             s.clock.t += 3700
     assert s._outstanding() == base

@@ -53,7 +53,7 @@ def _each_safety_emitter(w):
     ext2, _, _ = enroll(w, label="two")
     tok = s.create_join_token(w.alice, {"harness_type": "x", "name_prefix": "f", "count": 2})
     inv2 = s.create_external_invite(w.alice, w.room, {"label": "open"})
-    s.link_mission(w.alice, w.room, {"mission_id": "m1", "host": "bender"})
+    another = s.link_workspace(w.alice,w.room,{"workspace_id":"secondary","host":"bender"})
     ws = link(w)
     gid = w.agent("bob", name="granted")[1]["agent_id"]
     return [
@@ -64,7 +64,7 @@ def _each_safety_emitter(w):
         ("revoke_external_invite", lambda: s.revoke_external_invite(w.alice, w.room, inv2["invite_id"])),
         ("remove_member", lambda: s.remove_member(w.alice, w.room, "carol")),
         ("remove_agent_from_room", lambda: s.remove_agent_from_room(w.alice, w.room, gid)),
-        ("unlink_mission", lambda: s.unlink_mission(w.alice, w.room, "m1")),
+        ("unlink_secondary", lambda: s.unlink_workspace(w.alice,w.room,another["link_id"])),
         ("unlink_workspace", lambda: s.unlink_workspace(w.alice, w.room, ws["link_id"])),
     ], inv
 
@@ -141,10 +141,10 @@ def test_outstanding_revocations_always_equal_what_exists_in_state(w):
     s.revoke_join_token(w.alice, tok2["join_id"])
     assert now()["join"] == base["join"]
 
-    s.link_mission(w.alice, w.room, {"mission_id": "mm", "host": "bender"})
-    assert now()["mission"] == base["mission"] + 1
-    s.unlink_mission(w.alice, w.room, "mm")
-    assert now()["mission"] == base["mission"]
+    another = s.link_workspace(w.alice,w.room,{"workspace_id":"secondary","host":"bender"})
+    assert now()["workspace"] == base["workspace"] + 1
+    s.unlink_workspace(w.alice,w.room,another["link_id"])
+    assert now()["workspace"] == base["workspace"]
     assert s._outstanding() == sum(now().values())
 
 
@@ -193,7 +193,7 @@ def test_fuzz_revoking_everything_is_never_refused(w, seed):
     s.guest_ttl = 600.0
     pid = s.create_project(w.mallory, {"name": "f"})["project_id"]
     rooms = [s.create_room(w.mallory, pid, {"name": f"r{i}"})["room_id"] for i in range(4)]
-    tokens, agents, members, missions = [], [], [], []
+    tokens, agents, members, links = [], [], [], []
     for step in range(400):
         op = rnd.randrange(8)
         try:
@@ -211,8 +211,8 @@ def test_fuzz_revoking_everything_is_never_refused(w, seed):
             elif op == 3:
                 m = f"m{step}"
                 r = rnd.choice(rooms)
-                s.link_mission(w.mallory, r, {"mission_id": m, "host": "bender"})
-                missions.append((r, m))
+                lid = s.link_workspace(w.mallory,r,{"workspace_id":m,"host":"bender"})["link_id"]
+                links.append((r,lid))
             elif op == 4:
                 s.clock.t += rnd.choice([30, 700, 3700])
             elif op == 5 and agents:
@@ -227,9 +227,9 @@ def test_fuzz_revoking_everything_is_never_refused(w, seed):
     for r, u in members:
         if u in s._rooms[r]["members"]:
             s.remove_member(w.mallory, r, u)
-    for r, m in missions:
-        if (r, m) in s._missions:
-            s.unlink_mission(w.mallory, r, m)
+    for r, m in links:
+        if m in s._links:
+            s.unlink_workspace(w.mallory,r,m)
     for a in agents:
         s.revoke_agent(w.mallory, a)
     for j, _ in tokens:
@@ -247,7 +247,7 @@ def test_a_creation_is_admitted_only_if_its_own_revocation_still_fits(w, cap):
     n, end = 0, None
     try:
         while True:
-            s.link_mission(w.alice, rooms[n % 8], {"mission_id": f"q{n}", "host": "bender"})
+            s.link_workspace(w.alice, rooms[n % 8], {"workspace_id": f"q{n}", "host": "bender"})
             n += 1
             if n % 40 == 0:
                 s.clock.t += 3700
