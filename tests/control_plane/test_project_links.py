@@ -477,3 +477,17 @@ def test_unresolved_absolute_origin_never_inherits_inventory():
         view["pipelines"]["org/frontend"][0]["forge_url"] = bad
         run = annotate_ci(view, repo)["pipelines"]["org/frontend"][0]
         assert not run["related_sessions"] and run["repository_identity_conflict"]
+
+
+def test_display_name_neither_overrides_nor_supplies_a_repository_identity():
+    from herdr_engineering.control_plane.project_links import _identity
+
+    qualified = {"repository_id": "github.com/example/fixture", "repository": "fixture"}
+    assert _identity(qualified) == "github.com/example/fixture"
+    assert _identity({**qualified, "repository": "another name"}) == "github.com/example/fixture"
+    # A name alone, or next to a bare forge host, is still not an identity.
+    assert _identity({"repository": "fixture"}) is None
+    assert _identity({"repository": "fixture", "forge_host": "github.com"}) is None
+    # Anything that does claim an owner or a forge must still agree.
+    for claim in ("other/fixture", "https://git.example.com/example/fixture", "https://github.com", "/fixture", ".."):
+        assert _identity({**qualified, "repository": claim}) is None, claim

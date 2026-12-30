@@ -146,6 +146,12 @@ def _qualified(value, host):
     return len(parts) >= 3 and (parts[0].lower() == host or _origin(parts[0]) == host)
 
 
+def _display_name(value):
+    """A single path segment names a repository for people; it claims no owner or forge."""
+    return (isinstance(value, str) and value.strip() not in {"", ".", ".."}
+            and not re.search(r"[/\\:@?#\x00-\x1f]", value.strip()))
+
+
 def _identities(record, *, inventory=None):
     result = set()
     if record.get("repository_identity_conflict"):
@@ -196,6 +202,8 @@ def _identities(record, *, inventory=None):
         if field == "repository_id" and anchor and value == anchor and record.get("repository_id_format") == "canonical-v1":
             result.add(anchor)
             continue
+        if field == "repository" and anchor and _display_name(value):
+            continue  # the qualified fields already settled the identity
         if isinstance(value,str) and value.strip().startswith("/"):
             value = _forge_link(value,host,anchor)
         elif (field == "repository_id" and host and transports and isinstance(value, str)
