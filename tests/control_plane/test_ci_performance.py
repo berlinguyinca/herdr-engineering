@@ -306,3 +306,16 @@ def test_failed_provider_executions_cannot_supply_regression_baseline():
     assert trend['baseline']['sample_count'] == 0
     assert trend['baseline']['p95'] is None
     assert repo.ci_performance(days=7)['alerts'] == []
+
+
+def test_performance_never_reinstates_a_session_link_after_a_forge_conflict():
+    from herdr_engineering.control_plane.ci_performance import annotate_performance
+
+    repo = ControlPlaneRepo(now=lambda: NOW)
+    inventory = [{"id":17, "repository":"org/app", "forge_url":"https://github.com/org/app"}]
+    repo.upsert_session("s", repository_id="github.com/org/app", commit_sha="a"*40)
+    repo.observe_ci_pipeline(dict(repository="org/app",provider_repo_id=17,run_number=1,
+                                  branch="main",revision="a"*40,forge_url="https://gitlab.com/org/app"))
+    ingest(repo,cache())
+    result = annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory, {})
+    assert result["cache_groups"][0]["related_sessions"] == []

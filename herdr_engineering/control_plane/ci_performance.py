@@ -149,13 +149,15 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
     for row in pipelines:
         by_run[(row.get('repository'), row.get('run_number'))].append(row)
     identity_fields = ('provider_repo_id', 'provider_url', 'repository_id', 'forge_host',
-                       'project_id', 'revision', 'related_sessions')
+                       'project_id', 'revision', 'related_sessions', 'repository_identity_conflict')
     samples = []
     for original in records:
         row = copy.deepcopy(original)
         candidates = by_run.get((row.get('repository'), row.get('run_number')), [])
         if len(candidates) == 1:
             for field in identity_fields:
+                if field == "repository_identity_conflict" and row.get(field):
+                    continue
                 if field in candidates[0]:
                     row[field] = candidates[0][field]
         cache = row['record_type'] == 'cache-operation-v1'

@@ -215,7 +215,10 @@ def annotate_ci(view, repo, *, repository_languages=None):
             forge_identity = canonical_repository(row.get("forge_url"), forge_host=row.get("forge_host"))
             context = re.fullmatch(r"(github\.com/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/(?:[a-f0-9]{40}|[a-f0-9]{64}))", forge_identity or "")
             row_identities = _identities({**row, "forge_url": context.group(1)} if context else row)
-            matched_record = record if not row_identities or row_identities == {identity} else {}
+            if identity and row_identities and row_identities != {identity}:
+                row["repository_identity_conflict"] = True
+            matched_record = record if not row.get("repository_identity_conflict") and (
+                not row_identities or row_identities == {identity}) else {}
             row.update(language=matched_record.get("language"),
                        language_source=matched_record.get("language_source", "unknown"))
             if record:
