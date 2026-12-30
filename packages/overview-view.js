@@ -533,7 +533,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     // The activity endpoint applies visibility checks after limiting rows.
     // A partial page can lose all previous event IDs just like a full page.
     if (states.activity?.error) return true;
-    if (!states.activity?.loaded) return false;
+    if (!states.activity?.loaded) return Boolean(weeklyAbort || states.weekly?.loaded);
     const previous = new Set(records(data.events).map(eventKey).filter(Boolean));
     return (previous.size > 0 || events.length > 0) && !records(events).some(e=>previous.has(eventKey(e)));
   }
@@ -562,7 +562,13 @@ export function mountOverview(container, client, { freshness = () => null, workC
     }
     return found;
   }
-  let reconcileHistory = false;
+  let reconcileHistory = false, baselineTimer=null;
+  function afterSessionSnapshot() {
+    if (states.activity?.loaded || states.activity?.error || states.weekly || !workCenter) return loadWeekly();
+    // Let the first feed establish an overlap baseline. A slow feed must
+    // neither block the card indefinitely nor leave a gap when it arrives.
+    if (baselineTimer===null) baselineTimer=setTimeout(()=>loadWeekly(),750);
+  }
   const polling = createResourcePoller({ attention: sources.attention, ...sources }, {
     apply(key, response) {
       const field={activity:'events'}[key] || key;
@@ -577,12 +583,13 @@ export function mountOverview(container, client, { freshness = () => null, workC
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
-      if (missedActivity || (newFinish && !weeklyAbort && hasUnrecordedFinish())) loadWeekly();
-      if (refreshHistory) {reconcileHistory=false;loadWeekly();}
+      if ((key==='activity' && baselineTimer!==null) || missedActivity || (newFinish && !weeklyAbort && hasUnrecordedFinish())) loadWeekly();
+      if (refreshHistory) {reconcileHistory=false;afterSessionSnapshot();}
       chip.ok(key); draw();
     },
     onError(key, error) {
       if (key==='sessions') reconcileHistory=true;
+      if (key==='activity' && baselineTimer!==null) loadWeekly();
       const detail = requestErrorDetail(error);
       states[key]={...states[key],error:`Could not refresh: ${detail}`};
       chip.fail(key,/too many requests|rate.?limit|429/i.test(detail)?`${SOURCE_LABELS[key]} rate limited`:`${SOURCE_LABELS[key]}: ${String(detail).split(/\s*·\s*Request\b/)[0].slice(0,80)}`); draw();
@@ -626,6 +633,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   let weeklyAbort=null, weeklyPending=false, retryHistoryAt=Infinity;
   async function loadWeekly(windowChanged=false) {
     if(disposed || !states.sessions?.loaded || !workCenter || typeof client.weeklyEvents!=='function')return;
+    clearTimeout(baselineTimer);baselineTimer=null;
     if(weeklyAbort && !windowChanged){weeklyPending=true;return;}
     weeklyAbort?.abort();
     const controller=new AbortController();
@@ -659,5 +667,5 @@ export function mountOverview(container, client, { freshness = () => null, workC
     }
   }
   document.addEventListener('visibilitychange',visibility);visibility();
-  return {refresh,dispose(){disposed=true;weeklyAbort?.abort();clearInterval(clock);polling.dispose();document.removeEventListener('visibilitychange',visibility);}};
+  return {refresh,dispose(){disposed=true;clearTimeout(baselineTimer);weeklyAbort?.abort();clearInterval(clock);polling.dispose();document.removeEventListener('visibilitychange',visibility);}};
 }

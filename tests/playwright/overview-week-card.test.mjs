@@ -87,6 +87,7 @@ test('G1: one weekly-events read per load feeds Started/Finished; partial shows 
  await boot(page,base,'/overview',h);
  await page.locator(`${card} .wk-row`).first().waitFor({timeout:8000});
  await until(async()=>/history from/.test(await page.locator(card).innerText()),'history badge');
+ await page.clock.runFor(750); // Allow the live metric animation to reach the reported count.
  const started=page.locator(`${card} .wk-metric`,{hasText:'Started'});
  assert.match(await started.innerText(),/^3\s/);                                   // Three distinct starts in the supplied window.
  assert.match(await started.innerText(),/at least 3 \(partial\) · history from 2025-12-01/);
@@ -331,6 +332,8 @@ test('a delayed first activity response can reveal a finish missing from the ini
   if(p===WEEKLY)return {events:++calls===1?[]:[ev('finished','beast/s-1','2025-12-31T12:00:00Z',{entity_id:'s-1',host_id:'beast',evidence:{ref:'stop'}})],coverage:{complete:false,horizon:'2025-12-01T12:00:00Z'}};
   return rawHandler(p,url);
  }));
+ await page.locator(`${card} .wk-row`).first().waitFor();
+ await page.clock.runFor(1000);
  await until(async()=>/history from/.test(await page.locator(card).innerText()),'initial history');
  release();
  await until(()=>calls===2,'reconcile first activity response',2000);
@@ -353,4 +356,24 @@ for (const size of [0,3,50]) test('a disjoint activity page ('+size+' visible ev
  await until(()=>histories===2,'rolling activity page',2000);
  await page.clock.runFor(15000);
  assert.equal(histories,2);
+}));
+
+test('a delayed initial feed with unrelated events reconciles once after history',async()=>withPage(async(page,base)=>{
+ let calls=0,release;
+ const waiting=new Promise(resolve=>{release=resolve});
+ await boot(page,base,'/overview',withFlag(async(p,url)=>{
+  if(p==='/api/v1/activity'){
+   await waiting;
+   return {events:[{actor:{id:'other'},event_id:'tick',entity_type:'host',event_type:'HostHeartbeat'}]};
+  }
+  if(p===WEEKLY){calls++;return weeklyBody();}
+  return rawHandler(p,url);
+ }));
+ await page.locator(`${card} .wk-row`).first().waitFor();
+ await page.clock.runFor(1000);
+ await until(async()=>/history from/.test(await page.locator(card).innerText()),'initial weekly read');
+ release();
+ await until(()=>calls===2,'first activity baseline',2000);
+ await page.clock.runFor(15000);
+ assert.equal(calls,2);
 }));
