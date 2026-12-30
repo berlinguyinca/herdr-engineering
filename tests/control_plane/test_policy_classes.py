@@ -1821,3 +1821,25 @@ def test_both_ledger_readers_and_view_agree_on_sub_float_retained_gap():
         assert not pc.evaluate([policy], request(), at=T0, spend=reader).may_run_without_a_card
         view = pc.class_view(policy, spend=reader(policy.name, at=T0, since=T0), at=T0)
         assert view["remaining"] is None
+
+
+@pytest.mark.parametrize("field", ["projects", "milestones"])
+def test_widen_empty_scope_to_first_context(field):
+    policy = make(scope=pc.Scope())
+    changed = pc.widen(
+        policy, "scope", {field: ["first"]}, actor="operator", at=T0, reason="enable first target"
+    )
+    assert changed.scope.covers(field[:-1], "first")
+
+
+def test_widen_counts_distinct_targets_at_limit():
+    original = tuple(f"org/app{i}" for i in range(pc.MAX_ENTRIES - 1))
+    changed = pc.widen(
+        make(scope=pc.Scope(repos=original)),
+        "scope",
+        {"repos": [original[0], "org/new"]},
+        actor="operator",
+        at=T0,
+        reason="last target",
+    )
+    assert changed.scope.repos == (*original, "org/new")

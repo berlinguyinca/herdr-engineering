@@ -940,7 +940,12 @@ def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ..
     for name, entries in raw.items():
         added = _entries(entries, f"scope.{name}", _GLOB)
         existing = getattr(policy.scope, name)
-        if name in ("projects", "milestones") and added and not existing:
+        if (
+            name in ("projects", "milestones")
+            and added
+            and not existing
+            and any(getattr(policy.scope, key) for key in SCOPE_FIELDS)
+        ):
             explicit = policy.project if name == "projects" else policy.milestone
             if not explicit or not _glob_hits(added, explicit):
                 raise PolicyClassError(
@@ -948,7 +953,7 @@ def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ..
                 )
         if added and all(a in existing for a in added):
             raise PolicyClassError(f"scope.{name} may only be widened, not narrowed")
-        if len(existing) + len(added) > MAX_ENTRIES:
+        if len(set(existing).union(added)) > MAX_ENTRIES:
             raise PolicyClassError(f"scope.{name} may hold at most {MAX_ENTRIES} entries")
         out[name] = added
     return out
