@@ -9,8 +9,7 @@ const MIN_SPAN_MS = 30 * 60 * 1000;
 const ms = value => { const t = Date.parse(value); return Number.isFinite(t) ? t : NaN; };
 const text = value => typeof value === 'string' ? value.trim() : '';
 
-// entries: output of sessionEntries() already narrowed to the agents to draw. edges: handoff tree edges (may be empty).
-export function lineageModel(entries, edges = [], nodes = [], now = Date.now()) {
+function resolveSession(nodes) {
   const nodeSession = new Map();
   for (const node of Array.isArray(nodes) ? nodes : []) {
     if (!node || typeof node.id !== 'string') continue;
@@ -18,7 +17,12 @@ export function lineageModel(entries, edges = [], nodes = [], now = Date.now()) 
     if (nodeSession.has(node.id) && nodeSession.get(node.id)!==id) nodeSession.set(node.id,null);
     else nodeSession.set(node.id,id);
   }
-  const resolve = id => nodeSession.has(id) ? nodeSession.get(id) : id;
+  return id => nodeSession.has(id) ? nodeSession.get(id) : id;
+}
+
+// entries: output of sessionEntries() already narrowed to the agents to draw. edges: handoff tree edges (may be empty).
+export function lineageModel(entries, edges = [], nodes = [], now = Date.now()) {
+  const resolve = resolveSession(nodes);
   const lanes = new Map();
   for (const e of entries) {
     const start = ms(e.record.created_at), end = ms(e.record.updated_at);
@@ -111,14 +115,14 @@ export function commitSteps(links) {
 export function agentStory(session, tree = {}, now = Date.now(), links = null) {
   const id = typeof session.session_id === 'string' ? session.session_id : '';
   const nodes = Array.isArray(tree.nodes) ? tree.nodes : [], edges = Array.isArray(tree.edges) ? tree.edges : [];
-  const mine = new Set(nodes.filter(n => text(n.session_id) === id || n.id === id).map(n => n.id));
-  const label = nodeId => { const n = nodes.find(x => x.id === nodeId) || {}; return text(n.agent_id) || text(n.role) || text(n.harness) || nodeId; };
+  const resolve = resolveSession(nodes);
+  const label = nodeId => { const n = nodes.find(x => x?.id === nodeId) || {}; return text(n.agent_id) || text(n.role) || text(n.harness) || nodeId; };
   const steps = [];
   const created = ms(session.created_at);
   const where = [text(session.host_id), text(session.cwd).split(/[\\/]/).filter(Boolean).at(-1)].filter(Boolean).join(' · ');
-  const incoming = edges.filter(e => mine.has(e.to));
+  const incoming = edges.filter(e => id && resolve(e.to) === id);
   steps.push({ kind: 'start', at: created, text: incoming.length ? `Started by handoff from ${label(incoming[0].from)}${incoming[0].goal ? `: ${incoming[0].goal}` : ''}` : `Started${where ? ` on ${where}` : ''}`, handoff: !!incoming.length, handoffId: incoming.length ? text(incoming[0].handoff_id) : '' });
-  for (const e of edges.filter(x => mine.has(x.from))) steps.push({ kind: 'handoff', at: ms(e.updated_at), text: `Handed ${e.state === 'completed' || e.state === 'accepted' ? 'off' : `off (${text(e.state) || 'unknown'})`} to ${label(e.to)}${e.goal ? `: ${e.goal}` : ''}`, handoff: true, handoffId: text(e.handoff_id) });
+  for (const e of edges.filter(x => id && resolve(x.from) === id)) steps.push({ kind: 'handoff', at: ms(e.updated_at), text: `Handed ${e.state === 'completed' || e.state === 'accepted' ? 'off' : `off (${text(e.state) || 'unknown'})`} to ${label(e.to)}${e.goal ? `: ${e.goal}` : ''}`, handoff: true, handoffId: text(e.handoff_id) });
   const updated = ms(session.updated_at);
   // Lines without a time of their own (unlinked, "more commits") sit just before the last report rather than after it.
   steps.push(...commitSteps(links).map(c => Number.isFinite(c.at) ? c : { ...c, at: Number.isFinite(updated) ? updated - 1 : c.at }));

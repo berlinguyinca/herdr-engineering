@@ -87,3 +87,11 @@ test('a handoff uses the exact session identifier, including leading spaces',()=
  const links=lineageModel(items,[{from:'source',to:'b'}],[{id:'source',session_id:' a'}]);
  assert.equal(links.handoffs[0].from,' a');
 });
+
+test('the story and chart resolve the same exact agent even if a node ID names another agent',()=>{
+ const tree={nodes:[{id:'a',session_id:' a'}],edges:[{from:'a',to:'b'}]};
+ assert.equal(agentStory({session_id:' a'},tree).hasHandoff,true);
+ assert.equal(agentStory({session_id:'a'},tree).hasHandoff,false);
+ tree.nodes.push({id:'a',session_id:'a'});
+ assert.equal(agentStory({session_id:' a'},tree).hasHandoff,false);
+});
