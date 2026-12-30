@@ -556,3 +556,35 @@ def test_unrelated_provider_collision_preserves_unambiguous_project():
         {"repository": "github.com/org/sub", "provider_repo_id": 9, "run_number": 1}
     )
     assert _ids(relations.related(repo, "project", "9"), "ci") == {"9:1"}
+
+
+def test_run_collision_only_blocks_bare_lookups_for_affected_paths():
+    repo = ControlPlaneRepo()
+    repo.upsert_review("r", repository="org/app", pull_request_number=7)
+    repo.upsert_pull_request("p", repository="org/app", number=7)
+    for name in ("one", "two"):
+        repo.observe_ci_pipeline(
+            {
+                "repository": f"{name}.test/org/different",
+                "provider_url": f"https://{name}.test",
+                "provider_repo_id": 7,
+                "run_number": 1,
+            }
+        )
+    assert _ids(relations.related(repo, "review", "r"), "pr") == {"p"}
+    assert _ids(relations.related(repo, "pr", "p"), "review") == {"r"}
+
+
+def test_numeric_project_combines_compatible_qualified_and_bare_provider_runs():
+    repo = ControlPlaneRepo()
+    for num in (1, 2):
+        repo.observe_ci_pipeline(
+            {
+                "repository": "org/app",
+                "provider_url": "https://ci.test",
+                "provider_repo_id": 9,
+                "run_number": num,
+                "forge_url": "https://github.com/org/app/pull/7" if num == 2 else None,
+            }
+        )
+    assert _ids(relations.related(repo, "project", "9"), "ci") == {"9:1", "9:2"}

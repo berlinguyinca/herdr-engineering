@@ -271,12 +271,14 @@ def related(repo, kind, entity_id, *, now_llm=True):
             return []
 
     collisions = set()
+    ambiguous_runs = []
 
     def pipelines():
         try:
             rows = [_run_context(row) for row in repo.ci_reports()["pipelines"]]
             counts = Counter(map(_ci_id, rows))
             if any(count > 1 for count in counts.values()):
+                ambiguous_runs.extend(r for r in rows if counts[_ci_id(r)] > 1)
                 collisions.update(
                     str(r.get("provider_repo_id")) for r in rows if counts[_ci_id(r)] > 1
                 )
@@ -311,7 +313,8 @@ def related(repo, kind, entity_id, *, now_llm=True):
         )
         runs = pipelines()
         origins = defaultdict(set)
-        for record in [*sessions, *reviews, *pulls, *runs]:
+        missing = set(partial) - ({"ci"} if ambiguous_runs else set())
+        for record in [*sessions, *reviews, *pulls, *runs, *ambiguous_runs]:
             ref = pr_trail._key(record.get("repository_id") or record.get("repository"))
             if ref and ref[0]:
                 origins[ref[1]].add(ref[0])
@@ -325,7 +328,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
                     a[0]
                     and b[0]
                     or (
-                        not partial
+                        not missing
                         and len(origins[a[1]]) <= 1
                         and (not (a[0] or b[0]) or (a[0] or b[0]) in origins[a[1]])
                     )
@@ -481,13 +484,13 @@ def related(repo, kind, entity_id, *, now_llm=True):
             for r in runs
             if r.get("provider_repo_id") is not None and str(r["provider_repo_id"]) == entity_id
         ]
-        unique = {
-            (r.get("provider_url"), r.get("repository_id") or r.get("repository")) for r in numbered
-        }
+        providers = {r.get("provider_url") for r in numbered}
+        paths = {r.get("repository_id") or r.get("repository") for r in numbered}
         if numbered and (
-            len(unique) != 1
+            len(providers) != 1
             or entity_id in collisions
             or any(r.get("repository_identity_conflict") for r in numbered)
+            or (len(paths) > 1 and not all(matches(next(iter(paths)), path) for path in paths))
         ):
             return None
         rows = numbered or [r for r in runs if belongs(r)]
