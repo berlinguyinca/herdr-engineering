@@ -336,3 +336,14 @@ test('current non-running agent states stay distinct and remain open',()=>{
  assert.equal(model.week.open.count,states.length);
  assert.deepEqual(group(model,'active').items.map(i=>i.lifecycle),states);
 });
+
+test('a restarted session keeps its earlier finish and remains open now',()=>{
+ const sessions=[agent('a','Worker',{host_id:'h'})];
+ const weeklyHistory=history([startedEv('h/a',iso(now-5000),{kind:'finished',host_id:'h',entity_id:'a'})]);
+ const model=weekCardModel({sessions,weeklyHistory,weekFilter:'finished'},loaded,now,now);
+ assert.equal(model.week.finished.count,1);
+ assert.equal(model.week.open.count,1);
+ const [item]=group(model,'active').items;
+ assert.equal(item.lifecycle,'running');
+ assert.equal(item.completed_at,iso(now-5000));
+});

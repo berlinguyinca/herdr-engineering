@@ -173,7 +173,7 @@ export const userWeekStart = (data = {}) => sanitizeWeekPreferences({weekStart: 
 // Row predicates mirror the headline metric rules in work-week.js; they only choose which rows to list.
 const WEEK_FILTERS = {
   started: inWindow => item => inWindow(item.started_at),
-  finished: inWindow => item => item.lifecycle === 'finished' && inWindow(item.completed_at),
+  finished: inWindow => item => inWindow(item.completed_at),
   open: () => isOpen,
   paused: () => item => item.lifecycle === 'paused_quota',
   attention: inWindow => item => needsAttention(item) || (item.lifecycle === 'failed' && inWindow(item.updated_at)),

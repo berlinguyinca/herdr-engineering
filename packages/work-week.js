@@ -98,7 +98,7 @@ export function withWeeklyEvidence(items, history) {
   return items.map(item => {
     const at = kind => byKey.get(`${item.work_id}\u0000${kind}`);
     const started = at('started');
-    const finished = item.lifecycle === 'finished' && at('finished');
+    const finished = at('finished');
     if (!started && !finished) return item;
     return {...item,
       ...(started ? {started_at: new Date(started.ms).toISOString()} : {}),
