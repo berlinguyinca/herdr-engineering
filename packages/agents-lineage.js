@@ -11,7 +11,6 @@ const text = value => typeof value === 'string' ? value.trim() : '';
 
 // entries: output of sessionEntries() already narrowed to the agents to draw. edges: handoff tree edges (may be empty).
 export function lineageModel(entries, edges = [], nodes = [], now = Date.now()) {
-  const bySession = new Map(entries.map(e => [e.id, e]));
   const nodeSession = new Map((Array.isArray(nodes) ? nodes : []).map(n => [n.id, text(n.session_id)]));
   const lanes = new Map();
   for (const e of entries) {
@@ -25,6 +24,7 @@ export function lineageModel(entries, edges = [], nodes = [], now = Date.now()) 
   const ordered = [...lanes.values()].sort((a, b) => Math.max(...b.agents.map(x => x.end)) - Math.max(...a.agents.map(x => x.end)));
   const shown = ordered.slice(0, MAX_LANES);
   const all = shown.flatMap(l => l.agents);
+  const bySession = new Set(all.map(a=>a.id));
   const t1 = Math.max(now, ...all.map(a => a.end));
   // At least half an hour is drawn, so agents that only just started are bars with room beside them rather than dots.
   const t0 = Math.min(all.length ? Math.min(...all.map(a => a.start)) : now, t1 - MIN_SPAN_MS);

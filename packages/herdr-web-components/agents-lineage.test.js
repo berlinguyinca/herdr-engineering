@@ -75,3 +75,9 @@ test('commit lines say when they are loading or failed, and untimed lines sit be
  const many=commitSteps({state:'linked',commits:[{sha:'a'.repeat(40),run_number:1,state:'success',at:'2026-10-29T12:10:00Z'}],omitted:10,pull_requests:[]});
  assert.match(many.map(x=>x.text).join('|'),/10 more commits not listed/);
 });
+
+test('the handoff count includes only visible connections', () => {
+  const entries = Array.from({length: 9}, (_, i) => entry('s'+i,'w','2026-10-28T10:00:00Z',`2026-10-28T10:${10+i}:00Z`));
+  const m = lineageModel(entries,[{from:'s1',to:'s0'},{from:'s8',to:'s1'}]);
+  assert.deepEqual(m.handoffs.map(h => [h.from,h.to]), [['s8','s1']]);
+});

@@ -39,7 +39,7 @@ def serve(repo, work_center=True, keys=None):
 @pytest.fixture
 def world():
     clock = Clock()
-    repo = ControlPlaneRepo(now=clock)
+    repo = ControlPlaneRepo(now=clock, host_aliases={"old": "canonical"})
     server, thread = serve(repo)
 
     def get(query="", key="reader", path="/api/v1/work/weekly-events"):
@@ -253,3 +253,12 @@ def test_workspace_lifecycle_is_not_completed_work(world):
     assert repo.session_analytics()["total"] == 1
     _, body = get(WEEK)
     assert kinds(body) == [("session:h/inside", "started")]
+
+
+def test_weekly_links_use_the_same_host_identity_as_session_list(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    repo.upsert_session("s1", host_id="old")
+    repo.upsert_session("s1", host_id="old", status="completed")
+    assert repo.list_sessions()[0]["host_id"] == "canonical"
+    assert kinds(get(WEEK)[1]) == [("session:canonical/s1", "finished"), ("session:canonical/s1", "started")]

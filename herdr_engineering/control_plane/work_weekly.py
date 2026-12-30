@@ -123,8 +123,9 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
                 best[kind] = (w, event)
         if not best:
             continue
-        host = next((_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None) \
-            or sessions.get(eid, {}).get("host_id")
+        host = sessions.get(eid, {}).get("host_id") or next(
+            (_payload(e).get("host_id") for e in stream if _payload(e).get("host_id")), None)
+        host = repo._canonical_host(host) if isinstance(host, str) else None
         work_id = f"session:{host}/{eid}" if host else f"session:{eid}"
         for kind, (w, event) in best.items():
             out.append(_record(kind, event, w, work_id, "session", eid, host_id=host))

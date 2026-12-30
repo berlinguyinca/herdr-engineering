@@ -16,7 +16,8 @@ test('every kind builds the expected hash', () => {
   assert.equal(ENTITY_KINDS.length, 11);
 });
 
-test('the retired unknown kind is gone from routes, kinds and labels', () => {
+test('only supported entity kinds can supply a route or label', () => {
+  assert.deepEqual(Object.keys(ENTITY_ROUTES).sort(), ['artifact','ci','handoff','host','intel-project','llm-session','pr','project','review','service','session']);
   assert.equal(Object.hasOwn(ENTITY_ROUTES, 'unknown'), false);
   assert.equal(ENTITY_KINDS.includes('unknown'), false);
   assert.equal(entityHref('unknown', 'm1'), null);
