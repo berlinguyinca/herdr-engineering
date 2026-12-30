@@ -60,6 +60,18 @@ def test_no_chain_of_thought_persisted(tmp_path):
     assert "reasoning" not in raw.lower() and "hidden" not in raw.lower()
 
 
+def test_extra_historical_fields_do_not_hide_session_history(tmp_path):
+    import dataclasses
+    import json
+
+    path = tmp_path / "history.jsonl"
+    row = dataclasses.asdict(_ev("old", "s", "session.started", "started", "2026-09-23T00:00:00Z"))
+    path.write_text(json.dumps({**row, "retired_context": "private"}) + "\n")
+    before = path.read_bytes()
+    assert SessionJournal(path).count() == 1
+    assert path.read_bytes() == before
+
+
 def test_old_records_keep_sessions_without_retired_binding(tmp_path):
     import json
 
@@ -98,4 +110,14 @@ def test_cli_rejects_retired_binding_without_writing_a_record(tmp_path, monkeypa
     del raw["mission_id"]
     assert main(["journal","ingest",json.dumps(raw)]) == 0
     assert main(["journal","timeline","s"]) == 0
-    assert "mission_id" not in capsys.readouterr().out
+    result = capsys.readouterr().out
+    assert "mission_id" not in result
+    assert '"e1"' in result
+
+
+def test_legacy_positional_id_cannot_slide_into_issue_id():
+    import pytest
+
+    with pytest.raises(TypeError):
+        ActivityEvent("e","2026-12-01","herdr","note","event","info","2026-12-01",
+                      None,None,"s","pi","obsolete")
