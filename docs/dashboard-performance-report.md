@@ -17,7 +17,7 @@ Why the payload is heavy — **[analysis]** of `_health()` (`api.py`):
   every session) — cost scales with **total events**, not sessions.
 - `self.request_metrics.snapshot()` embeds `by_route` (per-route aggregates),
   `by_path`, and a `recent_requests` ring — all grow with traffic.
-- Plus repo counters (`events`, `missions`, `sessions`, `hosts`, `services`).
+- Plus repo counters (`events`, `sessions`, `hosts`, `services`).
 
 The existing lean path only fired when `_role() is None` (keyed mode, no valid key).
 In **keyless/open** deployments `_role()` returns `"operator"`, so health fell through
@@ -54,7 +54,7 @@ Default `/api/v1/health` contract is **unchanged** (still carries `inspector` +
 
 ## 3. Polling & fetch patterns — **[analysis]** (no change needed)
 
-- The `setInterval(…, 1000)` calls in overview/topology/github/mission-catalog/
+- The `setInterval(…, 1000)` calls in overview/topology/github/
   session-workspace are **clock redraws** (`draw`/`tick` re-render already-loaded data),
   not server polls — cheap DOM work.
 - Real data refresh uses `createResourcePoller` (`refresh-bus.js`): `intervalMs = 5000`,
