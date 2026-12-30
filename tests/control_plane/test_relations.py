@@ -484,3 +484,22 @@ def test_numeric_provider_project_does_not_merge_unrelated_histories():
             }
         )
     assert relations.related(repo, "project", "7") is None
+
+
+def test_only_normalized_origin_contributes_session_and_ambiguity_evidence():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="gitlab.com/team.dev/sub/app", commit_sha="a" * 40)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "team.dev/sub/app",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "revision": "a" * 40,
+            "forge_url": "https://gitlab.com/team.dev/sub/app/-/merge_requests/7",
+        }
+    )
+    repo.upsert_review("r", repository="sub/app", pull_request_number=8)
+    repo.upsert_pull_request("p", repository="github.com/sub/app", number=8)
+    assert _ids(relations.related(repo, "session", "s"), "ci") == {"7:1"}
+    assert _ids(relations.related(repo, "ci", "7:1"), "agents") == {"s"}
+    assert _ids(relations.related(repo, "review", "r"), "pr") == {"p"}

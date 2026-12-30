@@ -235,7 +235,7 @@ def _repo_match(session, row):
     return bool(
         identity
         and sha
-        and project_links._identity(row) == identity
+        and project_links.canonical_repository(row.get("repository_id")) == identity
         and project_links._commit(row) == sha
         and not row.get("repository_identity_conflict")
         and not row.get("commit_identity_conflict")
@@ -301,10 +301,9 @@ def related(repo, kind, entity_id, *, now_llm=True):
         runs = pipelines()
         origins = defaultdict(set)
         for record in [*sessions, *reviews, *pulls, *runs]:
-            for field in ("repository_id", "repository"):
-                ref = pr_trail._key(record.get(field))
-                if ref and ref[0]:
-                    origins[ref[1]].add(ref[0])
+            ref = pr_trail._key(record.get("repository_id") or record.get("repository"))
+            if ref and ref[0]:
+                origins[ref[1]].add(ref[0])
 
         def matches(left, right):
             a, b = pr_trail._key(left), pr_trail._key(right)
