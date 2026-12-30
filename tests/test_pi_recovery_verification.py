@@ -76,7 +76,7 @@ class Observer:
             "model": "working",
             "agentStatus": "working",
             "runtime": {},
-            "missions": [],
+            "sessionControl": True,
             "requiredContext": 131072,
             "requiresVision": False,
             "requiresReasoning": True,
@@ -116,6 +116,7 @@ def setup(tmp_path):
     plan = {
         "id": "a" * 32,
         "schema": 1,
+        "recoveryMode": "session",
         "status": "needs_verification",
         "hosts": {"bender": {"target": TARGET}},
         "sessions": [
@@ -130,7 +131,6 @@ def setup(tmp_path):
                     "requiresVision": False,
                     "requiresReasoning": True,
                 },
-                "missionFence": [],
                 "status": "accepted",
             }
         ],
@@ -219,9 +219,9 @@ def test_unconfigured_fallback_does_not_claim_verified_model(tmp_path):
     assert result["verification"]["evidence"]["assistantId"] == "after"
 
 
-def test_typed_mission_acceptance_is_not_interactive_progress(tmp_path):
+def test_typed_maintenance_acceptance_is_not_interactive_progress(tmp_path):
     store, plan = setup(tmp_path)
-    plan["sessions"][0]["request"] = {"action": "resume", "operationId": "operation"}
+    plan["sessions"][0]["request"] = {"action": "unknown", "operationId": "operation"}
     store.write(plan)
     observer = Observer()
     result = verify(store, plan, observer)["sessions"][0]
@@ -230,7 +230,8 @@ def test_typed_mission_acceptance_is_not_interactive_progress(tmp_path):
     assert not observer.observations
 
 
-def test_running_reload_is_polled_only_after_proven_handler_handover(tmp_path):
+@pytest.mark.parametrize("valid", [True, False])
+def test_running_reload_is_polled_only_after_proven_handler_handover(tmp_path, valid):
     store, plan = setup(tmp_path)
     entry = plan["sessions"][0]
     entry["status"] = "unknown"
@@ -242,10 +243,14 @@ def test_running_reload_is_polled_only_after_proven_handler_handover(tmp_path):
     }
     store.write(plan)
     observer = Observer()
-    observer.current.update(instanceId="new-handler", sourceRoot="/runtime")
+    observer.current.update(instanceId="new-handler", sourceRoot="/runtime", sessionControl=valid)
     observer.current["runtime"] = {"commit": "b" * 40, "pending": False}
     result = verify(store, plan, observer)["sessions"][0]
     assert result["status"] == "unknown"  # Receipt success never clears dedupe or resumes work.
+    if not valid:
+        assert result["verification"]["state"] == "verification_unknown"
+        assert not observer.status_reads
+        return
     assert result["verification"]["state"] == "operation_succeeded"
     assert observer.status_reads == [
         {"action": "status", "operationId": "operation", "expectedInstanceId": "new-handler"}
@@ -457,3 +462,38 @@ def test_newer_error_overrides_older_progress_even_with_a_pending_retry(tmp_path
     result = verify(store, plan, Observer(entries))["sessions"][0]
     assert result["status"] == "inference_failed"
     assert result["verification"]["evidence"]["assistantId"] == "new-error"
+
+
+def test_older_accepted_plan_never_asserts_interactive_progress(tmp_path):
+    store, plan = setup(tmp_path)
+    plan.pop("recoveryMode", None)
+    store.write(plan)
+    observer = Observer()
+    result = verify(store, plan, observer)["sessions"][0]
+    assert result["verification"]["state"] == "manual_pending"
+    assert not observer.observations
+
+
+def test_previous_verification_cannot_clear_manual_review(tmp_path):
+    store, plan = setup(tmp_path)
+    plan.pop("recoveryMode")
+    plan["sessions"][0]["status"] = "progress_verified"
+    store.write(plan)
+    result = verify(store, plan, Observer())
+    assert result["status"] == "needs_verification"
+    assert result["verificationSummary"]["progressVerified"] == 0
+
+
+def test_contended_legacy_status_is_never_verified(tmp_path):
+    store, plan = setup(tmp_path)
+    plan.pop("recoveryMode")
+    plan["sessions"][0]["status"] = "progress_verified"
+    plan["status"] = "verified"
+    plan["verificationSummary"] = {"progressVerified": 1}
+    store.write(plan)
+    with store.lock():
+        result = verify(store, plan, Observer())
+    assert result["status"] == "needs_verification"
+    assert result["verificationSummary"]["progressVerified"] == 0
+    assert result["sessions"][0]["verification"]["state"] == "manual_pending"
+    assert store.read(plan["id"])["status"] == "verified"

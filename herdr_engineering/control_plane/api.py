@@ -3742,6 +3742,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if resource == "scheduler" and parts[4:] == ["capacity"]:
                 from .cluster_reservations import route as capacity_route
                 return capacity_route(self, server)
+            if resource == "scheduler" and parts[4:] == ["accounting"]:
+                from .pipeline_accounting import route as accounting_route
+                return accounting_route(self, server)
             if resource == "scheduler":
                 if len(parts) == 4:
                     return self._json({**server.scheduler.overview(), "admission_enabled": server.scheduler_admission})

@@ -89,6 +89,10 @@ def _is_vision(row):
     return isinstance(row.get("vision"), dict)
 
 
+def handoff_fingerprint(body):
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 class HandoffRegistry:
     def __init__(self, repo, *, now=None):
         self.repo = repo
@@ -130,7 +134,7 @@ class HandoffRegistry:
             hid = str(body.get("handoff_id") or "")
             if not _ID.fullmatch(hid):
                 raise ValueError("handoff_id is required and must be safe")
-            fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            fingerprint = handoff_fingerprint(body)
             if hid in self._rows:
                 if self._rows[hid].get("fingerprint") == fingerprint:
                     return copy.deepcopy(self._rows[hid]), True
@@ -373,7 +377,7 @@ class HandoffRegistry:
                 raise KeyError(handoff_id)
             now = _when(self.now()) or datetime.now(UTC)
             def key(r):
-                return r.get("created_at") or "", r["handoff_id"]
+                return (r.get("created_at") or "", r["handoff_id"])
             if _is_vision(row):
                 rid = row["vision"].get("request_id")
                 pair = [row]
