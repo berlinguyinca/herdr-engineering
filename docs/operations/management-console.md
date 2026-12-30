@@ -53,9 +53,10 @@ See [watcher admission and Emergency STOP](watcher-admission.md) for operator ac
 3. Watchers may use only a documented restart, reauthentication or requeue action
    for a configured target within an active class and run cap. They cannot grant
    themselves permission, widen the scope or reset a cap.
-4. Emergency STOP must halt watcher remediation and new session launches.
-   Confirm the halt across targets. Only the owner may release it after reviewing
-   the cause. Verify the recorded release before permitting a new launch.
+4. Emergency STOP blocks admission and cancels cooperative operations running
+   through the supervisor. Unconnected launchers and detached processes can
+   still run. Pause them separately and confirm that each target stopped.
+   Only the owner may release the gate. A release cannot resume old operations.
 5. Check the morning and evening exception batches for policy proposals,
    out-of-class actions, escalations and spending above a ceiling. Immediate
    notification is limited to enabled security and emergency overrides.
@@ -129,7 +130,9 @@ attempt count. Earlier receipts show an unknown limit. Check the
 certify target health. A lapsed, unfinished attempt stays unknown.
 
 `GET /api/v1/watchers/weekly` summarizes settled attempts admitted over
-the last seven days. Compare successful and failed settlements separately
-from estimated spend. Cost is the amount reserved at admission, never an
+the last seven days. Compare successful, failed and interrupted settlements
+separately from estimated spend. A cancelled operation or withdrawn grant uses
+an attempt without generating a repeated-failure decision. The target shows
+`stopped` until a newer attempt or escalation changes its state. Cost is the amount reserved at admission, never an
 invoice. A report with incomplete class history or more than 5,000 rows
 reports unavailable instead of silently dropping observations.
