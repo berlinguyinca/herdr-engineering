@@ -117,14 +117,6 @@ def _run_context(row):
                 run["repository_identity_conflict"] = True
             else:
                 run["pull_request_number"] = int(ref)
-        for key in ("repository", "repository_id"):
-            raw = row.get(key)
-            if isinstance(raw, str) and raw.count("/") == 1:
-                explicit = project_links.canonical_repository(
-                    "https://" + link.split("/", 1)[0] + "/" + raw
-                )
-                if explicit != link:
-                    run["repository_identity_conflict"] = True
         run["forge_url"] = "https://" + link
         run["forge_host"] = link.split("/", 1)[0]
         if (
@@ -135,6 +127,14 @@ def _run_context(row):
             run["repository_identity_conflict"] = True
     identity = project_links._identity(run)
     if identity:
+        for key in ("repository", "repository_id"):
+            raw = row.get(key)
+            if isinstance(raw, str) and raw.count("/") == 1:
+                explicit = project_links.canonical_repository(
+                    "https://" + identity.split("/", 1)[0] + "/" + raw
+                )
+                if explicit != identity:
+                    run["repository_identity_conflict"] = True
         run["repository_id"] = identity
     elif link or advertised or project_links._identities(run):
         run["repository_identity_conflict"] = True

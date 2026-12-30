@@ -341,3 +341,15 @@ def test_explicit_review_mismatch_suppresses_session_run_links_both_ways():
     assert _ids(relations.related(repo, "ci", "7:12"), "review") == {"r1"}
     for key in ("other", "next"):
         assert not _ids(relations.related(repo, "review", key), "ci")
+
+
+def test_bare_path_contradicting_clone_never_links():
+    run = relations._run_context(
+        {
+            "repository": "org/app",
+            "clone_url": "https://github.com/wrong/app.git",
+            "revision": "a" * 40,
+            "ref": "refs/pull/7/head",
+        }
+    )
+    assert run.get("repository_identity_conflict")
