@@ -931,7 +931,7 @@ Fixes for the T16 security audit. Each has a regression test in `tests/control_p
   Where `flock` is unsupported (ENOLCK/ENOSYS/EOPNOTSUPP/EBADF on some NFS/FUSE mounts) a cooperative `<log>.lock` pid file takes over with an
   ERROR log line; if even that cannot be created the server still starts (ERROR: not protected) and the repair refuses ("supports no lock").
   **Postgres mode** locks the table against writers for one short transaction, plans inside it, and moves rows by
-  `ctid` bound as (block, offset) tuples. The source requires migration 0003. A quarantine table
+  `ctid` bound as (block, offset) tuples. The source needs 0003 for envelopes and 0015 for recovery identity. A quarantine table
   created before migrations 0033 or 0046 may lack `trace_id` or `projection_position`. Repair names
   incompatible columns and rolls back the transaction. Have the operator reconcile the archive schema
   before retrying. The PostgreSQL tests cover complete rows, missing columns, locking and rollback

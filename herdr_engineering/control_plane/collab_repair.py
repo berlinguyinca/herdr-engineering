@@ -44,7 +44,7 @@ def _payload(row: dict) -> Any:
 
 
 class SchemaTooOldError(RuntimeError):
-    """The journal predates v2 envelopes or quarantine cannot preserve its columns."""
+    """The journal lacks envelope or recovery fields, or quarantine cannot preserve its columns."""
 
 
 class LogInUseError(RuntimeError):
@@ -306,7 +306,7 @@ async def _pg_rows(conn) -> list[dict]:
     except Exception as exc:
         if type(exc).__name__ in ("UndefinedColumnError", "UndefinedTableError"):
             raise SchemaTooOldError("fabric_events is missing columns or the table: run `herdr-engineering "
-                                    "control-plane migrate` first (migration 0003 adds the envelope columns), then "
+                                    "control-plane migrate` first (0003 adds envelope columns, 0015 adds recovery_instance), then "
                                     "repeat the repair") from None
         raise
     return [dict(r) for r in recs]
