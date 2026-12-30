@@ -1,6 +1,6 @@
 # HerdR Control Plane — Phase 1 (Foundation) Implementation Plan
 
-> Historical design. Retired examples and routes have been removed from this copy. [Original document](https://github.com/berlinguyinca/herdr-engineering/blob/618dea1dec69f5f453bf280fd8fd433077b1f11d/docs/superpowers/plans/2026-10-06-herdr-control-plane-phase1-foundation.md). Verify current behavior against the implementation.
+> Historical design. Retired examples and routes have been removed from this copy. [Original document](https://github.com/berlinguyinca/herdr-engineering/blob/618dea1dec69f5f453bf280fd8fd433077b1f11d/docs/superpowers/plans/2026-10-06-herdr-control-plane-phase1-foundation.md). The interface sketches below show selected parameters only. Use the linked originals for the complete signatures and migration SQL.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -716,7 +716,7 @@ git commit -m "feat(control-plane): artifact model, bindings, materialization"
 - `async def run_one_pass(conn, *, session_store=None, service_store=None, snapshot_store=None, artifact_store=None) -> dict` — performs one bounded reconciliation pass:
   - **stale leases**: services with `last_seen` older than `lease_ttl` (default 90s) and not stopped → `update_health(service_id, "unavailable")` (never delete).
   - **host health**: hosts with `last_heartbeat` older than `host_ttl` (default 300s) → mark `unavailable` (never delete).
-  - **snapshots**: use the entity sequence as the replay boundary for each state snapshot.
+  - **snapshots**: the [original worker design](https://github.com/berlinguyinca/herdr-engineering/blob/618dea1dec69f5f453bf280fd8fd433077b1f11d/docs/superpowers/plans/2026-10-06-herdr-control-plane-phase1-foundation.md#L1620-L1625) saved each active parent record and its latest event sequence. That parent model is retired.
   - **artifact GC**: delete RustFS objects whose `retention_class` is `temporary` and that have no bindings and are older than `artifact_ttl` (default 3600s) — reference/reachability-based (Spec §72).
   - returns a summary dict of what it did.
 - `async def run_worker(conn, *, interval: float = 30.0, stop: asyncio.Event | None = None, **stores) -> None` — infinite loop calling `run_one_pass`, sleeping `interval`, bounded (never raises out; logs and continues), exits when `stop` set.

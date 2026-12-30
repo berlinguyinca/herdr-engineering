@@ -137,12 +137,12 @@ Defaults stand until you answer; each can change on request.
 
 Built as PRs #237 (helper), #238 (`/api/v1/related`), #239 (panel on the pages) and this one (inline references). Decisions used the defaults above.
 
-What was built:
+Selected examples from the October implementation follow. The [original implementation notes](https://github.com/berlinguyinca/herdr-engineering/blob/618dea1dec69f5f453bf280fd8fd433077b1f11d/docs/superpowers/specs/2026-10-24-cross-linking-design.md#L137-L156) list all routes and token kinds at the time. This excerpt omits retired features and does not specify the current API.
 
 - `packages/entity-links.js`: `entityHref`, `entityLabel`, `forgePrUrl`. Ids are percent-encoded once, and `' ( ) ! *` are encoded too so an id is safe in any attribute quoting. An id over 300 characters gives `null`.
-- `GET /api/v1/related?kind=&id=` (`control_plane/relations.py`), operator listener only; kinds session, host, service, ci, review, pr, project. 400 for a bad kind or missing id, 404 for an unknown entity. Lists are capped at 20 with a `more` count; a source that fails is named in `partial`.
+- `GET /api/v1/related?kind=&id=` (`control_plane/relations.py`), on the operator listener. Examples include session, host, service, CI, review, PR and project links. Lists are capped at 20 with a `more` count; a source that fails is named in `partial`.
 - `packages/related-panel.js` (`renderRelated`, `mountRelated`): on the agent, host, service and LLM session pages, on the selected CI run, and on a selected project in the Projects page. The older "Related reviews / Related CI" filter links stay as the panel footer. The CI and reviews filter note now links back to the entity it filters by.
-- Inline references: `renderMarkdown(text, { references })`. `session:<id>`, `host:<id>`, `ci:<owner/repo>#<run>`, `pr:<owner/repo>#<n>`. The resolver (`packages/entity-refs.js`) links only entities in a lazily loaded index of sessions and hosts; the target comes from `entity-links.js`, never from the text, and a throwing or non-`#/` resolver result stays plain text. `conversation-markdown.js` imports nothing from the dashboard and the public collaboration site passes no resolver, so it never links these. Wired into the agent conversation and summaries in the session workspace.
+- Inline references: `renderMarkdown(text, { references })`. `session:<id>`, `host:<id>`, `ci:<owner/repo>#<run>`, `pr:<owner/repo>#<n>`. The resolver (`packages/entity-refs.js`) uses a lazily loaded index that included sessions and hosts; the target comes from `entity-links.js`, never from the text, and a throwing or non-`#/` resolver result stays plain text. `conversation-markdown.js` imports nothing from the dashboard and the public collaboration site passes no resolver, so it never links these. Wired into the agent conversation and summaries in the session workspace.
 
 Deviations and not built:
 
