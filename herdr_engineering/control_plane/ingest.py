@@ -560,6 +560,8 @@ class IngestService:
                 raise ValueError("results must be a list of objects")
     def _dispatch(self, entity_type, entity_id, event_type, payload, source,
                   record_generic=True, *, graph_visible=False, admission: AdmissionContext | None = None) -> dict:
+        if entity_type == "session":
+            applied_session = self._ingest_session(entity_id, event_type, payload, source)
         # System-graph live-ingest adapter (opt-in): reflect lifecycle events
         # into the running lineage graph as lineage envelopes. Best-effort: a
         # failure here is logged inside the adapter and never breaks the source
@@ -601,8 +603,7 @@ class IngestService:
         if entity_type == "host":
             return self._ingest_host(entity_id, event_type, payload, source)
         if entity_type == "session":
-            return self._ingest_session(entity_id, event_type, payload,
-                                        source)
+            return applied_session
         if entity_type == "mission":
             validate_mission_id(entity_id, source)
             return self._ingest_mission(entity_id, event_type, payload,

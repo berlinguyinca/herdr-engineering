@@ -132,3 +132,14 @@ def test_session_status_matches_the_applied_record():
     svc, repo = make_ingest()
     ingest_lifecycle(svc,"session","s","SessionStopped",{})
     assert repo.graph.snapshot()["nodes"]["session:s"]["state"] == "stopped"
+
+
+def test_rejected_update_cannot_publish_a_session_stop():
+    import pytest
+
+    svc, repo = make_ingest()
+    ingest_lifecycle(svc,"session","s","session.updated",{})
+    assert repo.graph.snapshot()["nodes"]["session:s"]["state"] == "active"
+    with pytest.raises(ValueError):
+        ingest_lifecycle(svc,"session","s","SessionStopped",{"transcript":{"status":"bad"}},n=1)
+    assert repo.graph.snapshot()["nodes"]["session:s"]["state"] == "active"

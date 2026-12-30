@@ -83,7 +83,7 @@ class GraphIngestAdapter:
             return "stopped"
         if "start" in event_type.lower():
             return "active"
-        return payload.get("status")
+        return payload.get("status", "active")
 
     # -- emission ----------------------------------------------------------
     def _lineage_envelopes(self, entity_type: str, entity_id: str,
