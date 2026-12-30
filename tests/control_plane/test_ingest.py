@@ -262,7 +262,7 @@ def test_session_recording_status_and_explicit_parent_survive_updates_and_restor
     emit({"transcript": {"status": "unreadable", "truncated": False}})
     events = svc.repo.stream("session", "helper")
     assert all("must not be stored" not in str(event) for event in events)
-    _, sessions, _, _, _ = _reconstruct_from_events({"session|helper": events})
+    sessions, _, _, _ = _reconstruct_from_events({"session|helper": events})
     assert sessions["helper"]["transcript"] == {"status": "unreadable", "truncated": False}
     assert sessions["helper"]["parent_session_id"] == parent
 
@@ -666,7 +666,7 @@ def test_ingest_usage_rejects_nonfinite_and_negative_values():
         repo.add_resource_usage({"kind": "cpu", "value": float("inf")})
 
 
-def test_usage_and_stage_analytics_survive_export_import():
+def test_usage_and_session_state_survive_export_import():
     clock = {"t": 1_700_000_000.0}
     repo = ControlPlaneRepo(now=lambda: clock["t"])
     svc = make_svc(repo)
@@ -677,20 +677,17 @@ def test_usage_and_stage_analytics_survive_export_import():
     svc.ingest({"entity_type": "resource_usage", "entity_id": "res-r1",
                 "event_type": "resource_usage.recorded",
                 "payload": {"mission_id": "m1", "kind": "cpu", "value": 2.0}})
-    mid = repo.create_mission("s")
-    repo.set_mission_stage(mid, "implementation"); clock["t"] += 0.5
-    repo.set_mission_stage(mid, "complete")
+    mid = repo.create_session()
+    repo.upsert_session(mid, status="done")
     restored = ControlPlaneRepo(now=lambda: clock["t"])
     restored.import_state(repo.export_state())
     a = restored.usage_analytics(mission_id="m1")
     assert a["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 7
     assert a["resources"]["cpu"]["total"] == 2.0
-    st = restored.stage_analytics()
-    assert st["stages"]["implementation"]["p50_ms"] == 500
-    assert "complete" in st["in_progress"][mid]
+    assert restored.get_session(mid)["status"] == "done"
 
 
-def test_usage_and_stage_analytics_survive_event_only_reload():
+def test_usage_and_session_state_survive_event_only_reload():
     """Durable bridge reload restores event streams with no delivery snapshot; the
     rebuild must regenerate usage and stage projections from those events (codex P1)."""
     clock = {"t": 1_700_000_000.0}
@@ -703,9 +700,8 @@ def test_usage_and_stage_analytics_survive_event_only_reload():
     svc.ingest({"entity_type": "resource_usage", "entity_id": "res-e",
                 "event_type": "resource_usage.recorded",
                 "payload": {"mission_id": "m1", "kind": "cpu", "value": 3.0}})
-    mid = repo.create_mission("s")
-    repo.set_mission_stage(mid, "implementation"); clock["t"] += 0.4
-    repo.set_mission_stage(mid, "complete")
+    mid = repo.create_session()
+    repo.upsert_session(mid, status="done")
     state = repo.export_state()
     # The bridge durable-reload path drops the delivery snapshot (events only).
     state.pop("delivery", None)
@@ -714,9 +710,7 @@ def test_usage_and_stage_analytics_survive_event_only_reload():
     a = restored.usage_analytics(mission_id="m1")
     assert a["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 5
     assert a["resources"]["cpu"]["total"] == 3.0
-    st = restored.stage_analytics()
-    assert st["stages"]["implementation"]["p50_ms"] == 400
-    assert "complete" in st["in_progress"][mid]
+    assert restored.get_session(mid)["status"] == "done"
     # Re-run must be idempotent (no stream duplication, no double-counting):
     # importing the same event-only state again must not inflate the counts.
     a2 = restored.usage_analytics(mission_id="m1")

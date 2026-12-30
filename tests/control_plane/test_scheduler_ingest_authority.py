@@ -47,7 +47,7 @@ def test_historical_client_envelope_policy_is_ignored_during_replay(envelope):
     restored = ControlPlaneRepo()
     restored.import_state({"version": 1, "events": state["events"], "event_order": state["event_order"]})
     assert restored.get_host("mac")["scheduler_policy"]["mode"] == "disabled"
-    _, _, hosts, _, _ = _reconstruct_from_events(state["events"])
+    _, hosts, _, _ = _reconstruct_from_events(state["events"])
     assert hosts["mac"]["scheduler_policy"]["mode"] == "disabled"
     contaminated = copy.deepcopy(state)
     contaminated["hosts"]["mac"]["scheduler_policy"] = {

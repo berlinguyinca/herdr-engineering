@@ -29,7 +29,7 @@ from .stream_policy import COMPACT_TYPES, CORE_TYPES, SQL_ORDER_TYPES
 
 log = logging.getLogger(__name__)
 RETENTION_TYPES = frozenset({'inspector','host_metrics','token_usage','resource_usage',
-                             'ci_report','ci_observation','ci_telemetry','ci_pipeline','mission_activity_store',
+                             'ci_report','ci_observation','ci_telemetry','ci_pipeline',
                              'scheduler_observation'})
 # Fabric compaction deletes interior service observation rows. The change log carries no event_type, so any
 # service delete is tolerated; the stream is then rebuilt from its surviving rows (see _append_blocker).
@@ -227,7 +227,7 @@ async def _read_prepared_once(source, code, policy):
     async with store.snapshot() as point:
         schema = await conn.fetchval('SELECT current_schema()')
         structured = {name:[dict(row) for row in await conn.fetch(f'SELECT * FROM {name}')]
-                      for name in ('missions','sessions','services','hosts')}
+                      for name in ('sessions','services','hosts')}
         candidates = await store.candidates(code, policy, include_state=False)
         # Retain the shipped row-selection/inspector optimization until an
         # explicit materializer has prepared a compatible complete capsule.
@@ -516,5 +516,5 @@ async def _read_full_prepared(source):
     async with ProjectionStore(source._conn).snapshot() as point:
         conn=source._conn
         structured={name:[dict(r) for r in await conn.fetch(f'SELECT * FROM {name}')]
-                    for name in ('missions','sessions','services','hosts')}
+                    for name in ('sessions','services','hosts')}
         return await _read_complete(source, conn, point, structured, await conn.fetchval('SELECT current_schema()'))

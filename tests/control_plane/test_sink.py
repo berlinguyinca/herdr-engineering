@@ -33,14 +33,14 @@ def test_sink_persists_repo_events():
     conn = FakeConn()
     sink = DurableEventSink(conn=conn, run=fake_run)
     repo = ControlPlaneRepo(sink=sink)
-    repo.create_mission("hello")
+    sid = repo.create_session(agent_role="hello")
     assert len(conn.inserts) == 1
     ev = conn.inserts[0]
     # INSERT column order: event_id, sequence, event_type, entity_type, entity_id, ...
-    assert ev[2] == "MissionCreated"
-    assert ev[3] == "mission"
-    assert ev[4] == repo.list_missions()[0]["mission_id"]
-    assert ev[5] is None or ev[5] == repo.list_missions()[0]["mission_id"]  # mission_id
+    assert ev[2] == "SessionCreated"
+    assert ev[3] == "session"
+    assert ev[4] == sid
+    assert ev[6] == sid
 
 
 def test_sink_is_idempotent_across_restart_like_sequences():
@@ -49,10 +49,10 @@ def test_sink_is_idempotent_across_restart_like_sequences():
     conn = FakeConn()
     sink = DurableEventSink(conn=conn, run=fake_run)
     repo = ControlPlaneRepo(sink=sink)
-    repo.create_mission("one")
-    repo.create_mission("two")
+    repo.create_session(agent_role="one")
+    repo.create_session(agent_role="two")
     seqs = [r[1] for r in conn.inserts]
-    assert seqs == [0, 0]  # separate streams (different mission ids)
+    assert seqs == [0, 0]  # separate streams (different session ids)
     # one stream, two events -> sequences 0,1
     conn2 = FakeConn()
     repo2 = ControlPlaneRepo(sink=DurableEventSink(conn=conn2, run=fake_run))
@@ -70,15 +70,15 @@ def test_sink_failure_never_breaks_repo():
             raise RuntimeError("durable store is down")
 
     repo = ControlPlaneRepo(sink=BoomSink())
-    mid = repo.create_mission("survives")
-    assert repo.get_mission(mid) is not None
-    assert repo.recent_events()[0]["event_type"] == "MissionCreated"
+    mid = repo.create_session(agent_role="survives")
+    assert repo._sessions[mid]["agent_role"] == "survives"
+    assert repo.recent_events()[0]["event_type"] == "SessionCreated"
 
 
 def test_repo_without_sink_still_records():
     repo = ControlPlaneRepo()
-    repo.create_mission("x")
-    assert repo.recent_events()[0]["event_type"] == "MissionCreated"
+    repo.create_session(agent_role="x")
+    assert repo.recent_events()[0]["event_type"] == "SessionCreated"
 
 
 def test_sink_record_never_raises_on_store_error():
@@ -131,7 +131,7 @@ def test_sink_reconnects_a_closed_database_connection(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "asyncpg", SimpleNamespace(connect=connect))
     sink = DurableEventSink(dsn="postgresql://fixture", conn=old, run=fake_run)
-    event = {"event_id": "recovered-event", "entity_type": "mission",
+    event = {"event_id": "recovered-event", "entity_type": "session",
              "entity_id": "m1", "event_type": "MissionUpdated", "payload": {}}
     sink.record_required(event)
     sink.record_required({**event, "event_id": "next-event", "sequence": 1})
@@ -157,7 +157,7 @@ def test_sink_serializes_connection_recovery_and_concurrent_writes(monkeypatch):
     sink = DurableEventSink(dsn="postgresql://fixture", run=fake_run)
 
     def write(index):
-        sink.record_required({"event_id": f"event-{index}", "entity_type": "mission",
+        sink.record_required({"event_id": f"event-{index}", "entity_type": "session",
                               "entity_id": "m1", "event_type": "Updated", "sequence": index})
 
     with ThreadPoolExecutor(max_workers=4) as pool:

@@ -64,7 +64,7 @@ def refresh_checkpoint(dsn, *, host_aliases=None, inspector_limits=None, lock_wa
         if info.get('mode') in {'checkpoint', 'full_replay'}:
             recovery['mode'] = info['mode']
         return {'counts': {key: value for key, value in counts.items()
-                           if key in {'missions', 'sessions', 'services', 'hosts', 'events'}
+                           if key in {'sessions', 'services', 'hosts', 'events'}
                            and type(value) is int}, 'recovery_info': recovery}
     finally:
         source.close()

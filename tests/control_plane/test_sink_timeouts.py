@@ -19,7 +19,7 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from herdr_engineering.control_plane.sink import DurableEventSink
 from tests.control_plane.test_inspector_history import _postgres
 
-EV = {"entity_type": "mission", "entity_id": "m1", "event_type": "MissionCreated", "sequence": 0, "payload": {}}
+EV = {"entity_type": "session", "entity_id": "m1", "event_type": "SessionCreated", "sequence": 0, "payload": {}}
 
 
 @pytest.fixture()
@@ -108,7 +108,7 @@ def test_failure_log_is_rate_limited_without_traceback(fast, blackhole, caplog):
 def test_repo_health_reports_degraded_sink(fast, blackhole):
     repo = ControlPlaneRepo(sink=DurableEventSink(blackhole))
     assert repo.health()["status"] == "ok" and "durable_sink_degraded" not in repo.health()
-    repo.create_mission("x")                            # the sink write fails; the repo carries on
+    repo.create_session(agent_role="x")                            # the sink write fails; the repo carries on
     h = repo.health()
     assert h["status"] == "ok" and h["durable_sink_degraded"] is True and h["durable_sink"]["failed_writes"] >= 1
     assert ControlPlaneRepo().health().get("durable_sink") is None
@@ -116,7 +116,7 @@ def test_repo_health_reports_degraded_sink(fast, blackhole):
 
 def test_health_endpoints_flag_degraded_and_keep_status_ok(fast, blackhole):
     repo = ControlPlaneRepo(sink=DurableEventSink(blackhole))
-    repo.create_mission("x")
+    repo.create_session(agent_role="x")
     srv = ControlPlaneServer(repo)
     threading.Thread(target=srv.serve, daemon=True).start()
     srv.wait_until_ready()

@@ -50,8 +50,7 @@ def filled_repo() -> ControlPlaneRepo:
     """A repository with both shared records and separately stored private state."""
     repo = ControlPlaneRepo(now=lambda: 1_000)
     repo.upsert_host("h1", "host-one", "10.0.0.1")
-    repo.upsert_mission("m1", title="Memory profile", purpose="measure the import phases")
-    repo.upsert_session("s1", host_id="h1", mission_id="m1")
+    repo.upsert_session("s1", host_id="h1", summary="Memory profile")
     repo.upsert_service("h1", "web", 8080)
     for index in range(40):
         repo.record_event("task", f"t{index}", "TaskUpdated", {"index": index, "body": "x" * 200})
@@ -82,7 +81,7 @@ def test_read_capsule_returns_the_production_encoding(capsule_file: Path):
     capsule = read_capsule(capsule_file)
     assert capsule["schema"] == 1
     assert isinstance(capsule["repo"], dict)
-    assert "missions" in capsule["repo"]
+    assert "sessions" in capsule["repo"]
 
 
 def test_read_capsule_accepts_the_legacy_single_blob_format(
@@ -136,11 +135,11 @@ def test_profile_measures_the_real_restore(capsule_file: Path):
     """The numbers come from a real restore into a fresh repo, not from a stub."""
     target = ControlPlaneRepo(now=lambda: 1_000)
     profile(capsule_file, repo=target)
-    # import_state ran for real: the mission in the capsule is on the restored repo.
+    # import_state ran for real: the session in the capsule is on the restored repo.
     assert target._collab_replay[0]["payload"]["text"] == "private"
     assert target._checkpoint_host_projection["h1"]["latest"]["cpu"] == 15
-    assert "m1" in target._missions
-    assert target._missions["m1"]["title"] == "Memory profile"
+    assert "s1" in target._sessions
+    assert target._sessions["s1"]["summary"] == "Memory profile"
 
 
 def test_profile_does_not_disturb_the_callers_tracer(capsule_file: Path):
@@ -175,11 +174,9 @@ def test_structure_stats_ranks_the_live_structures(capsule_file: Path):
         "_events",
         "_agent_identity_history",
         "_collab_replay",
-        "_missions",
         "_sessions",
         "_hosts",
         "_token_usage",
-        "_stage_runs",
     ):
         assert name in by_name
     sizes = [stat.retained_bytes for stat in stats]
@@ -197,7 +194,7 @@ def test_render_table_lists_every_phase_and_structure(capsule_file: Path):
 
     for phase in REPORTED_PHASES:
         assert phase in text
-    for name in ("_events", "_missions", "_token_usage"):
+    for name in ("_events", "_sessions", "_token_usage"):
         assert name in text
     assert any(row.startswith("_events ") and "KiB" in row for row in text.splitlines())
 

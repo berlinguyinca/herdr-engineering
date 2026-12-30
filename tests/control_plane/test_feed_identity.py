@@ -58,7 +58,7 @@ console.log(JSON.stringify(events.map(event => mapEvent({
 
     state = repo.export_state()
     assert_workspace(state["sessions"])
-    _, sessions, *_ = bridge._reconstruct_from_events(state["events"])
+    sessions, *_ = bridge._reconstruct_from_events(state["events"])
     assert_workspace(sessions)
 
 
@@ -67,7 +67,7 @@ def test_workspace_move_clears_unreported_name_on_replay():
     repo.upsert_session("s", workspace_id="w1", workspace_name="Original")
     repo.upsert_session("s", workspace_id="w2")
     state = repo.export_state()
-    _, sessions, *_ = bridge._reconstruct_from_events(state["events"])
+    sessions, *_ = bridge._reconstruct_from_events(state["events"])
     for row in (sessions["s"], repo.get_session("s")):
         assert row["workspace_id"] == "w2"
         assert not row.get("workspace_name")

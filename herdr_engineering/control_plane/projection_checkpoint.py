@@ -33,7 +33,8 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 # v6 retires the transient Pi snapshot cache. Raw private history stays private.
-PROJECTION_SCHEMA_VERSION = 6
+# v7 reconstructs only current entity stores from retained event streams.
+PROJECTION_SCHEMA_VERSION = 7
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.
@@ -75,7 +76,6 @@ PROJECTION_SCHEMA_VERSION = 6
 # NO_STATE_CHANGE: Read the same verified checkpoint values one section at a time.
 # NO_STATE_CHANGE: Transfer decoded checkpoint ownership while preserving restored state.
 # NO_STATE_CHANGE: cli.py only registers the agar-badge subcommand; no restored state changes.
-# NO_STATE_CHANGE: The mission story reads optional Pi report fields directly from events. No checkpoint reducer changes.
 # NO_STATE_CHANGE: cli.py only registers the agar-session subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only registers the sweep subcommand; no restored state changes.
 # NO_STATE_CHANGE: cli.py only adds the sweep inbox/ack/done/reopen subcommands and store options; the sweep store is separate from projection state, so no restored state changes.
@@ -108,10 +108,10 @@ PRIVATE_REPLAY_TYPES = frozenset({'deployment', 'deployment_plan', 'deployment_r
 # stream: the restored row set equals the full replay's. Everything else is refolded from the database.
 #   * ci_report/ci_observation/ci_telemetry/ci_logtests: ``_trim_ci_history`` evicts across streams.
 #   * inspector/host_metrics/collab/deployment*/agent_*: private owners, not kept in the capsule streams.
-#   * host/mission/artifact: ordered reducers over partial fields (``dirty_core`` refolds them).
+#   * host/artifact: ordered reducers over partial fields (``dirty_core`` refolds them).
 #   * service/session (CORE_TYPES): own append path with the ingest-clock cursor.
 FOLDABLE_TYPES = frozenset({'token_usage', 'resource_usage'})
-CORE_FIELDS = ('missions', 'sessions', 'hosts', 'services', 'artifacts')
+CORE_FIELDS = ('sessions', 'hosts', 'services', 'artifacts')
 
 
 def actor_id(row):
@@ -284,10 +284,10 @@ def restore_projection(repo, checkpoint, *, full_streams, tail_rows, structured,
     policies = checkpoint.get('operator_policies', {})  # Ownership transfer
     # Late/backdated rows can carry partial fields; recompute the entire affected
     # core stream instead of incorrectly overlaying only the last tail payload.
-    dirty_core = {key: rows for key, rows in full_streams.items() if key[0] in CORE_TYPES or key[0] in {'host', 'mission', 'artifact'}}
+    dirty_core = {key: rows for key, rows in full_streams.items() if key[0] in CORE_TYPES or key[0] in {'host', 'artifact'}}
     if dirty_core:
         rebuilt = _reconstruct_from_events({f'{kind}|{identity}': rows for (kind, identity), rows in dirty_core.items()})
-        by_type = {'mission': 'missions', 'session': 'sessions', 'host': 'hosts', 'service': 'services', 'artifact': 'artifacts'}
+        by_type = {'session': 'sessions', 'host': 'hosts', 'service': 'services', 'artifact': 'artifacts'}
         for (kind, identity) in dirty_core:
             event_core[by_type[kind]].pop(identity, None)
         for name, records in zip(CORE_FIELDS, rebuilt):
@@ -404,9 +404,6 @@ class PreparedSource:
     def inspector_snapshot(self):
         """The stored inspector replay snapshot, or None. Every row is loaded, so the repo verifies it by count."""
         return self._inspector_snapshot
-
-    def missions(self):
-        return self.structured['missions']
 
     def sessions(self):
         return self.structured['sessions']

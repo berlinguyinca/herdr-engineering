@@ -49,7 +49,7 @@ def test_inventory_survives_event_replay():
                "event_type": e["event_type"], "payload": e["payload"],
                "source_timestamp": e.get("source_timestamp")}
               for e in repo.stream("host", "bender")]
-    hosts = _reconstruct_from_events({"host:bender": events})[2]
+    hosts = _reconstruct_from_events({"host:bender": events})[1]
     assert hosts["bender"]["inventory"]["tools"] == {"claude": "2.1.0"}
 
 

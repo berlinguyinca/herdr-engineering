@@ -54,8 +54,7 @@ def _run(db, policy, workload):
 
 
 def _session_workload(repo, clock):
-    repo.upsert_mission("m", title="Mission")
-    repo.upsert_session(SID, host_id="h", mission_id="m", model="model", cwd="/repo", status="active")
+    repo.upsert_session(SID, host_id="h", model="model", cwd="/repo", status="active")
     for n in range(60):                              # one report every 10 s: runtime counters and the transcript flip
         clock.t = T0 + 10 * (n + 1)
         repo.upsert_session(SID, runtime={"cpu_s": n, "rss_mib": 100 + n},

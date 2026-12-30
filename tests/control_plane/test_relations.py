@@ -182,8 +182,8 @@ def test_related_does_not_exist_on_the_public_listener(stack, path):
 
 def test_retired_kind_is_not_queryable_even_with_historical_rows():
     repo = ControlPlaneRepo()
-    repo.upsert_mission("old", title="old")
-    repo.upsert_session("s", mission_id="old")
+    repo.record_event("mission","old","MissionStarted",{"title":"old"})
+    repo.upsert_session("s")
     with pytest.raises(ValueError):
         relations.related(repo, "mission", "old")
     assert "mission" not in relations.related(repo, "session", "s")["relations"]

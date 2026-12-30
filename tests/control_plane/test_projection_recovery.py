@@ -51,8 +51,7 @@ class Source(DurableSource):
 def sample():
     sink = Sink()
     repo = replay_repo(sink=sink)
-    mission = repo.create_mission("Checkpoint mission")
-    repo.upsert_session("agent-one", name="Ada", mission_id=mission)
+    repo.upsert_session("agent-one", name="Ada")
     repo.get_session("agent-one")
     repo.rename_agent("agent-one", "Grace Hopper", 1)
     repo.upsert_service(
@@ -67,13 +66,12 @@ def sample():
             "message_id": "message-one",
         },
     )
-    repo.record_token_usage("project", "model", 11, 7, request_id="usage-one", mission_id=mission)
+    repo.record_token_usage("project", "model", 11, 7, request_id="usage-one", session_id="agent-one")
     return repo, sink
 
 
 def projected(repo):
     return {
-        "missions": repo.list_missions(),
         "sessions": repo.list_sessions(),
         "services": repo.list_services(),
         "usage": repo.token_analytics(),
@@ -98,7 +96,7 @@ def test_compact_checkpoint_roundtrip_preserves_complete_owned_projections_witho
         decode_checkpoint(packed, checksum),
         full_streams={},
         tail_rows=[],
-        structured={name: [] for name in ("missions", "sessions", "hosts", "services")},
+        structured={name: [] for name in ("sessions", "hosts", "services")},
         coverage=checkpoint["coverage"],
     )
     assert projected(restored) == projected(reference)
@@ -140,7 +138,7 @@ def test_dirty_core_stream_reconstruction_preserves_fields_and_legacy_history():
         checkpoint,
         full_streams=dirty,
         tail_rows=sink.rows[len(prefix) :],
-        structured={name: [] for name in ("missions", "sessions", "hosts", "services")},
+        structured={name: [] for name in ("sessions", "hosts", "services")},
         coverage={"position": 11, "legacy_rows": 0, "public_rows": len(final._event_order)},
     )
     assert projected(restored) == projected(final)
@@ -159,7 +157,7 @@ def assert_domain_equivalence(actual, expected):
             }
     assert actual.host_metrics.export_checkpoint() == expected.host_metrics.export_checkpoint()
     assert actual.ledger.export_checkpoint() == expected.ledger.export_checkpoint()
-    assert actual.stage_analytics() == expected.stage_analytics()
+    assert actual.session_analytics() == expected.session_analytics()
     assert actual.list_test_runs() == expected.list_test_runs()
     assert actual.graph.snapshot() == expected.graph.snapshot()
     assert actual.deployments.snapshot() == expected.deployments.snapshot()
@@ -175,8 +173,8 @@ def domain_rows():
 
     live, sink = sample()
     ingest = IngestService(live)
-    live.upsert_mission("M1", source="pi", title="Stages", stage="planning")
-    live.set_mission_stage("pi:M1", "implementation")
+    live.upsert_session("M1", source="pi", name="Progress", status="idle")
+    live.upsert_session("M1", status="working")
     live.inspector.ingest("quiet-agent", {"kind": "message", "role": "user", "text": "quiet"})
     live.inspector.ingest(
         "agent-one",
@@ -266,7 +264,7 @@ def domain_rows():
         {"org_id": "o", "correlation_id": "d", "created_at": live._stamp(), "text": "private tail"},
     )
     live.rename_agent("agent-one", "Katherine Johnson", 2)
-    live.set_mission_stage("pi:M1", "review")
+    live.upsert_session("M1",status="blocked")
     live.inspector.ingest(
         "agent-one",
         {
@@ -328,7 +326,7 @@ def test_dirty_private_and_noncore_domains_match_full_replay_without_writes():
         decode_checkpoint(packed, checksum),
         full_streams=streams,
         tail_rows=tail,
-        structured={name: [] for name in ("missions", "sessions", "hosts", "services")},
+        structured={name: [] for name in ("sessions", "hosts", "services")},
         coverage={**coverage, "position": len(rows)},
     )
     assert_domain_equivalence(restored, expected)
@@ -375,7 +373,7 @@ def test_backdated_inspector_completion_preserves_full_replay_stats():
         checkpoint,
         full_streams=streams,
         tail_rows=tail,
-        structured={name: [] for name in ("missions", "sessions", "hosts", "services")},
+        structured={name: [] for name in ("sessions", "hosts", "services")},
         coverage={**coverage, "position": len(all_rows)},
     )
     for role in ("viewer", "operator"):
@@ -409,7 +407,7 @@ def recover_rows_from_checkpoint(prefix, tail):
         decode_checkpoint(packed, checksum),
         full_streams=streams,
         tail_rows=tail,
-        structured={name: [] for name in ("missions", "sessions", "hosts", "services")},
+        structured={name: [] for name in ("sessions", "hosts", "services")},
         coverage={**coverage, "position": len(rows)},
     )
     assert actual._sink.rows == []
@@ -517,7 +515,7 @@ def test_dirty_inspector_session_replays_authoritative_global_retention_history(
         decode_checkpoint(packed, checksum),
         full_streams=streams,
         tail_rows=tail,
-        structured={name: [] for name in ("missions", "sessions", "hosts", "services")},
+        structured={name: [] for name in ("sessions", "hosts", "services")},
         coverage={**coverage, "position": len(sink.rows)},
     )
     assert (

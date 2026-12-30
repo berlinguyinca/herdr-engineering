@@ -146,10 +146,10 @@ def test_hosts_health(server):
 
 def test_activity_returns_recent_events(server):
     c, repo = server
-    repo.create_mission("a")
+    repo.create_session()
     status, _, body = c.get("/api/v1/activity?limit=5")
     events = json.loads(body)["events"]
-    assert any(e["event_type"] == "MissionCreated" for e in events)
+    assert any(e["event_type"] == "SessionCreated" for e in events)
 
 
 def test_send_message_and_action(server):
@@ -240,12 +240,12 @@ def test_host_detail_and_telemetry_routes(server):
 
 def test_entity_event_stream(server):
     c, repo = server
-    mid = repo.create_mission("stream me")
-    repo.set_mission_stage(mid, "implementation")
-    status, _, body = c.get(f"/api/v1/events?entity_type=mission&entity_id={mid}")
+    mid = repo.create_session(agent_role="stream")
+    repo.upsert_session(mid,status="working")
+    status, _, body = c.get(f"/api/v1/events?entity_type=session&entity_id={mid}")
     assert status == 200
     events = json.loads(body)["events"]
-    assert [e["event_type"] for e in events] == ["MissionCreated", "MissionStageChanged"]
+    assert [e["event_type"] for e in events] == ["SessionCreated", "SessionUpdated"]
     assert events[0]["sequence"] == 0 and events[1]["sequence"] == 1
     # missing params -> 400
     status, _, _ = c.get("/api/v1/events")

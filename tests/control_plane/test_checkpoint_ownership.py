@@ -10,17 +10,15 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 
 def test_restore_projection_consumes_checkpoint():
-    """The restore mutates its checkpoint and adopts the decoded mission records."""
+    """The restore mutates its checkpoint and adopts the decoded session records."""
     # Build a minimal repository with some state
     repo = ControlPlaneRepo()
-    repo._missions['m1'] = {'mission_id': 'm1', 'title': 'Test Mission', 'sessions': []}
-    repo._sessions['s1'] = {'session_id': 's1', 'mission_id': 'm1'}
+    repo._sessions['s1'] = {'session_id': 's1', 'workspace_id': 'w1'}
     repo._hosts['h1'] = {'host_id': 'h1', 'hostname': 'test-host'}
     repo._services['svc1'] = {'service_id': 'svc1', 'host_id': 'h1', 'port': 8080}
 
     # Build a capsule from the repo (capture_projection requires event_core)
     event_core = {
-        'missions': repo._missions,
         'sessions': repo._sessions,
         'hosts': repo._hosts,
         'services': repo._services,
@@ -30,13 +28,12 @@ def test_restore_projection_consumes_checkpoint():
 
     decoded = json.loads(json.dumps(capsule))
     state = decoded['repo']
-    original_mission = state['missions']['m1']
+    original_session = state['sessions']['s1']
     assert 'scheduler_reservations' in state
 
     repo_a = ControlPlaneRepo()
     # restore_projection expects structured to be a dict of the structured tables
     structured = {
-        'missions': [],
         'sessions': [],
         'hosts': [],
         'services': [],
@@ -53,5 +50,5 @@ def test_restore_projection_consumes_checkpoint():
     )
 
     assert 'scheduler_reservations' not in state
-    assert repo_a._missions['m1'] is original_mission
+    assert repo_a._sessions['s1'] is original_session
     assert 's1' in repo_a._sessions
