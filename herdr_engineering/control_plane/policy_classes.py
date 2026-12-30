@@ -1225,7 +1225,7 @@ def audit_digest(
     policies = {policy.name: policy for policy in classes}
     if len(policies) != len(classes):
         raise PolicyClassError("duplicate policy class name")
-    by_class: dict[tuple[str | None, str | None], dict] = {}
+    by_class: dict[tuple[str | None, str | None, str | None, bool], dict] = {}
     totals = {}
     streaks = {}
     clusters = []
@@ -1236,9 +1236,8 @@ def audit_digest(
             r.class_name,
             {"class": r.class_name, "spend": Fraction(0), "currency": currency, "executions": 0},
         )
-        if r.outcome == ALLOW and (
-            policy is None or (r.at >= policy.created_at and policy.window.covers(r.at))
-        ):
+        current = policy is not None and r.at >= policy.created_at and policy.window.covers(r.at)
+        if r.outcome == ALLOW and (current or policy is None):
             if policy is not None and _scope_refusals(
                 policy, r.action, Target.parse(r.target), r.project, r.milestone
             ):
@@ -1255,7 +1254,8 @@ def audit_digest(
             clusters.append(
                 f"failure cluster: {streak} consecutive refusals of {r.action} under {r.class_name or 'no class'}"
             )
-        key = (r.class_name, r.project)
+        group_currency = currency if current else (r.currency if r.outcome == ALLOW else None)
+        key = (r.class_name, r.project, group_currency, current)
         cell = by_class.setdefault(
             key,
             {
@@ -1282,9 +1282,9 @@ def audit_digest(
         else:
             cell["fallbacks"] += 1
     caps = {c.name: c.ceiling.cap for c in classes if c.ceiling.cap is not None}
-    used = {name for name, _ in by_class}
+    used = {key[0] for key in by_class}
     for name in caps.keys() - used:
-        by_class[name, None] = {
+        by_class[name, None, policies[name].ceiling.currency, True] = {
             "class": name,
             "project": None,
             "executions": 0,
@@ -1323,11 +1323,11 @@ def audit_digest(
         summaries.append({**total, "spend": float(total["spend"]), "near_ceiling": near})
     flagged = {r["class"] for r in summaries if r["near_ceiling"]}
     views: list[dict] = []
-    for (class_name, project), cell in sorted(
-        by_class.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))
+    for (class_name, project, _, current), cell in sorted(
+        by_class.items(), key=lambda kv: tuple(map(str, kv[0]))
     ):
-        cap = None if class_name is None else caps.get(class_name)
-        near = class_name in flagged
+        cap = caps.get(class_name) if current else None
+        near = current and class_name in flagged
         views.append(
             {
                 **{k: v for k, v in cell.items() if k not in ("targets", "actions")},

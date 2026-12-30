@@ -1590,3 +1590,15 @@ def test_digest_context_has_the_same_validation_as_the_request(key, invalid):
     row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
     with pytest.raises(pc.PolicyClassError):
         pc.audit_digest([{**row, key: invalid}])
+
+
+def test_recreated_class_does_not_mix_prior_currency_with_current_utilization():
+    current = make(ceiling=pc.Ceiling(25, "EUR"))
+    action = request(currency="EUR", estimated_cost=5)
+    row = pc.audit_record(pc.evaluate([current], action, at=T0, spend=charges()), action)
+    past = {**row, "currency": "USD", "at": T0 - 1, "cost": 24}
+    result = pc.audit_digest([past, row], classes=[current], now=T0 + 1)
+    assert {r["currency"]: r["spend"] for r in result["classes"]} == {"USD": 24, "EUR": 5}
+    assert result["totals"][0]["spend"] == 5
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_digest([{**past, "at": T0}], classes=[current])
