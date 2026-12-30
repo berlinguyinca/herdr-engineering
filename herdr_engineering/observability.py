@@ -1,6 +1,6 @@
 """Observability, metrics and security detection (spec 0170).
 
-Correlated IDs across machine/session/mission/worktree/dev lease/test/CI/
+Correlated IDs across machine/session/worktree/dev lease/test/CI/
 artifact. In-memory metrics counters plus a security listener detector that
 reports any public (non-loopback, non-tailnet) listener as a finding. No
 secrets or hidden reasoning in telemetry.

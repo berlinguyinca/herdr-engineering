@@ -26,6 +26,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
+# NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.
