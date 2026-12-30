@@ -146,6 +146,14 @@ def _run_context(row):
         url = "https:" + url
     elif host and isinstance(url, str) and url.startswith("/"):
         url = f"https://{host}{url}"
+    elif host and isinstance(url, str) and "://" not in url and "@" not in url:
+        if url.lower().startswith(host.lower() + "/") and url.rstrip("/").count("/") >= 2:
+            url = "https://" + url
+        elif not project_links.canonical_repository(url) or (
+            isinstance(row.get("repository"), str)
+            and url.startswith(row["repository"].strip("/") + "/")
+        ):
+            url = f"https://{host}/{url}"
     link = project_links.canonical_repository(url, forge_host=host)
     if url and not link:
         run["repository_identity_conflict"] = True

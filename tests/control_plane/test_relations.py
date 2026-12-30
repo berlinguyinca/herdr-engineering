@@ -639,3 +639,26 @@ def test_provider_identity_evidence_is_sufficient_for_session_links(slug, detail
     repo.observe_ci_pipeline({"provider_repo_id": 7, "run_number": 1, **details})
     assert _ids(relations.related(repo, "session", "s"), "ci") == {"7:1"}
     assert _ids(relations.related(repo, "ci", "7:1"), "agents") == {"s"}
+
+
+@pytest.mark.parametrize(
+    "path", ["org/app/pull/7", "/org/app/pull/7", "forge.test:8443/org/app/pull/7"]
+)
+def test_relative_forge_urls_resolve_against_custom_port(path):
+    repo = ControlPlaneRepo()
+    slug = "forge.test:8443/org/app"
+    repo.upsert_session("s", repository_id=slug, commit_sha="a" * 40)
+    repo.upsert_pull_request("p", repository=slug, number=7)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "org/app",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "forge_url": path,
+            "forge_host": "forge.test:8443",
+            "ref": "refs/pull/7/head",
+            "revision": "a" * 40,
+        }
+    )
+    assert _ids(relations.related(repo, "pr", "p"), "ci") == {"7:1"}
+    assert _ids(relations.related(repo, "ci", "7:1"), "agents") == {"s"}
