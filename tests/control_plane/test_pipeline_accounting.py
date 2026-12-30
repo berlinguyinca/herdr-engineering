@@ -243,8 +243,20 @@ def test_a_replay_in_the_repeated_hour_is_the_same_receipt(database):
 
 @pytest.mark.parametrize("field", ["room_ref", "host", "worktree_ref"])
 def test_network_addresses_are_not_references(field):
-    for address in ("10.0.0.1", "ssh:10.0.0.1:22", "fe80::1"):
+    for address in (
+        "10.0.0.1",
+        "10.0.0.1.",
+        "ssh:10.0.0.1:22",
+        "fe80::1",
+        "2001:db8:0:0:0:0:0:1",
+        "2001:DB8:0:0:0:0:0:1",
+    ):
         if field == "host" and ":" in address:
             continue
         with pytest.raises(ValueError):
             ledger._check_session(replace(worker(), **{field: address}))
+
+
+def test_versions_and_ordinary_references_are_not_addresses():
+    for reference in ("release-1.2.3", "build-1.2.3.4.5", "room:a1:b2:c3", "herdr:bender:eng:4"):
+        ledger._check_session(replace(worker(), room_ref=reference))
