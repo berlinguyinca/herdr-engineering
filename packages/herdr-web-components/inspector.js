@@ -85,7 +85,6 @@ export function renderAssociations(data) {
   const a = (data.summary && data.summary.association) || {};
   const models = (data.summary && data.summary.models) || [];
   const rows = [];
-  if (a.mission_id) rows.push(['Mission', a.mission_id]);
   if (a.handoff_id || a.handoff_from) rows.push(['Handoff', [a.handoff_from && `from ${a.handoff_from}`, a.handoff_id].filter(Boolean).join(' · ')]);
   if (a.parent_session_id) rows.push(['Parent agent', a.parent_session_id]);
   if (a.worktree) rows.push(['Worktree', a.worktree]);
@@ -186,7 +185,7 @@ export function renderEvent(e, prefs = {}) {
       break;
     case 'association':
       title = 'association';
-      body = `<div class="hd-ins__text">${['mission_id', 'handoff_from', 'handoff_id', 'worktree', 'branch'].filter((k) => d[k]).map((k) => `${esc(k)}: ${esc(d[k])}`).join(' · ')}${d.pr ? ` · PR #${esc(d.pr.number ?? '?')}` : ''}</div>`;
+      body = `<div class="hd-ins__text">${['parent_session_id', 'handoff_from', 'handoff_id', 'worktree', 'branch'].filter((k) => d[k]).map((k) => `${esc(k)}: ${esc(d[k])}`).join(' · ')}${d.pr ? ` · PR #${esc(d.pr.number ?? '?')}` : ''}</div>`;
       break;
     case 'lifecycle':
       title = `agent ${esc(d.phase)}`;

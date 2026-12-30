@@ -1,7 +1,9 @@
 # Automated PR review and merge gate
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-22-automated-review-merge-gate-design.md).
+
 Status: draft for approval. Nothing here is built yet.
-Repos: `herdr-engineering` (control plane, owns the pipeline), `pi-engineering` (reuses its merge-gate decision code and its pi-mission agents).
+Repos: `herdr-engineering` (control plane, owns the pipeline), `pi-engineering` (reuses its merge-gate decision code and its Pi agents).
 
 ## Intent and the why
 
@@ -56,7 +58,7 @@ All state is keyed by head SHA. A push creates a new SHA and supersedes everythi
 3. **Reviewer pool.** Workers are agent sessions started the same way `collab-spawn.py` starts agents (herdr workspace per worker, round robin over enabled hosts). The reviewer model is never the model that authored the PR (separation of duties, reusing the rule from pi-engineering's lifecycle). Pool size scales between a min and max with queue depth; idle workers are retired. Models come from the hosted fleet.
 4. **Review output.** The reviewer must produce a structured verdict: PASS, or FAIL with findings (file, line, severity, required change). Findings are fingerprinted so a later round can tell new findings from unchanged ones.
 5. **Merge gate.** Reuses the pure `decideMerge` logic from `pi-engineering/src/merge/mergeGate.ts`: CI results and the review verdict are accepted only if their SHA equals the PR head. The result is published to GitHub as a commit status (for example `herdr/review-gate`) that branch protection marks required. Only the pipeline's credential can set it. On `merge`, the pipeline merges the PR through the GitHub API.
-6. **Author notification.** Findings or CI failures are delivered to the agent that opened the PR, found through its session link recorded at spawn (`pane:<host>:<pane>` for herdr/collab agents; the mission for pi agents). If the author session is gone, the pipeline spawns a fresh fixer agent with the PR, the findings and the branch.
+6. **Author notification.** Findings or CI failures are delivered to the agent that opened the PR, found through its session link recorded at spawn (`pane:<host>:<pane>` for herdr/collab agents; the runtime session for Pi agents). If the author session is gone, the pipeline spawns a fresh fixer agent with the PR, the findings and the branch.
 7. **Round cap and escalation.** A PR may go through at most R review rounds (default 4, configurable). On the cap, or if the same finding fingerprint is returned unchanged after a fix attempt, the PR is marked `escalated`, the gate stays red, and the user is notified. Escalation is the only point the user is pulled in during a PR's life.
 8. **Main-branch verification.** After merge, the full suite runs on main in Woodpecker (may take very long; it never blocks merges). Disabled tests must be listed in an explicit, versioned per-repo file; a skip anywhere else counts as a failure. On failure, notify the author agent and the user, naming the PR whose merge most likely caused it (first merged commit after the last green main run).
 9. **Dashboard.** A native page, in the style of the CI and Reviews pages, shows the queue, reviewers (busy/idle, model), and each PR's state and round count.
@@ -74,7 +76,7 @@ Required PR-level pipelines/checks; how affected tests are selected; the main-br
 
 ## Decided by me (not confirmed by the user)
 
-- Both agent families (herdr/collab agents and pi missions) are supported as authors, since the user did not say which they use.
+- Both agent families (herdr/collab agents and Pi sessions) are supported as authors, since the user did not say which they use.
 - Default round cap of 4; escalation on repeated identical findings.
 - Pool defaults and scaling thresholds are left to configuration with conservative defaults.
 - The gate is a GitHub commit status plus API merge, not GitHub's native merge queue.
@@ -82,7 +84,7 @@ Required PR-level pipelines/checks; how affected tests are selected; the main-br
 
 ## Decided by the user after the builder check
 
-- **Scope: every PR in an enrolled repo**, including PRs the user opens by hand or that come from unmanaged agents. This requires an **author registry**: a durable map from (repo, PR) to the author session (host, pane or mission) and the authoring model, written when an agent is spawned or opens a PR. A PR with no registry entry, or whose author session is gone, is fixed by a **fresh fixer agent** the pipeline starts with the PR branch, the findings and the CI logs. The fixer's model may be any hosted model; the reviewer must still differ from whichever model wrote the code being reviewed (for a hand-written PR, any reviewer is acceptable). The registry is a prerequisite slice, built first.
+- **Scope: every PR in an enrolled repo**, including PRs the user opens by hand or that come from unmanaged agents. This requires an **author registry**: a durable map from (repo, PR) to the author session (host, pane or session) and the authoring model, written when an agent is spawned or opens a PR. A PR with no registry entry, or whose author session is gone, is fixed by a **fresh fixer agent** the pipeline starts with the PR branch, the findings and the CI logs. The fixer's model may be any hosted model; the reviewer must still differ from whichever model wrote the code being reviewed (for a hand-written PR, any reviewer is acceptable). The registry is a prerequisite slice, built first.
 - **Credentials: a dedicated GitHub App** for the pipeline sets the gate status and merges. Agents get tokens that can push branches and open PRs but cannot set commit statuses or merge. PATs are minimised: the goal is the App plus the minimum agent-scoped credentials, and no shared personal token.
 
 ## Further calls by me after the builder check (not confirmed by the user)
