@@ -992,12 +992,14 @@ def _receipt_reason(receipt):
     )[:500]
 
 
-def supported_runtime(data):
+def supported_runtime(data, descriptor):
     """Unknown maintenance responsibilities require an operator before any reload."""
     runtime = data.get("runtime")
     caps = runtime.get("capabilities") if isinstance(runtime, dict) else None
     return (
-        data.keys() <= SESSION_FIELDS
+        type(data.get("pid")) is int
+        and all(data.get(k) == descriptor[k] for k in ("instanceId", "sessionId", "pid"))
+        and data.keys() <= SESSION_FIELDS
         and isinstance(caps, list)
         and all(isinstance(c, str) for c in caps)
         and set(caps) == CAPABILITIES
@@ -1008,12 +1010,21 @@ def _session(plan, state, transport, target, root, save):
     descriptor, data = _live_with_retry(transport, target, root, state["sessionId"], state["pid"])
     state["instanceId"] = descriptor["instanceId"]
     runtime = data.get("runtime") or {}
-    if not supported_runtime(data):
+    if not supported_runtime(data, descriptor):
         state["status"] = "bootstrap_required"
         state["error"] = "unsupported session maintenance contract"
         return
-    for key, operation in state.get("operations", {}).items():
-        if key not in {"prepare", "reload"} or operation.get("request", {}).get("action") != key:
+    operations = state.get("operations", {})
+    if not isinstance(operations, dict):
+        raise ValueError("invalid saved rollout operations")
+    for key, operation in operations.items():
+        if (
+            key not in {"prepare", "reload"}
+            or not isinstance(operation, dict)
+            or not isinstance(operation.get("request"), dict)
+            or operation["request"].get("action") != key
+            or ("receipt" in operation and not isinstance(operation["receipt"], dict))
+        ):
             raise ValueError("unsupported maintenance operation in saved rollout")
     activation_needed = (
         runtime.get("commit") != plan["revision"] or runtime.get("pending") is not False
@@ -1062,7 +1073,7 @@ def _session(plan, state, transport, target, root, save):
         )
         state["instanceId"] = descriptor["instanceId"]
         runtime = data.get("runtime") or {}
-        if not supported_runtime(data):
+        if not supported_runtime(data, descriptor):
             state["status"] = "bootstrap_required"
             state["error"] = "unsupported session maintenance contract after activation"
             return

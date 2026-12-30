@@ -213,7 +213,7 @@ class RecoveryTransport(PiTransport):
             "agentStatus": agent.get("agent_status"),
             "currentTool": data.get("currentTool"),
             "runtime": data.get("runtime", {}),
-            "sessionControl": supported_runtime(data),
+            "sessionControl": supported_runtime(data, descriptor),
             "sourceRoot": root,
             "installedCommit": Path(root).name,
         }

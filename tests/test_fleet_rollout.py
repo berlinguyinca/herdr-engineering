@@ -43,6 +43,9 @@ class Wire:
             "reply": {
                 "ok": True,
                 "data": {
+                    "sessionId": host + "-conversation",
+                    "pid": 42,
+                    "instanceId": host + "-instance",
                     "runtime": {
                         "commit": "b" * 40,
                         "hostCommit": SHA,
@@ -105,6 +108,7 @@ class Wire:
             row["reply"]["data"]["runtime"]["commit"] = SHA
             row["reply"]["data"]["runtime"]["generation"] += 1
             row["descriptor"]["instanceId"] += "-new"
+            row["reply"]["data"]["instanceId"] = row["descriptor"]["instanceId"]
         receipt = {
             "operationId": request["operationId"],
             "action": request["action"],
@@ -415,6 +419,7 @@ def test_one_stale_session_does_not_starve_other_sessions_on_host(tmp_path):
     second["descriptor"]["sessionId"] = "second-conversation"
     second["descriptor"]["instanceId"] = "second-instance"
     second["descriptor"]["pid"] = 43
+    second["reply"]["data"].update(second["descriptor"])
     second["reply"]["data"]["runtime"]["commit"] = SHA
     old_native = wire.native
     wire.native = lambda t: (
@@ -1999,6 +2004,7 @@ def test_revived_session_restarts_maintenance_instead_of_reusing_old_receipts(
     wire.misses = 0
     wire.rows["bender"] = wire.row("bender")
     wire.rows["bender"]["descriptor"].update(pid=new_pid, instanceId="bender-instance-b")
+    wire.rows["bender"]["reply"]["data"].update(wire.rows["bender"]["descriptor"])
     calls_before = len(wire.calls)
     revived = _bender(apply(store, plan, wire))
 
@@ -2931,7 +2937,6 @@ def test_current_runtime_acceptance_only_records_activation_evidence(tmp_path):
     wire = Wire()
     data = wire.rows["bender"]["reply"]["data"]
     runtime = data["runtime"]
-    data.clear()
     data["runtime"] = {
         **runtime,
         "capabilities": ["runtime.describe", "runtime.prepare", "runtime.reload"],
@@ -2970,3 +2975,28 @@ def test_malformed_activation_is_scoped_to_the_session(tmp_path):
     store, plan = setup_rollout(tmp_path)
     wire = UpgradedWire(lambda data: data.update(runtime=["bad"]))
     assert _bender(apply(store, plan, wire))["status"] == "bootstrap_required"
+
+
+@pytest.mark.parametrize("field", ["sessionId", "instanceId", "pid"])
+@pytest.mark.parametrize("after", [False, True])
+def test_activation_status_requires_the_exact_session(field, after, tmp_path):
+    store, plan = setup_rollout(tmp_path)
+    wire = UpgradedWire(lambda data: data.update({field: "different"}))
+    if not after:
+        wire.rows["bender"]["reply"]["data"][field] = None
+    assert _bender(apply(store, plan, wire))["status"] == "bootstrap_required"
+    if not after:
+        assert not wire.calls
+
+
+@pytest.mark.parametrize("bad", [[], {"prepare": "bad"}, {"reload": {"request": []}}])
+def test_corrupt_operations_block_only_that_session(tmp_path, bad):
+    store, plan = setup_rollout(tmp_path)
+    wire = Wire()
+    state = apply(store, plan, wire)
+    _bender(state)["operations"] = bad
+    store.write(state)
+    wire.offline.clear()
+    result = apply(store, plan, wire)
+    assert _bender(result)["status"] == "blocked"
+    assert result["hosts"]["beast"]["status"] == "complete"
