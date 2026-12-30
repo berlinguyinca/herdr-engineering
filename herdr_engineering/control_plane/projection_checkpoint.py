@@ -33,6 +33,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.
 # NO_STATE_CHANGE: offline quarantine preserves the original journal fields and leaves recovery logic unchanged.
 # v4 preserves native workspace identity and label on session replay.
+# NO_STATE_CHANGE: the sinfo reader serves placement and capacity views. No cluster reading enters the journal.
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5

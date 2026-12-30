@@ -43,3 +43,26 @@ test("an operator can pause reservations without overwriting a stale draft", asy
     await panel.evaluate((e) => e.scrollWidth - e.clientWidth),
   ).toBeLessThanOrEqual(1);
 });
+
+test("capacity that nobody can read is unknown, not zero", async ({
+  page,
+  context,
+}) => {
+  await context.setExtraHTTPHeaders({
+    "X-API-Key": process.env.CAPACITY_TEST_CREDENTIAL ?? "",
+  });
+  await page.setViewportSize({ width: 390, height: 840 });
+  await page.goto("/#/scheduling");
+  const panel = page.locator("[data-capacity-report]");
+  await panel.locator("summary").first().click({ timeout: 6000 });
+  // The reservation saved by the editor test above has no cluster configured for reading.
+  const cluster = panel.locator("[data-cluster-report=compute]");
+  await expect(cluster).toContainText("Free capacity is unknown");
+  await expect(cluster).toContainText("Limit · 0 CPUs");
+  await expect(cluster).not.toContainText("Free now");
+  await panel.getByRole("button", { name: "Refresh capacity" }).click();
+  await expect(panel.getByRole("status")).toHaveText("");
+  expect(
+    await panel.evaluate((e) => e.scrollWidth - e.clientWidth),
+  ).toBeLessThanOrEqual(1);
+});

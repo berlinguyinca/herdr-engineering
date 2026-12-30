@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import placement
 
@@ -72,6 +72,37 @@ def slurm_config(value: Any) -> list[dict[str, Any]]:
     return out
 
 
+class SinfoRow(NamedTuple):
+    """One node in one partition. ``state`` keeps its suffix: ``idle*`` is a node that does not respond."""
+
+    partition: str
+    up: bool
+    node: str
+    state: str
+    allocated: int
+    idle: int
+    other: int
+    total: int
+    free_memory: str
+    memory: str
+    gpu_total: int
+
+
+def sinfo_row(line: str) -> SinfoRow | None:
+    """A line of ``sinfo -N -h -o SINFO_FORMAT``, or None when it is anything else."""
+    fields = line.strip().split("|")
+    if len(fields) != 8:
+        return None
+    name, avail, node, state, cpus, free_mem, mem, gres = fields
+    name = name.rstrip("*")
+    counts = cpus.split("/")
+    if (not _PARTITION_RE.fullmatch(name) or not _HOST_RE.fullmatch(node) or len(counts) != 4
+            or not all(c.isdigit() for c in counts)):
+        return None
+    return SinfoRow(name, avail.strip() == "up", node, state.strip(), *(int(c) for c in counts), free_mem, mem,
+                    sum(int(count) for count in _GPU_RE.findall(gres)))
+
+
 def parse_sinfo(text: str) -> dict[str, dict[str, Any]]:
     """Per partition: availability and the usable nodes, from ``sinfo -N -h -o SINFO_FORMAT`` lines.
 
@@ -80,27 +111,19 @@ def parse_sinfo(text: str) -> dict[str, dict[str, Any]]:
     GPUs count only on a node with no allocated CPU (``sinfo`` does not report GPU use, so this errs towards none)."""
     parts: dict[str, dict[str, Any]] = {}
     for line in text.splitlines():
-        fields = line.strip().split("|")
-        if len(fields) != 8:
+        seen = sinfo_row(line)
+        if seen is None:
             continue
-        name, avail, node, state, cpus, free_mem, mem, gres = fields
-        name = name.rstrip("*")
-        counts = cpus.split("/")
-        if (not _PARTITION_RE.fullmatch(name) or not _HOST_RE.fullmatch(node) or len(counts) != 4
-                or not all(c.isdigit() for c in counts)):
+        row = parts.setdefault(seen.partition, {"up": True, "nodes": []})
+        row["up"] = row["up"] and seen.up
+        if seen.state.rstrip("*~#!%$@^-") not in _USABLE_STATES or len(row["nodes"]) >= MAX_NODES:
             continue
-        alloc, idle, _other, total = (int(c) for c in counts)
-        row = parts.setdefault(name, {"up": True, "nodes": []})
-        row["up"] = row["up"] and avail.strip() == "up"
-        if state.strip().rstrip("*~#!%$@^-") not in _USABLE_STATES or len(row["nodes"]) >= MAX_NODES:
-            continue
-        size = int(re.sub(r"\D", "", mem) or 0)
-        free = int(re.sub(r"\D", "", free_mem) or 0)
-        gpu = _GPU_RE.search(gres)
+        size = int(re.sub(r"\D", "", seen.memory) or 0)
+        free = int(re.sub(r"\D", "", seen.free_memory) or 0)
         row["nodes"].append({
-            "node": node, "cpus": idle, "memory_mb": min(free, size) if size else free,
-            "gpus": int(gpu.group(1)) if gpu and alloc == 0 else 0,
-            "gpu_total": int(gpu.group(1)) if gpu else 0, "cpus_total": total})
+            "node": seen.node, "cpus": seen.idle, "memory_mb": min(free, size) if size else free,
+            "gpus": seen.gpu_total if seen.allocated == 0 else 0,
+            "gpu_total": seen.gpu_total, "cpus_total": seen.total})
     return parts
 
 
