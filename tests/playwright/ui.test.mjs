@@ -614,7 +614,7 @@ test('overview keeps healthy panels through partial errors and links to the exac
   await page.locator('herdr-app-shell .hd-shell__link[data-path="/hosts"]').click();
   await page.waitForFunction(()=>location.hash==='#/hosts'&&document.querySelector('herdr-app-shell').shadowRoot.querySelector('.hd-shell__menu').getAttribute('aria-expanded')==='false');
   assert.equal(await menu.getAttribute('aria-expanded'),'false');
-  await page.waitForFunction(()=>document.activeElement===document.querySelector("#view h1"),null,{timeout:4000});
+  await page.waitForFunction(()=>document.activeElement===document.querySelector("#view h1"),null,{timeout:scaled(4000)});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  },{BURST:'0',SERVICE_CATALOG:'1'});
 });
