@@ -11,14 +11,14 @@ def stamp(minutes):
     return (T0 + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
 
 
-def session(sid="s1", *, branch="feat/x", start=0, end=60, mission=None, repository="github.com/org/app", commit_sha=None):
+def session(sid="s1", *, branch="feat/x", start=0, end=60, repository="github.com/org/app", commit_sha=None):
     return {"commit_sha": commit_sha, "session_id": sid, "repository_id": repository, "branch": branch, "created_at": stamp(start), "updated_at": stamp(end),
-            "status": "finished", "mission_id": mission, "agent_role": "coder", "runtime": "pi"}
+            "status": "finished", "agent_role": "coder", "runtime": "pi"}
 
 
-def pull(number=7, *, status="merged", branch="feat/x", minutes=30, mission=None, repository="github.com/org/app", updated=100, merged=100):
+def pull(number=7, *, status="merged", branch="feat/x", minutes=30, repository="github.com/org/app", updated=100, merged=100):
     return {"merged_at": stamp(merged) if merged is not None else None, "number": number, "repository": repository, "branch": branch, "status": status, "created_at": stamp(minutes),
-            "updated_at": stamp(updated), "url": f"https://github.com/org/app/pull/{number}", "mission_id": mission}
+            "updated_at": stamp(updated), "url": f"https://github.com/org/app/pull/{number}"}
 
 
 def run(number, minutes, *, sha=None, state="success", branch="feat/x", event="push", ref=None):
@@ -30,8 +30,8 @@ def view(*rows):
     return {"repos": [{"id": 7, "forge_url": "https://github.com/org/app"}], "pipelines": {"org/app": list(rows)}}
 
 
-def handoff(hid, source, target, *, history, state, mission=None):
-    return {"handoff_id": hid, "state": state, "created_at": history[0][1], "mission_id": mission, "goal": "implement the parser",
+def handoff(hid, source, target, *, history, state):
+    return {"handoff_id": hid, "state": state, "created_at": history[0][1], "goal": "implement the parser",
             "source": {"harness": "pi", "session_id": source}, "target": {"harness": "claude", "session_id": target},
             "history": [{"state": s, "at": a} for s, a in history]}
 

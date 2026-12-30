@@ -296,7 +296,6 @@ function prTrail(ctx) {
     sessions: [
       {session_id: IDS.sessions[0], name: 'queue-retry implementer', role: 'implementer', runtime: 'claude', model: 'claude-sonnet-5-5', host_id: IDS.hosts[0], started_at: ctx.ago(2 * D + H), rule: 'branch_match'},
       {session_id: IDS.sessions[1], name: 'queue-retry reviewer', role: 'reviewer', runtime: 'codex', model: 'gpt-5.5', host_id: IDS.hosts[1], started_at: ctx.ago(20 * H), rule: 'review_gate'}],
-    inferred_sessions: [{session_id: IDS.sessions[2], name: 'scratch investigation', role: 'explorer', runtime: 'claude', model: 'claude-haiku-4-5', host_id: IDS.hosts[2], started_at: ctx.ago(2 * D + 3 * H), rule: 'path_overlap'}],
     ambiguous: [{session_id: IDS.sessions[3]}], handoffs: [], reviews: [], ci_runs: [],
     timeline: [
       {kind: 'session', at: ctx.ago(2 * D + H), text: 'Implementer session s-101 started on beast', ref: IDS.sessions[0], rule: 'branch_match'},
