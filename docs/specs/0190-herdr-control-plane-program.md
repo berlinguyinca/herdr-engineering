@@ -87,11 +87,13 @@ stable ID (Spec §18: `session_id`, `service_id`,
 
 ## Event protocol (Spec §48–51)
 
-Standardized events (MissionCreated…ArtifactFailed), envelope
-(`event_id`, `schema_version`, `source_timestamp`, `ingest_timestamp`,
-`entity_type/id`, optional `session_id`, `sequence`,
-`event_type`, `payload`), globally-unique ids, idempotent ingestion,
-deterministic sequencing per logical stream, UTC timestamps.
+Session events such as `SessionStarted` carry a versioned envelope with
+`event_id`, `schema_version`, source and ingest timestamps, entity type and
+ID, optional `session_id`, sequence, event type and payload. The authoritative
+wire definitions live in `herdr_engineering/control_plane/events.py`. Existing
+journals can include additional legacy fields. Ingestion deduplicates event
+IDs per authenticated principal and orders each logical stream independently.
+Timestamps use UTC.
 
 ## Storage (Spec §4, §53–57)
 
