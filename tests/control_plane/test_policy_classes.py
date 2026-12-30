@@ -1534,3 +1534,15 @@ def test_proposals_ignore_future_costs_and_refuse_future_approval():
     assert pc.propose_from_approval(approval(), history=[future], now=T0).ceiling.cap == 1.5
     with pytest.raises(pc.PolicyClassError):
         pc.propose_from_approval(future, history=[], now=T0)
+
+
+@pytest.mark.parametrize("kind", ["project", "milestone"])
+def test_allowed_digest_rows_require_consistent_scope(kind):
+    action = request(target=pc.Target(kind, "one"), project="one")
+    policy = make(scope=pc.Scope(**{kind + "s": ("one",)}))
+    row = pc.audit_record(pc.evaluate([policy], action, at=T0, spend=charges()), action)
+    assert row["outcome"] == pc.ALLOW
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_digest([{**row, kind: "other"}])
+    row.pop(kind)
+    assert pc.audit_digest([row])["classes"][0]["project"] == "one"

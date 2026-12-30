@@ -1019,7 +1019,7 @@ def propose_from_approval(
     """Turn one approval into the narrowest proposed class that covers it.
 
     The scope is exactly the approved targets (no globs, no widening to siblings), the action types are exactly the
-    approved ones, the window is the smallest enforceable one, and the ceiling is what the approved actions of this
+    approved ones, the window uses the proposal default, and the ceiling is what the approved actions of this
     target have actually cost so far, so confirming the proposal does not hand out budget nobody asked for.
     """
     at = _instant(now, "now")
@@ -1133,7 +1133,7 @@ def _row(raw: Any, where: str) -> _Row:
     target = raw.get("target")
     if not isinstance(target, str):
         raise PolicyClassError(f"audit row {where}.target must be a string")
-    Target.parse(target)  # kind:name, refused when it is not
+    parsed_target = Target.parse(target)
     actor = _text(raw.get("actor"), _ACTOR, f"audit row {where}.actor")
     outcome = raw.get("outcome")
     if outcome == ALLOW or class_name is not None:
@@ -1153,6 +1153,12 @@ def _row(raw: Any, where: str) -> _Row:
     if not isinstance(currency, str) or _CURRENCY.fullmatch(currency) is None:
         raise PolicyClassError(f"audit row {where}.currency must be a three-letter code")
     project = raw.get("project")
+    if outcome == ALLOW and parsed_target.kind in ("project", "milestone"):
+        explicit = raw.get(parsed_target.kind)
+        if explicit is not None and explicit != parsed_target.name:
+            raise PolicyClassError("audit target conflicts with scope")
+        if parsed_target.kind == "project":
+            project = parsed_target.name
     if project is not None:
         project = _text(
             project,
