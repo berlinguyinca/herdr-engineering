@@ -134,7 +134,7 @@ def _identities(record, *, inventory=None):
     if not anchors and not host:
         anchors = fallback
     path = record.get("repository")
-    if host and not anchors and isinstance(path,str) and "://" not in path and not path.startswith("//"):
+    if host and not anchors and isinstance(path,str) and "://" not in path and not path.startswith(("//",host+"/")):
         relative = canonical_repository("https://" + host + "/" + path.lstrip("/"))
         if relative:
             anchors.add(relative)

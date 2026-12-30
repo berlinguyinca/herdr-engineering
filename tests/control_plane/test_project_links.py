@@ -452,3 +452,9 @@ def test_repository_group_can_match_the_forge_name():
     path="gitlab.com/sub/project"
     view["repos"][0].update(repository=path,clone_url="https://gitlab.com/"+path+".git",forge_url=None)
     assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/"+path
+
+
+def test_matching_explicit_forge_does_not_duplicate_qualified_repository():
+    view=snapshot()
+    view["repos"][0].update(forge_host="github.com",repository="github.com/org/frontend",clone_url=None,forge_url=None)
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="github.com/org/frontend"
