@@ -526,6 +526,11 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const now=Date.now();
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
+  function activityGap(events) {
+    if (!states.activity?.loaded || events.length < 50) return false;
+    const previous = new Set(records(data.events).map(e=>e.event_id).filter(Boolean));
+    return !records(events).some(e=>previous.has(e.event_id));
+  }
   const terminalEvents = new Set();
   const pendingEvents = new Set();
   function hasUnrecordedFinish() {
@@ -536,12 +541,15 @@ export function mountOverview(container, client, { freshness = () => null, workC
     let found=false;
     for (const event of records(events)) {
       const key=event.event_id;
-      if (!key || terminalEvents.has(key) || event.entity_type!=='session') continue;
+      if (!key || event.entity_type!=='session') continue;
       const terminal=['SessionFailed','SessionTerminated'].includes(event.event_type)
         || (['SessionStarted','SessionUpdated'].includes(event.event_type) &&
             ['finished','failed'].includes(recordOutcome(event.payload || {})));
       if (!terminal) continue;
-      terminalEvents.add(key);
+      const outcome=event.event_type==='SessionFailed' || recordOutcome(event.payload || {})==='failed' ? 'failed' : 'finished';
+      const identity = event.entity_id ? JSON.stringify([event.entity_id,outcome]) : key;
+      if (terminalEvents.has(identity)) continue;
+      terminalEvents.add(identity);
       if (workCenter) pendingEvents.add(key);
       if (terminalEvents.size>500) terminalEvents.delete(terminalEvents.values().next().value);
       found=true;
@@ -557,12 +565,13 @@ export function mountOverview(container, client, { freshness = () => null, workC
       // Query history after the first successful snapshot, so its finish
       // evidence cannot predate the terminal state we have just observed.
       const newFinish = key==='activity' && newTerminalEvent(response.events);
+      const missedActivity = key==='activity' && activityGap(response.events);
       const refreshHistory = key==='sessions' && (reconcileHistory || !states.sessions?.loaded ||
           hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt);
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
-      if (newFinish && !weeklyAbort && hasUnrecordedFinish()) loadWeekly();
+      if (missedActivity || (newFinish && !weeklyAbort && hasUnrecordedFinish())) loadWeekly();
       if (refreshHistory) {reconcileHistory=false;loadWeekly();}
       chip.ok(key); draw();
     },
@@ -585,7 +594,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     if(!zone && !start)return;
     const next=sanitizeWeekPreferences({timeZone:zone?zone.value:data.timeZone,weekStart:start?start.value:data.weekStart});
     applyWeekPrefs(next);saveWeekPreferences(weekStore,next);
-    delete data.weeklyHistory;loadWeekly(true);draw();
+    terminalEvents.clear();delete data.weeklyHistory;loadWeekly(true);draw();
   });
   container.addEventListener('click',event=>{
     // G5: in-memory only (per page); keys come from our own markup and are validated by weekCardModel.

@@ -335,3 +335,22 @@ test('a delayed first activity response can reveal a finish missing from the ini
  release();
  await until(()=>calls===2,'reconcile first activity response',2000);
 }));
+
+test('a disjoint full activity page reconciles once without waiting for a visible status change',async()=>withPage(async(page,base)=>{
+ let pageNumber=1, activityReads=0, histories=0;
+ await boot(page,base,'/overview',withFlag((p,url)=>{
+  if(p==='/api/v1/activity'){
+   activityReads++;
+   return {events:Array.from({length:50},(_,i)=>({event_id:pageNumber+'-'+i,entity_type:'host',event_type:'HostHeartbeat'}))};
+  }
+  if(p===WEEKLY){histories++;return weeklyBody();}
+  return rawHandler(p,url);
+ }));
+ await until(()=>activityReads===1&&histories===1,'first snapshot');
+ await until(async()=>/history from/.test(await page.locator(card).innerText()),'history applied');
+ pageNumber++;
+ await page.clock.runFor(10000);
+ await until(()=>histories===2,'rolling activity page',2000);
+ await page.clock.runFor(15000);
+ assert.equal(histories,2);
+}));
