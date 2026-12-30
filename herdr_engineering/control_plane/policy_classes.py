@@ -151,7 +151,7 @@ def _entries(value: Any, where: str, pattern: re.Pattern) -> tuple[str, ...]:
 class Ceiling:
     """The spend ceiling of one class in one window.
 
-    ``spent_before`` is the spend the class had already recorded when its ceiling was last widened, so a raised cap
+    ``spent_before`` is the spend recorded before its first ceiling increase, so a raised cap
     cannot erase the history that made the raise necessary.
     """
 
@@ -415,15 +415,11 @@ class PolicyClass:
 
     @property
     def retained_boundary(self) -> float:
-        """The last ceiling change, independent of subsequent scope changes."""
-        return next(
-            (
-                grant.until
-                for grant in reversed(self.prior_grants)
-                if grant.ceiling.cap != self.ceiling.cap
-            ),
-            self.created_at,
-        )
+        """The first cap increase retaining this balance. Later increases preserve it unchanged."""
+        for grant, following in zip(self.prior_grants, (*self.prior_grants[1:], self)):
+            if grant.ceiling.cap != following.ceiling.cap:
+                return grant.until
+        return self.created_at
 
     @property
     def last_change(self) -> float:
@@ -735,8 +731,15 @@ def _ceiling_refusal(
             spend(policy.name, at=at, since=max(policy.created_at, policy.window.started_at or 0)),
             "recorded spend",
         )
-        if spent < policy.ceiling.spent_before:
-            return "the spend reader is missing retained charges"
+        retained = policy.ceiling.spent_before
+        if retained:
+            since = max(policy.created_at, policy.window.started_at or 0)
+            before = math.nextafter(policy.retained_boundary, -math.inf)
+            if before < since:
+                return "retained charges have no verifiable historical interval"
+            subtotal = _amount(spend(policy.name, at=before, since=since), "retained subtotal")
+            if subtotal < retained or subtotal > spent:
+                return "the spend reader cannot verify retained charges"
     except (
         Exception
     ):  # A failed budget source must never authorize an action or leak connection details.

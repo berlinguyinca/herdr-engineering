@@ -1739,3 +1739,21 @@ def test_later_charges_never_fill_a_hole_in_retained_spend():
     assert any("retained" in a for a in report["anomalies"])
     assert any("exceeded" in a for a in report["anomalies"])
     assert not report["recommendations"]
+
+
+def test_repeated_ceiling_increase_does_not_move_retained_charges():
+    policy = make(ceiling=pc.Ceiling(25, spent_before=20))
+    policy = pc.widen(policy, "ceiling", 40, actor="operator", at=T0 + 5, reason="first increase")
+    policy = pc.widen(policy, "ceiling", 50, actor="operator", at=T0 + 9, reason="second increase")
+    action = request(estimated_cost=1, at=T0 + 10)
+    ledger = pc.SpendLedger(cap=50, window_seconds=3600)
+    ledger.record(policy.name, 20, T0 + 5)
+    assert not pc.evaluate(
+        [policy], action, at=T0 + 10, spend=ledger.spend_now
+    ).may_run_without_a_card
+    earlier = request(estimated_cost=20)
+    row = pc.audit_record(pc.evaluate([cls()], earlier, at=T0, spend=charges()), earlier)
+    report = pc.audit_digest([{**row, "at": T0 + 5}], classes=[policy], now=T0 + 10)
+    assert report["totals"][0]["spend"] == 40
+    ledger.record(policy.name, 20, T0 + 4)
+    assert pc.evaluate([policy], action, at=T0 + 10, spend=ledger.spend_now).may_run_without_a_card
