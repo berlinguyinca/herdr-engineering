@@ -103,3 +103,10 @@ def test_scenario_file_selector_requires_exactly_one_unambiguous_match():
             ra.resolve_suites({pattern:suite},files)
     with pytest.raises(ValueError):
         ra.resolve_suites({pattern:suite,first:suite},[first])
+
+
+def test_subset_does_not_resolve_unselected_pi_suites():
+    suites={"test/e2e/s1-*.e2e.test.ts":{"scenario":"s1"}, "test/e2e/s2-*.e2e.test.ts":{"scenario":"s2"}}
+    current="test/e2e/s2-active.e2e.test.ts"
+    for extra in ([],["test/e2e/s1-one.e2e.test.ts","test/e2e/s1-two.e2e.test.ts"]):
+        assert ra.resolve_suites(suites,[current,*extra],{"s2"})=={current:{"scenario":"s2"}}

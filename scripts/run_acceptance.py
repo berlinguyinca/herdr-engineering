@@ -99,10 +99,12 @@ def herdr_side_empty(manifest: dict, tags: set | None) -> bool:
     return bool(tags) and not any(spec["scenario"] in tags for spec in manifest["herdr"].values())
 
 
-def resolve_suites(suites: dict, on_disk: list[str]) -> dict:
+def resolve_suites(suites: dict, on_disk: list[str], tags: set | None = None) -> dict:
     """Pin each external scenario to exactly one test file before running it."""
     result = {}
     for selector, spec in suites.items():
+        if tags and spec["scenario"] not in tags:
+            continue
         if "*" in selector:
             matches = [name for name in on_disk if fnmatch.fnmatchcase(name, selector)]
             if len(matches) != 1:
@@ -228,7 +230,7 @@ def main() -> int:
         print(f"[herdr] {NOTHING_SELECTED}")
     node = str(cfg.get("node", "node"))
     on_disk = sorted(p.relative_to(pi).as_posix() for p in (pi / "test/e2e").glob("*.e2e.test.ts"))
-    manifest["pi"] = resolve_suites(manifest["pi"], on_disk)
+    manifest["pi"] = resolve_suites(manifest["pi"], on_disk, tags)
     for rel, spec in manifest["pi"].items():
         if tags and spec["scenario"] not in tags:
             continue
