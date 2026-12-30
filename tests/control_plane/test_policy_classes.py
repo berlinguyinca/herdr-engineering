@@ -1632,3 +1632,19 @@ def test_digest_refuses_execution_from_immediate_stop_boundary(state):
     for at in (T0 + 1, T0 + 2):
         with pytest.raises(pc.PolicyClassError, match="inactive"):
             pc.audit_digest([row, {**row, "at": at}], classes=[stopped], now=T0 + 2)
+
+
+def test_digest_rejects_proposals_and_all_prior_suspension_intervals():
+    policy = cls()
+    action = request(estimated_cost=4)
+    row = pc.audit_record(pc.evaluate([policy], action, at=T0, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError, match="inactive"):
+        pc.audit_digest([row], classes=[make(state=pc.STATE_PROPOSED)])
+    for start in (1, 5):
+        policy = pc.transition(policy, pc.STATE_SUSPENDED, actor="operator", at=T0 + start)
+        policy = pc.transition(policy, pc.STATE_ACTIVE, actor="operator", at=T0 + start + 2)
+    for when in (1, 2, 5, 6):
+        with pytest.raises(pc.PolicyClassError, match="inactive"):
+            pc.audit_digest([{**row, "at": T0 + when}], classes=[policy], now=T0 + 8)
+    valid = [{**row, "at": T0 + when} for when in (0, 3, 7)]
+    assert pc.audit_digest(valid, classes=[policy], now=T0 + 8)["totals"][0]["spend"] == 12

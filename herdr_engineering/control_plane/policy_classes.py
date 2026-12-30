@@ -318,6 +318,7 @@ class PolicyClass:
     revoked_at: float | None = None
     revoked_by: str | None = None
     resumed_at: float | None = None
+    suspensions: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _text(self.name, _NAME, "policy class name"))
@@ -360,6 +361,25 @@ class PolicyClass:
             value = getattr(self, stamp)
             if value is not None:
                 object.__setattr__(self, stamp, _instant(value, stamp))
+
+        if not isinstance(self.suspensions, tuple):
+            raise PolicyClassError("invalid suspension history")
+        boundary = self.created_at
+        for interval in self.suspensions:
+            if not isinstance(interval, tuple) or len(interval) != 2:
+                raise PolicyClassError("invalid suspension interval")
+            start, end = (_instant(v, "suspension") for v in interval)
+            if not boundary <= start <= end:
+                raise PolicyClassError("unordered suspension interval")
+            boundary = end
+        if (self.suspensions and boundary != self.resumed_at) or (
+            not self.suspensions and self.resumed_at is not None
+        ):
+            raise PolicyClassError("incomplete suspension history")
+        if any(
+            stop is not None and stop < boundary for stop in (self.suspended_at, self.revoked_at)
+        ):
+            raise PolicyClassError("stop predates the latest activation")
 
     @property
     def last_change(self) -> float:
@@ -742,7 +762,13 @@ def transition(policy: PolicyClass, state: str, *, actor: str, at: float) -> Pol
         return dataclasses.replace(policy, state=STATE_REVOKED, revoked_at=at, revoked_by=actor)
     # Resume from suspended: the window and the ceiling the class was created (or last widened) with.
     return dataclasses.replace(
-        policy, state=STATE_ACTIVE, suspended_at=None, suspended_by=None, resumed_at=at
+        policy,
+        state=STATE_ACTIVE,
+        suspended_at=None,
+        suspended_by=None,
+        resumed_at=at,
+        suspensions=policy.suspensions
+        + ((policy.suspended_at if policy.suspended_at is not None else policy.last_change, at),),
     )
 
 
@@ -995,6 +1021,7 @@ def class_view(
         "suspended_by": policy.suspended_by,
         "revoked_at": policy.revoked_at,
         "resumed_at": policy.resumed_at,
+        "suspensions": policy.suspensions,
         "revoked_by": policy.revoked_by,
         "at": at,
     }
@@ -1238,9 +1265,13 @@ def audit_digest(
         )
         current = policy is not None and r.at >= policy.created_at and policy.window.covers(r.at)
         if r.outcome == ALLOW and (current or policy is None):
-            if policy is not None and any(
-                stop is not None and r.at >= stop
-                for stop in (policy.suspended_at, policy.revoked_at)
+            if policy is not None and (
+                policy.state == STATE_PROPOSED
+                or any(start <= r.at < end for start, end in policy.suspensions)
+                or any(
+                    stop is not None and r.at >= stop
+                    for stop in (policy.suspended_at, policy.revoked_at)
+                )
             ):
                 raise PolicyClassError("execution recorded while policy inactive")
             if policy is not None and _scope_refusals(
