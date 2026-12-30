@@ -34,7 +34,7 @@ test('actual repository terminal reports are visible without treating ordinary r
   assert.match(html,/Agent reported failed/);assert.match(html,/Agent reported finished/);
 });
 test('overview suppresses telemetry noise and bounds untrusted summaries', () => {
-  const events=[{event_type:'HostHeartbeat'},{event_type:'session.snapshot'},{event_type:'ServiceRegistered'},...Array.from({length:20},()=>({event_type:'SessionTerminated',entity_type:'mission',entity_id:'private-id',payload:{title:'<script>'+ 'prompt '.repeat(1000)}}))];
+  const events=[{event_type:'HostHeartbeat'},{event_type:'session.snapshot'},{event_type:'ServiceRegistered'},...Array.from({length:20},()=>({event_type:'SessionTerminated',entity_type:'session',entity_id:'private-id',payload:{title:'<script>'+ 'prompt '.repeat(1000)}}))];
   assert.equal(meaningfulEvents(events).length,8);
   const html=renderOverviewSection('activity',{events},{activity:{loaded:true}},now,now);
   assert.doesNotMatch(html,/<script>|private-id|HostHeartbeat|ServiceRegistered/);assert.ok(html.length<6000);

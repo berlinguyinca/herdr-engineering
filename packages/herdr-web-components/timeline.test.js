@@ -19,13 +19,13 @@ test('renderTimeline: non-array input renders herdr-empty markup', () => {
 
 test('renderTimeline: one item per kind renders data-kind and title', () => {
   const html = renderTimeline([
-    { kind: 'mission', title: 'Start mission', ts: '2025-01-01T00:00:00Z' },
+    { kind: 'session', title: 'Start session', ts: '2025-01-01T00:00:00Z' },
     { kind: 'worker', title: 'Worker finished', ts: '2025-01-01T00:05:00Z' },
   ]);
   assert.ok(html.startsWith('<ol class="hd-timeline">'));
-  assert.ok(html.includes('data-kind="mission"'));
+  assert.ok(html.includes('data-kind="session"'));
   assert.ok(html.includes('data-kind="worker"'));
-  assert.ok(html.includes('<span class="hd-timeline__title">Start mission</span>'));
+  assert.ok(html.includes('<span class="hd-timeline__title">Start session</span>'));
   assert.ok(html.includes('<span class="hd-timeline__title">Worker finished</span>'));
 });
 

@@ -32,7 +32,7 @@ test('the sidebar is grouped, merged pages share one link with tabs, and the cur
     assert.equal(await page.locator('#subnav a[aria-current=page]').textContent(), 'Boards');
 
     await page.route('**/api/v1/health*', (route) => route.fulfill({ json: { status: 'ok', capabilities: ['collab_v1'] } }));
-    await page.goto(`${base}/#/collab`);                  // a page with no tabs shows no tab strip
+    await page.goto(`${base}/?caps=enabled#/collab`);                  // a page with no tabs shows no tab strip
     await page.locator('herdr-app-shell a.hd-shell__link.active').waitFor({ timeout: 10000 });
     assert.equal(await page.locator('#subnav:not([hidden])').count(), 0);
   });

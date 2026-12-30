@@ -62,7 +62,7 @@ test('shortenId keeps short ids and abbreviates long ones', () => {
   assert.ok(short.length < long.length);
 });
 
-test('mission attention transitions retain an actionable status label', () => {
+test('agent attention transitions retain an actionable status label', () => {
   assert.equal(statusForStage('stalled').label, 'Stalled');
   assert.equal(statusForStage('stalled').token, '--status-attention');
   assert.equal(statusForStage('crashed').label, 'Crashed');

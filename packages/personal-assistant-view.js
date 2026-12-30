@@ -722,7 +722,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       const mine = delegations.filter(d => d.assistant_id === a.assistant_id);
       el.innerHTML = `
         <div class="pa-row">
-          <input data-dtask placeholder="Task to delegate to a Pi mission" style="flex:1">
+          <input data-dtask placeholder="Task to delegate to Pi" style="flex:1">
           <button class="hd-btn hd-btn--sm" data-dcreate>Delegate</button>
         </div>
         <div style="margin-top:8px">${mine.length ? mine.map(d => `

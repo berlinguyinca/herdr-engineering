@@ -107,7 +107,7 @@
 [data-scheduler-overview] summary { cursor: pointer; }
 [data-scheduler-overview] .hd-table td { vertical-align: top; }
 
-/* ---- mission timeline (herdr-timeline) ---- */
+/* ---- event timeline (herdr-timeline) ---- */
 .hd-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .hd-timeline__item { display: flex; align-items: baseline; gap: 10px; padding: 8px 12px;
   background: var(--surface); border: 1px solid var(--border);
@@ -171,7 +171,7 @@
 .hd-fleet__cell--drifted { background: var(--drift-bg); color: var(--drift-text); font-weight: 600; }
 .hd-fleet__cell--missing { color: var(--text-muted, #667085); background: var(--missing-bg); }
 
-/* Freshness badges (mission catalog and live missions) change colour gradually when their state
+/* Freshness badges change colour gradually when their state
  * ticks over; calm mode and reduced motion zero the duration (motion.css). */
 [data-freshness] { transition: color var(--motion-normal, 200ms), background-color var(--motion-normal, 200ms); }
 
