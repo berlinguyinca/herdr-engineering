@@ -29,8 +29,8 @@ def test_artifact_ref_roundtrip():
 def test_activity_event_validation_and_correlation():
     ev = ActivityEvent(id="ev_1", occurred_at="2026-09-23T00:00:00+00:00",
                        source="herdr", type="task.started", summary="build",
-                       machine_id="fry", mission_id="msn_1", worktree_id="wt_1")
-    assert ev.correlation["mission_id"] == "msn_1"
+                       machine_id="fry", herdr_session_id="s1", worktree_id="wt_1")
+    assert ev.correlation["herdr_session_id"] == "s1"
     with pytest.raises(ValueError):
         ActivityEvent(id="ev_2", occurred_at="x", source="nope",
                       type="task.started", summary="bad")

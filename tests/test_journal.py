@@ -58,3 +58,44 @@ def test_no_chain_of_thought_persisted(tmp_path):
                  metadata={"kind": "next"}))
     raw = (tmp_path / "j.jsonl").read_text()
     assert "reasoning" not in raw.lower() and "hidden" not in raw.lower()
+
+
+def test_old_records_keep_sessions_without_retired_binding(tmp_path):
+    import json
+
+    import pytest
+
+    path = tmp_path / "events.jsonl"
+    raw = dict(id="e1", occurred_at="2026-12-29T00:00:00Z", source="herdr", type="note",
+               summary="existing", herdr_session_id="s", mission_id="obsolete")
+    original = json.dumps(raw) + "\n"
+    path.write_text(original)
+    journal = SessionJournal(store_path=path)
+    (row,) = journal.timeline("s")
+    assert row.summary == "existing"
+    assert "mission_id" not in row.to_dict()
+    assert "mission_id" not in row.correlation
+    assert path.read_text() == original
+    with pytest.raises(TypeError):
+        ActivityEvent(**raw)
+    assert journal.ingest(_ev("new", "s", "note", "fresh", "2026-12-30T00:00:00Z"))
+    assert "mission_id" not in path.read_text().splitlines()[-1]
+    assert SessionJournal(store_path=path).count() == 2
+
+
+def test_cli_rejects_retired_binding_without_writing_a_record(tmp_path, monkeypatch, capsys):
+    import json
+
+    from herdr_engineering.cli import main
+
+    monkeypatch.setenv("HERDR_ENGINEERING_STATE", str(tmp_path))
+    raw = dict(id="e1", occurred_at="2026-12-29T00:00:00Z", source="herdr", type="note",
+               summary="local", herdr_session_id="s", mission_id="not-for-display")
+    assert main(["journal","ingest",json.dumps(raw)]) != 0
+    captured = capsys.readouterr()
+    assert "not-for-display" not in captured.err + captured.out
+    assert not (tmp_path / "journal.jsonl").exists()
+    del raw["mission_id"]
+    assert main(["journal","ingest",json.dumps(raw)]) == 0
+    assert main(["journal","timeline","s"]) == 0
+    assert "mission_id" not in capsys.readouterr().out

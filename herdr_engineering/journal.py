@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from .contracts import ActivityEvent
@@ -47,11 +47,14 @@ class SessionJournal:
     def _load(self) -> None:
         if not self._path.exists():
             return
+        # Replay only known fields. Old rows keep their original bytes and IDs.
+        allowed = {item.name for item in fields(ActivityEvent)}
         for line in self._path.read_text().splitlines():
             if not line.strip():
                 continue
             try:
-                ev = ActivityEvent(**json.loads(line))
+                row = json.loads(line)
+                ev = ActivityEvent(**{k: v for k, v in row.items() if k in allowed})
                 self._events[ev.id] = ev
             except Exception:
                 continue  # skip corrupt tail entries without failing the journal

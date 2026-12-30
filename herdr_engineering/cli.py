@@ -2974,7 +2974,11 @@ def _cmd_journal_ingest(args) -> int:
 
     from .contracts import ActivityEvent
     from .journal import SessionJournal
-    ev = ActivityEvent(**_json.loads(args.event_json))
+    try:
+        ev = ActivityEvent(**_json.loads(args.event_json))
+    except (TypeError, ValueError):
+        _print_json({"code": "invalid_event", "message": "Expected a supported activity event with valid fields."})
+        return 1
     new = SessionJournal().ingest(ev)
     _print_json({"ok": True, "newly_recorded": new})
     return 0
