@@ -261,3 +261,29 @@ def test_target_and_agent_limits_are_independent(database, other):
     rule = replace(initial, policy=policy)
     assert run(gate.reserve(rule, "first")).admitted
     assert run(gate.reserve(replace(rule, **other), "second")).reason == "cap_exhausted"
+
+
+def test_each_stop_requires_a_fresh_release(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    first = run(gate.set_stop(True, actor="first"))
+    second = run(gate.set_stop(True, actor="second"))
+    with pytest.raises(ValueError, match="stale"):
+        run(gate.set_stop(False, actor="owner", expected_generation=first["generation"]))
+    assert run(gate.state()) == second
+    assert second["generation"] == first["generation"] + 1
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_stop_audit")) == 2
+
+
+def test_settlement_order_survives_wall_clock_changes(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = target()
+    success = run(gate.reserve(rule, "successful"))
+    run(gate.finish(success.attempt_id))
+    run(conn.execute("UPDATE watcher_attempt SET finished_at=finished_at+interval '1 day'"))
+    for operation in ("retry1", "retry2"):
+        attempt = run(gate.reserve(rule, operation))
+        assert attempt.admitted
+        run(gate.finish(attempt.attempt_id, failure_code="timeout"))
+    assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"

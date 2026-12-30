@@ -111,7 +111,7 @@ class WatcherGate:
                 type(expected_generation) is not int or state["generation"] != expected_generation
             ):
                 raise ValueError("stale watcher control generation")
-            if state["stopped"] == stopped:
+            if not stopped and not state["stopped"]:
                 return state
             generation = await self.conn.fetchval(
                 """UPDATE watcher_control SET stopped=$1,generation=generation+1
@@ -243,7 +243,8 @@ class WatcherGate:
         async with self.conn.transaction(isolation="read_committed"):
             await self.state(lock=True)
             row = await self.conn.fetchrow(
-                """UPDATE watcher_attempt SET finished_at=clock_timestamp(), failure_code=$2
+                """UPDATE watcher_attempt SET finished_at=clock_timestamp(), failure_code=$2,
+                    settlement_id=nextval('watcher_settlement_seq')
                     WHERE attempt_id=$1 AND finished_at IS NULL RETURNING target,agent,project""",
                 attempt_id,
                 failure_code,
@@ -253,7 +254,7 @@ class WatcherGate:
             if failure_code is not None:
                 last = await self.conn.fetch(
                     """SELECT failure_code FROM watcher_attempt WHERE target=$1
-                    AND finished_at IS NOT NULL ORDER BY finished_at DESC,attempt_id DESC LIMIT 2""",
+                    AND finished_at IS NOT NULL ORDER BY settlement_id DESC LIMIT 2""",
                     row["target"],
                 )
                 if len(last) == 2 and all(item["failure_code"] == failure_code for item in last):
