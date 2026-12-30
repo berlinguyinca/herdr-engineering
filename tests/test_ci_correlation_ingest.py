@@ -387,3 +387,15 @@ def test_relative_inventory_paths_preserve_nondefault_clone_authority():
             view = annotate_ci(view,repo)
             assert view["repos"][0]["repository_id"] == "git:443/owner/app"
             assert view["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
+
+
+def test_transport_authority_works_with_explicit_session_host_and_relative_forge_url():
+    repo = ControlPlaneRepo()
+    source = "ssh://git@git:443/owner/app.git"
+    IngestService(repo).ingest(event("session","s",{"clone_url":source,"forge_host":"git:443",
+        "repository_id":"owner/app","commit_sha":SHA}))
+    view = ci_view()
+    view["repos"][0] = {"id":1,"repository":"owner/app","clone_url":source}
+    for path in ("/owner/app","owner/app"):
+        view["pipelines"]["1"][0]["forge_url"] = path
+        assert annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]

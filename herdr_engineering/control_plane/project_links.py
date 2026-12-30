@@ -363,7 +363,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 forge_identity or "") or re.fullmatch(
                 r"([^/]+/[^/]+/.+)/-/(?:merge_requests/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "")
-            hint = {**row, "forge_url": None if context else link}
+            hint = {**row, "forge_url": None if context else row.get("forge_url")}
             if identity and not hint.get("forge_host"):
                 hint["forge_host"] = identity.split("/", 1)[0]
             row_identities = _identities(hint, inventory=identity)

@@ -32,7 +32,14 @@ from .federation import (
 from .graph import validate_lineage
 from .host_metrics_store import STATE_KEYS, clean_metrics, clean_state
 from .ids import validate_mission_id
-from .project_links import _origin, _owner_path, _qualified, canonical_repository
+from .project_links import (
+    _anchored_origin,
+    _origin,
+    _owner_path,
+    _qualified,
+    _resolved_path,
+    canonical_repository,
+)
 from .sink import EventAlreadyStored
 
 log = logging.getLogger(__name__)
@@ -60,11 +67,12 @@ def _git_identity(payload):
     anchors = {canonical_repository(value) for value in advertised
                if isinstance(value, str) and ("://" in value or "@" in value)}
     identities = set()
-    if not host and len(anchors) == 1 and None not in anchors:
-        host = next(iter(anchors)).split("/", 1)[0]
+    anchor = next(iter(anchors)) if len(anchors)==1 else None
+    if anchor:
+        host = _anchored_origin(payload.get("forge_host"), anchor) or anchor.split("/",1)[0]
     for value in advertised:
         if host and isinstance(value, str) and "://" not in value and "@" not in value:
-            nested = canonical_repository("https://" + host + "/" + value.strip())
+            nested = _resolved_path("https://" + host + "/" + value.strip(),value,host,anchor)
             if nested and nested in anchors:
                 identities.add(nested)
                 continue
@@ -509,7 +517,7 @@ class IngestService:
         if entity_type != "session" or payload.get("forge_host") is None:
             return
         identity = _git_identity(payload)["repository_id"] or (self.repo.get_session(entity_id) or {}).get("repository_id")
-        if identity and _origin(payload["forge_host"]) != identity.split("/", 1)[0]:
+        if identity and _anchored_origin(payload["forge_host"],identity) != identity.split("/", 1)[0]:
             raise ValueError("repository identity conflicts with explicit forge host")
 
     def _prevalidate(self, entity_type, entity_id, payload, event_type="", source="herdr") -> None:
