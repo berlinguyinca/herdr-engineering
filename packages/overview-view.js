@@ -358,6 +358,15 @@ const styles = `<style>
 </style>`;
 
 const toggled=(list,key)=>{const set=new Set(Array.isArray(list)?list:[]);if(!set.delete(key))set.add(key);return [...set];};
+export function hasNewSessionOutcome(previous, next) {
+  const key = s => JSON.stringify([s.host_id,s.session_id]);
+  const known = new Map(records(previous).map(s=>[key(s), recordOutcome(s)]));
+  return records(next).some(s => {
+    const outcome = recordOutcome(s);
+    return ['finished','failed'].includes(outcome) && known.get(key(s)) !== outcome;
+  });
+}
+
 export function mountOverview(container, client, { freshness = () => null, workCenter = false } = {}) {
   const CARDS=overviewCards(workCenter);
   let disposed=false, clock=null, received=Date.now();
@@ -496,6 +505,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
       const field={activity:'events'}[key] || key;
       const objectSource=['health','ci','reviews','fleet','attention'].includes(key);
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
+      if (key==='sessions' && states.sessions?.loaded && hasNewSessionOutcome(data.sessions,response.sessions)) loadWeekly();
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};

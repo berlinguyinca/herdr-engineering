@@ -13,6 +13,7 @@ function sessionLifecycle(record, now) {
   if (recordVisibility(record, now) !== 'current') return 'unconfirmed';
   const status = text(record.status).toLowerCase().replaceAll('-', '_');
   if (status === 'paused_quota') return 'paused_quota';
+  if (status === 'review') return 'review';
   return ['blocked','stalled'].includes(status) ? 'blocked' : 'running';
 }
 function paneRef(s) {

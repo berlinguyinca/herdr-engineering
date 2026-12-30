@@ -263,3 +263,21 @@ test('finished rows use the matching stored finish event, never the latest repor
   assert.equal(group(model,'completed').items.length,1);
   assert.equal(group(model,'completed').items[0].completed_at,iso(now-2000));
 });
+
+test('fresh reviews appear under Needs attention without promoting stale reports',()=>{
+ const sessions=[agent('a','Review',{status:'review'}),agent('b','Old',{status:'review',updated_at:iso(now-86400000)})];
+ const model=weekCardModel({sessions,weekFilter:'attention'},loaded,now,now);
+ assert.equal(model.week.attention_needed.count,1);
+ assert.deepEqual(group(model,'active').items.map(i=>i.lifecycle),['review']);
+ assert.equal(group(model,'unconfirmed').items.length,1);
+});
+
+test('only newly terminal sessions trigger another weekly history read',async()=>{
+ const {hasNewSessionOutcome}=await import('./overview-view.js');
+ const active=agent('a'),done=agent('a','Done',{status:'completed'}),failed=agent('a','Failed',{status:'failed'});
+ assert.equal(hasNewSessionOutcome([active],[done]),true);
+ assert.equal(hasNewSessionOutcome([active],[failed]),true);
+ assert.equal(hasNewSessionOutcome([done],[{...done,updated_at:iso(now)}]),false);
+ assert.equal(hasNewSessionOutcome([], [active]),false);
+ assert.equal(hasNewSessionOutcome([], [done]),true);
+});
