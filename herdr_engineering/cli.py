@@ -6437,18 +6437,20 @@ def _parse_api_keys(single_key, pairs_str):
 
 def _seed_demo(repo):
     """Populate a fresh repo with demo sessions, hosts and services."""
+    from .control_plane.ids import new_id
+
     hid1 = repo.register_host("bender", "100.64.8.6")
     hid2 = repo.register_host("beast", "100.64.8.65")
     repo.record_telemetry(hid1, {"cpu_pct": 12, "mem_pct": 38, "disk_pct": 54})
     repo.record_telemetry(hid2, {"cpu_pct": 3, "mem_pct": 21, "disk_pct": 30})
 
-    sid = "demo-control"
+    sid = new_id("session")
     repo.upsert_session(sid, host_id=hid1, agent_role="orchestrator", model="gpt-4",
                         workspace_id="w1", workspace_name="Control plane")
     repo.send_message(sid, "steer: focus on the durable Postgres bridge")
     repo.record_tool_call(sid, "edit", "bridge.py")
 
-    sid2 = "demo-telemetry"
+    sid2 = new_id("session")
     repo.upsert_session(sid2, host_id=hid2, agent_role="implementer", model="claude",
                         workspace_id="w2", workspace_name="Fleet telemetry")
     repo.send_message(sid2, "add CPU/RAM/disk sampling agent")

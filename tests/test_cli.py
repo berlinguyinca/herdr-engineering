@@ -346,3 +346,13 @@ def test_journal_suppression_config_defaults_on_and_rejects_bad_keys():
         _journal_suppression({"journal_suppression": {"sessions_noop": True}})
     with pytest.raises(SystemExit, match="session_heartbeat_seconds"):
         _journal_suppression({"journal_suppression": {"session_heartbeat_seconds": 9999}})
+
+
+def test_reseeding_demo_sessions_keeps_each_history_separate():
+    repo = ControlPlaneRepo()
+    _seed_demo(repo)
+    first = {s["session_id"] for s in repo.list_sessions()}
+    _seed_demo(repo)
+    later = {s["session_id"] for s in repo.list_sessions()}
+    assert len(later - first) == 2
+    assert len(later) == 4
