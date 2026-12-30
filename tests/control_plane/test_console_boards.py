@@ -229,3 +229,28 @@ def test_malformed_host_names_preserve_health_and_other_sections(planning):  # n
     assert status == 200 and board["budget"]["available"]
     assert {row["host_id"] for row in board["health"]["items"]} == {"one", "two", "three"}
     assert board["coordination"]["total"] == 0
+
+
+def test_long_pi_references_do_not_match_a_session_with_a_common_prefix():
+    from herdr_engineering.control_plane.console_boards import coordination
+    from herdr_engineering.control_plane.handoff_lineage import row_from_node
+
+    prefix = "s" * 192
+    repo = ControlPlaneRepo()
+    for sid in (prefix, prefix + "a"):
+        repo.upsert_session(sid, status="working")
+    row = row_from_node(
+        {
+            "id": "handoff:long",
+            "node_type": "handoff",
+            "state": "acknowledged",
+            "attrs": {
+                "from_session_id": "session:" + prefix + "a",
+                "to_session_id": "session:" + prefix + "x" * 100,
+            },
+        }
+    )
+    board = coordination(repo, HandoffRegistry(repo), repo._now(), [row])
+    links = {item["session_id"]: item["handoff"] for item in board["items"]}
+    assert links[prefix] is None
+    assert links[prefix + "a"]["role"] == "source"
