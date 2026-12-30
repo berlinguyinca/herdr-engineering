@@ -232,9 +232,9 @@ def test_the_callers_table_can_lower_a_class_ceiling():
     decision = pc.evaluate(
         [cls()],
         request(estimated_cost=10.0),
-        spend=charges(20.0),
+        spend=charges(0.0),
         at=T0,
-        spend_caps={"read-only-verify": 25.0},
+        spend_caps={"read-only-verify": 5.0},
     )
     assert decision.outcome is pc.FALLBACK and "ceiling" in " ".join(decision.reasons)
     assert (
@@ -243,7 +243,7 @@ def test_the_callers_table_can_lower_a_class_ceiling():
             request(estimated_cost=1.0),
             spend=charges(0.0),
             at=T0,
-            spend_caps={"read-only-verify": 25.0},
+            spend_caps={"read-only-verify": 5.0},
         ).outcome
         is pc.ALLOW
     )
@@ -1051,7 +1051,12 @@ def test_explicit_caps_currencies_and_window_start():
 
 
 def test_audit_execution_time_and_lookup_failure():
-    decision = pc.evaluate([cls()], request(), spend={}.pop, at=T0 + 60)
+    def lookup(name, *, at):
+        return {}[name, at]
+
+    with pytest.raises(KeyError):
+        lookup("read-only-verify", at=T0 + 60)
+    decision = pc.evaluate([cls()], request(), spend=lookup, at=T0 + 60)
     assert not decision.may_run_without_a_card
     assert pc.audit_record(decision, request())["at"] == T0 + 60
 
@@ -1085,3 +1090,42 @@ def test_refusals_separated_by_success_are_not_a_cluster():
         for n in range(pc.FAILURE_CLUSTER * 2)
     ]
     assert not any("cluster" in a for a in pc.audit_digest(rows, now=T0 + 60)["anomalies"])
+
+
+def test_audit_carries_the_matched_currency_and_rejects_missing_cost():
+    policy = make(ceiling=pc.Ceiling(3.0, "EUR"))
+    asked = request(currency="EUR", estimated_cost=1.5)
+    decision = pc.evaluate([policy], asked, spend=charges())
+    assert decision.may_run_without_a_card
+    entry = pc.audit_record(decision, asked)
+    assert entry["currency"] == "EUR"
+    assert pc.audit_digest([entry], classes=[policy], now=T0)["classes"][0]["spend"] == 1.5
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_digest([{**entry, "cost": None}], now=T0)
+    assert not pc.evaluate([policy], request(), spend=charges()).may_run_without_a_card
+
+
+def test_whitespace_and_new_restrictions_cannot_widen_a_class():
+    with pytest.raises(pc.PolicyClassError, match="reason"):
+        pc.widen(cls(), "ceiling", 50, actor="gert", at=T0, reason="       ")
+    with pytest.raises(pc.PolicyClassError):
+        pc.widen(cls(), "scope", {"projects": ["one"]}, actor="gert", at=T0, reason="narrow scope")
+    wider = pc.widen(cls(), "scope", {"hosts": ["alpha"]}, actor="gert", at=T0, reason="add host")
+    assert pc.match(wider, request()).matched
+
+
+def test_loading_expired_class_with_a_clock_fails_at_the_window_boundary():
+    raw = [
+        {
+            "name": "one",
+            "action_types": ["fleet.read"],
+            "scope": {"repos": ["acme/app"]},
+            "spend_ceiling": 1,
+            "window_seconds": 60,
+            "created_by": "gert",
+            "created_at": T0,
+        }
+    ]
+    assert pc.parse_policy_classes(raw, now=T0 + 59)
+    with pytest.raises(pc.PolicyClassError, match="expired"):
+        pc.parse_policy_classes(raw, now=T0 + 60)

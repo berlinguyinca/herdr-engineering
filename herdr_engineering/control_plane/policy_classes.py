@@ -347,6 +347,7 @@ class ActionRequest:
     action_type: str
     target: Target
     estimated_cost: float | None = None
+    currency: str = "USD"
     at: float = 0.0
     project: str | None = None
     milestone: str | None = None
@@ -358,6 +359,8 @@ class ActionRequest:
         )
         if not isinstance(self.target, Target):
             raise PolicyClassError("target must be a Target")
+        if not isinstance(self.currency, str) or not _CURRENCY.fullmatch(self.currency):
+            raise PolicyClassError("currency must be a three-letter code")
         if self.estimated_cost is not None:
             object.__setattr__(
                 self, "estimated_cost", _amount(self.estimated_cost, "estimated_cost")
@@ -570,6 +573,8 @@ def _ceiling_refusal(
     spend_caps: Mapping[str, float] | None,
 ) -> str | None:
     """Why the matched class cannot be allowed to run, or ``None`` when it can."""
+    if request.currency != policy.ceiling.currency:
+        return "request and class currencies must match"
     if request.estimated_cost is None:
         return "this action has no cost estimate, so its spend cannot be checked"
     if spend_caps is not None and policy.name not in spend_caps:
@@ -602,7 +607,7 @@ def audit_record(
     decision: Decision,
     request: ActionRequest,
     *,
-    currency: str = "USD",
+    currency: str | None = None,
     project: str | None = None,
     milestone: str | None = None,
 ) -> dict:
@@ -615,7 +620,7 @@ def audit_record(
         "at": decision.matched_at if decision.matched_at is not None else request.at,
         "outcome": decision.outcome,
         "cost": request.estimated_cost,
-        "currency": currency,
+        "currency": request.currency if currency is None else currency,
         "project": project if project is not None else request.project,
         "milestone": milestone if milestone is not None else request.milestone,
         "reasons": tuple(decision.reasons),
@@ -668,7 +673,7 @@ def widen(
     """
     _text(actor, _ACTOR, "actor")
     _instant(at, "at")
-    if not isinstance(reason, str) or _REASON.fullmatch(reason) is None:
+    if not isinstance(reason, str) or not reason.strip() or _REASON.fullmatch(reason) is None:
         raise PolicyClassError("widen needs a reason of 4 to 200 plain characters")
     if policy.state == STATE_SUSPENDED:
         raise PolicyClassError("a suspended class cannot be widened; resume it first")
@@ -739,6 +744,10 @@ def _scope_additions(current: Scope, value: Any) -> dict[str, tuple[str, ...]]:
     for name, entries in raw.items():
         added = _entries(entries, f"scope.{name}", _GLOB)
         existing = getattr(current, name)
+        if name in ("projects", "milestones") and added and not existing:
+            raise PolicyClassError(
+                "adding the first contextual restriction would narrow the policy"
+            )
         if added and all(a in existing for a in added):
             raise PolicyClassError(f"scope.{name} may only be widened, not narrowed")
         if len(existing) + len(added) > MAX_ENTRIES:
@@ -836,6 +845,10 @@ def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyC
                 description=entry.get("description") or "",
             )
         )
+    if now is not None:
+        at = _instant(now, "now")
+        if any(at >= p.window.closed(at) for p in out):
+            raise PolicyClassError("policy_classes contains an expired window")
     return tuple(out)
 
 
@@ -1024,6 +1037,8 @@ def _row(raw: Any, where: str) -> _Row:
     if outcome not in (ALLOW, FALLBACK):
         raise PolicyClassError(f"audit row {where}.outcome must be allow or fallback")
     cost = raw.get("cost")
+    if cost is None and outcome == ALLOW:
+        raise PolicyClassError("an allowed audit row requires a known cost")
     if cost is None:
         cost = 0.0
     at = _instant(raw.get("at"), f"audit row {where}.at")
