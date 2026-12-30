@@ -24,7 +24,7 @@ Implement an abstract artifact workspace provider first. The initial concrete pr
 Recommended logical hierarchy:
 
 ```text
-<root>/<project>/<mission-or-session>/<artifact-id>/...
+<root>/<project>/<session-id>/<artifact-id>/...
 ```
 
 Use metadata/provenance, content hashes and `ArtifactRef`; do not make human-readable path layout the only index.
