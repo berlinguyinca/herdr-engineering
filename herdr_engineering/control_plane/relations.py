@@ -8,7 +8,7 @@ The answer carries ids, labels and states only. A source that cannot be read is 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from . import pr_trail, project_links, review_refs, session_commits
 
@@ -117,6 +117,14 @@ def _run_context(row):
                 run["repository_identity_conflict"] = True
             else:
                 run["pull_request_number"] = int(ref)
+        for key in ("repository", "repository_id"):
+            raw = row.get(key)
+            if isinstance(raw, str) and raw.count("/") == 1:
+                explicit = project_links.canonical_repository(
+                    "https://" + link.split("/", 1)[0] + "/" + raw
+                )
+                if explicit != link:
+                    run["repository_identity_conflict"] = True
         run["forge_url"] = "https://" + link
         run["forge_host"] = link.split("/", 1)[0]
         if (
@@ -179,7 +187,11 @@ def related(repo, kind, entity_id, *, now_llm=True):
 
     def pipelines():
         try:
-            return [_run_context(row) for row in repo.ci_reports()["pipelines"]]
+            rows = [_run_context(row) for row in repo.ci_reports()["pipelines"]]
+            counts = Counter(map(_ci_id, rows))
+            if any(count > 1 for count in counts.values()):
+                partial.append("ci")
+            return [row for row in rows if counts[_ci_id(row)] == 1]
         except Exception:  # noqa: BLE001
             if "ci" not in partial:
                 partial.append("ci")

@@ -300,3 +300,31 @@ def test_review_alone_can_identify_project():
     repo = ControlPlaneRepo()
     repo.upsert_review("r", repository="github.com/org/app", pull_request_number=7)
     assert _ids(relations.related(repo, "project", "github.com/org/app"), "review") == {"r"}
+
+
+def test_pull_on_custom_port_cannot_override_bare_path():
+    repo = ControlPlaneRepo()
+    repo.upsert_review("r", repository="forge.test:8443/wrong/app", pull_request_number=7)
+    repo.upsert_pull_request(
+        "p", repository="org/app", number=7, url="https://forge.test:8443/wrong/app/pull/7"
+    )
+    assert not _ids(relations.related(repo, "review", "r"), "pr")
+
+
+def test_provider_local_run_collision_is_unavailable_in_both_directions():
+    repo = ControlPlaneRepo()
+    for name in ("one", "two"):
+        slug = "github.com/org/" + name
+        repo.upsert_pull_request(name, repository=slug, number=7)
+        repo.observe_ci_pipeline(
+            {
+                "repository": slug,
+                "provider_url": f"https://{name}.test",
+                "provider_repo_id": 7,
+                "run_number": 1,
+                "ref": "refs/pull/7/head",
+            }
+        )
+    assert relations.related(repo, "ci", "7:1") is None
+    for name in ("one", "two"):
+        assert not _ids(relations.related(repo, "pr", name), "ci")
