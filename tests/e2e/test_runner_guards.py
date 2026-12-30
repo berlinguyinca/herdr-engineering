@@ -88,3 +88,38 @@ def test_local_acceptance_yaml_is_merged_key_by_key_and_postgres_is_discovered(t
         (bindir / n).write_text("")
     assert pg.find_bins({"postgres": {"bin_dirs": [str(bindir)]}}) == bindir  # explicit dir wins
     assert pg.find_bins({"postgres": {"bin_dirs": []}}) != bindir             # empty config falls back to discovery
+
+
+def test_scenario_file_selector_requires_exactly_one_unambiguous_match():
+    import pytest
+
+    suite = {"scenario":"s1","min_tests":16,"max_gap":2}
+    pattern = "test/e2e/s1-standalone-*.e2e.test.ts"
+    first = "test/e2e/s1-standalone-plan.e2e.test.ts"
+    other = "test/e2e/s1-standalone-other.e2e.test.ts"
+    assert ra.resolve_suites({pattern:suite},[first])=={first:suite}
+    for files in ([],[first,other]):
+        with pytest.raises(ValueError):
+            ra.resolve_suites({pattern:suite},files)
+    with pytest.raises(ValueError):
+        ra.resolve_suites({pattern:suite,first:suite},[first])
+
+
+def test_subset_does_not_resolve_unselected_pi_suites():
+    suites={"test/e2e/s1-*.e2e.test.ts":{"scenario":"s1"}, "test/e2e/s2-*.e2e.test.ts":{"scenario":"s2"}}
+    current="test/e2e/s2-active.e2e.test.ts"
+    for extra in ([],["test/e2e/s1-one.e2e.test.ts","test/e2e/s1-two.e2e.test.ts"]):
+        assert ra.resolve_suites(suites,[current,*extra],{"s2"})=={current:{"scenario":"s2"}}
+
+
+def test_bad_selector_is_reported_as_a_run_failure():
+    failures = []
+    selected = ra.select_pi_suites({"s2-*": {"scenario": "s2"}}, [], {"s2"}, failures)
+    assert not selected and len(failures) == 1 and "s2-" in failures[0]
+
+
+def test_bad_selector_does_not_suppress_other_scenarios():
+    failures = []
+    valid = {"s3-one": {"scenario": "s3"}}
+    selected = ra.select_pi_suites({"s2-*": {"scenario": "s2"}, **valid}, ["s3-one"], None, failures)
+    assert selected == valid and len(failures) == 1

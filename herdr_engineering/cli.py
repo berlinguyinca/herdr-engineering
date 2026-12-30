@@ -5477,6 +5477,7 @@ def _cmd_cp_web(args) -> int:
                              decision_schedule=decision_schedule,
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
+                             watcher_stop_owner=cp.get("watcher_stop_owner"),
                              history_retention_enabled=cp.get("history_retention_enabled") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, native_usage=native_usage, evolution=evolution, learning=learning, attention=attention,
                              ci_fix=ci_fix, missions=missions, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
@@ -5793,7 +5794,7 @@ STARTUP_ONLY_COLLAB_KEYS = frozenset(COLLAB_CONFIG_KEYS) - frozenset(HOT_COLLAB_
 
 # control_plane keys read ONCE at startup: editing them needs a restart (unlike HOT_COLLAB_SWITCHES)
 RESTART_REQUIRED_KEYS = ("review_quorum", "lineage_key_scopes", "api_keys", "ci_actions", "pg_dsn", "architecture", "gc",
-                         "history_retention_enabled")
+                         "history_retention_enabled", "checkpoint_publisher")
 
 
 def _wire_collab_switches(collab, store, pinned=frozenset()) -> None:
@@ -6218,14 +6219,16 @@ def _worker_fabric_compactor(fleet_config_path):
         return None
     publisher = None
     if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
+        from .control_plane.checkpoint_job import publish_job, publisher_mode
         from .control_plane.projection_refresh import refresh_checkpoint
+        materialize = publish_job if publisher_mode(cp) == "job" else refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
         retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
-            return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
+            return materialize(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
                                       **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
@@ -6251,14 +6254,16 @@ def _worker_inspector_archiver(fleet_config_path):
         return None
     publisher = None
     if (settings.rebuild_checkpoint or settings.publish_projection_checkpoint) and cp.get("pg_dsn"):
+        from .control_plane.checkpoint_job import publish_job, publisher_mode
         from .control_plane.projection_refresh import refresh_checkpoint
+        materialize = publish_job if publisher_mode(cp) == "job" else refresh_checkpoint
         dsn, aliases, limits = cp["pg_dsn"], _host_aliases_from(cp), cp.get("inspector_limits") or {}
         budgets = _checkpoint_budgets_from(cp)
         snapshots = _inspector_snapshot_settings(cp)[0]
         retention_days = _usage_raw_retention_from(cp)
 
         def publisher(lock_wait):
-            return refresh_checkpoint(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
+            return materialize(dsn, host_aliases=aliases, inspector_limits=limits, lock_wait=lock_wait,
                                       checkpoint_budgets=budgets, inspector_snapshots=snapshots,
                                       **_inspector_table_options(cp),
                                       usage_raw_retention_days=retention_days)
@@ -6538,6 +6543,11 @@ def _cmd_cp_worker(args) -> int:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # validated before anything connects: an invalid collab_artifacts section refuses the start (also with --once)
     worker_cp = _worker_control_plane_section(getattr(args, "fleet_config", None))
+    from .control_plane.checkpoint_job import periodic, publisher_mode
+    try:
+        checkpoint_mode = publisher_mode(worker_cp)
+    except ValueError as exc:
+        raise SystemExit(f"fleet config control_plane.{exc}") from None
     collab_settings = _collab_artifacts_settings(worker_cp)
     member_runtime = _members_runtime(worker_cp, collab_settings) if collab_settings.enabled else None
 
@@ -6618,21 +6628,25 @@ def _cmd_cp_worker(args) -> int:
                 bridge_task = asyncio.create_task(bridge_loop.run(stop), name="collab-bridge-loop")
             from .control_plane.projection_refresh import ProjectionRefresh
 
-            # --once stays bounded. A dedicated thread/source leaves lease and
-            # artifact work on its existing connection and event loop.
-            fleet_cp = _worker_control_plane_section(getattr(args, "fleet_config", None))
-            refresh = None
+            # --once stays bounded. Job mode never constructs a replay
+            # repository or starts the refresh thread in this worker.
+            fleet_cp = worker_cp
+            refresh = job = None
             try:
                 if fleet_cp.get("pg_dsn"):
-                    refresh = ProjectionRefresh(
-                        fleet_cp["pg_dsn"], host_aliases=_host_aliases_from(fleet_cp),
-                        inspector_limits=fleet_cp.get("inspector_limits") or {},
-                        checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
-                        usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
-                        heap_release=_heap_release_enabled(fleet_cp),
-                        inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0],
-                        **_inspector_table_options(fleet_cp))
-                    refresh.start()
+                    policy = dict(host_aliases=_host_aliases_from(fleet_cp),
+                                  inspector_limits=fleet_cp.get("inspector_limits") or {},
+                                  checkpoint_budgets=_checkpoint_budgets_from(fleet_cp),
+                                  usage_raw_retention_days=_usage_raw_retention_from(fleet_cp),
+                                  inspector_snapshots=_inspector_snapshot_settings(fleet_cp)[0],
+                                  **_inspector_table_options(fleet_cp))
+                    if checkpoint_mode == "job":
+                        job = asyncio.create_task(periodic(fleet_cp["pg_dsn"], stop, **policy),
+                                                  name="checkpoint-job")
+                    else:
+                        refresh = ProjectionRefresh(fleet_cp["pg_dsn"], heap_release=_heap_release_enabled(fleet_cp),
+                                                    **policy)
+                        refresh.start()
                 await run_worker(conn, interval=args.interval, stop=stop, worker_id=worker_id,
                                  connect=connect, rebind=rebind,
                                  max_failed_passes=args.max_failed_passes or None,
@@ -6643,6 +6657,9 @@ def _cmd_cp_worker(args) -> int:
                                  artifact_reconciler=reconciler)
             finally:
                 stop.set()
+                if job is not None:
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
                 if refresh is not None:
                     await asyncio.to_thread(refresh.stop)
                 if bridge_task is not None:

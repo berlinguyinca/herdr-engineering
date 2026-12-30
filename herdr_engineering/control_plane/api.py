@@ -329,6 +329,7 @@ class ControlPlaneServer:
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
+                 watcher_stop_owner=None,
                  request_workers=128, request_queue=256, single_operator=False, decision_schedule=None,
                  assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
@@ -594,6 +595,12 @@ class ControlPlaneServer:
                       for k, v in (api_keys or {}).items()}
         if api_key is not None:
             self._keys[api_key] = "operator"
+        if watcher_stop_owner is not None and (
+                not isinstance(watcher_stop_owner, str) or not any(
+                    role == "operator" and watcher_stop_owner == "key:" + hashlib.sha256(key.encode()).hexdigest()[:12]
+                    for key, role in self._keys.items())):
+            raise ValueError("watcher_stop_owner must identify a configured operator")
+        self.watcher_stop_owner = watcher_stop_owner
         self.api_key = api_key  # kept for backward compat / introspection
         self.allow_open = allow_open
         # One person on a private tailnet: the open listener's caller is trusted as the operator for the assistant's
@@ -3706,6 +3713,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"error": "internal error"}, 500)
 
         def _api_get(self, parts, resource):
+            if resource == "watchers":
+                from .watcher_admission import route_stop
+                return route_stop(self, server, parts[4:])
             r = server.repo
             if resource == "boards":
                 if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
@@ -3766,6 +3776,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                         attention=_q(self.path, "attention") == "1", cursor=_q(self.path, "cursor"),
                         limit=_qint(self.path, "limit", 50), extra=extra))
                 return self._json({"handoffs": server.handoffs.list(state=_q(self.path, "state"))})
+            if resource == "scheduler" and parts[4:] == ["capacity"]:
+                from .cluster_reservations import route as capacity_route
+                return capacity_route(self, server)
             if resource == "scheduler":
                 if len(parts) == 4:
                     return self._json({**server.scheduler.overview(), "admission_enabled": server.scheduler_admission})
@@ -4346,6 +4359,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             return self._json({"error": "not found"}, 404)
 
         def _api_post(self, parts, resource):
+            if resource == "watchers":
+                from .watcher_admission import route_stop
+                return route_stop(self, server, parts[4:])
             r = server.repo
             if resource == "app-enrollment" and len(parts) == 4:
                 from .app_enrollment import enrollment
@@ -4537,6 +4553,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     else:
                         result = server.publication_controller.revoke(parts[4], actor=self._resource_principal())
                     return self._json(result)
+            if resource == "scheduler" and parts[4:] == ["capacity"]:
+                from .cluster_reservations import route as capacity_route
+                return capacity_route(self, server)
             if resource == "scheduler":
                 body = self._read_json() or {}
                 principal = self._resource_principal()
@@ -6057,6 +6076,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         # ------------------------------------------------------------ SSE
         def _sse_readable(self, event) -> bool:
             """Artifact events reach only subscribers who may read that artifact (same rule as the per-entity stream)."""
+            if isinstance(event, dict) and event.get("entity_type") == "watcher_control":
+                from .watcher_admission import can_view
+                return can_view(self, server)
             from .projection_history import private_activity
             if isinstance(event, dict) and private_activity(event):
                 return False

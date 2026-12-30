@@ -75,7 +75,6 @@
     "visibility_scope": {
       "enum": [
         "private",
-        "mission",
         "room",
         "org"
       ],

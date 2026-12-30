@@ -166,8 +166,30 @@ quoted in the message without a `://`. The worker's refresh warning and the
 `projection restore rejected; complete replay required` warning carry the redacted
 text.
 
-The background worker refreshes on its own connection and thread, one build at a
-time. A database advisory lock excludes overlapping materializers. Web startup
+### Choosing checkpoint publication
+
+Set `sections.control_plane.values.checkpoint_publisher` to `worker` (the default)
+or `job`. Restart the worker after changing this value. The default retains
+the existing refresh thread. Job mode requires `pg_dsn` and schedules a separate
+short-lived Python process immediately and 300 seconds after each completed
+pass. The parent stays available for worker duties. A current frontier skips
+republication. The child also owns the currency check and exits after a pass,
+returning its replay heap to the operating system. Connection settings travel
+on a private pipe. Only outcome, child PID and frontier can return.
+
+This is the W2 fallback for #1056 and #1057. The serving repository discards
+private replay state and compacts streams after startup. Capturing that copy
+would omit history. The job uses the original writer fence, repeatable-read
+snapshot and detached validation. Compaction and archive publication use the
+same process boundary when configured. Single-pass workers start no periodic
+publisher. Explicit prewarming and schema migrations are unchanged.
+
+Verify the child publication log and advancing worker heartbeat before relying
+on the new mode. Check the frontier under concurrent writes. To roll back,
+select `worker` and restart. The job still needs room for the peak of a full
+replay. Measure peak memory before changing resource limits.
+
+A database advisory lock excludes overlapping materializers. Web startup
 reads checkpoints and never creates the recovery schema or index. A missing,
 incompatible or damaged capsule falls back to retained history; previously
 shipped recovery optimizations remain available until a compatible capsule is
@@ -231,7 +253,7 @@ budgets): `token_usage` and `resource_usage` streams, whose checkpointed rows ar
 kept verbatim and rebuilt into the usage projections on every restore. Inserts
 are appended and retention deletes removed by `(event_id, actor)`, so the result
 equals a complete replay. `service` and `session` keep their append path above.
-Everything else is refolded from its full stream: `host`, `mission`, `artifact`
+Everything else is refolded from its full stream: `host`, `artifact` and historical catalog records
 (ordered reducers over partial fields), `inspector` mutations that are not appends,
 `host_metrics`, CI kinds (`ci_report`, `ci_observation`, `ci_telemetry`,
 `ci_logtests`; `_trim_ci_history` evicts across streams, so appending is not
@@ -284,8 +306,7 @@ Complete retained history remains in PostgreSQL and backs the history APIs and
 explicit full exports. Checkpoint publication prunes checkpoint/change metadata,
 not raw events. Existing archive/retention jobs retain their separate policies.
 Private inspector, host-metric, identity, deployment and collaboration data stays
-outside the public activity feed and raw public history endpoints. Mission
-activity that the existing ingestion path treats as transient remains transient.
+outside the public activity feed and raw public history endpoints. Earlier private snapshots remain excluded from public history.
 
 The service catalog opts in with `view=catalog`; the legacy full-list endpoint
 keeps its response shape. Catalog cursors bind a bounded snapshot to its query.

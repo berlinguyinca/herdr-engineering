@@ -223,14 +223,14 @@ unit-tested; only live convergence/validation is pending.
 - [x] Pipeline/workflow/step drilldown and bounded, redacted stored REST logs. Correction to September evidence: v3.18.1 supports REST logs and live SSE; the former WebSocket-only claim was incorrect.
 - [x] Retry/cancel use verified POST routes with operator access, deployment opt-in and upstream push permission. HTTP contracts tested; destructive/execution actions are not fired against live jobs as connectivity tests.
 - [x] Explicit Debug with Pi dispatch uses the existing native session messaging path and durable operation receipts; no competing orchestrator.
-- [x] Repository identity includes forge origin; shared-project overrides support separate repositories. Only explicit full commit identities establish mission/session correlations; missing producer evidence remains unlinked.
+- [x] Repository identity includes forge origin; shared-project overrides support separate repositories. Only explicit full commit identities establish session correlations; missing producer evidence remains unlinked.
 - [x] Runner inventory degrades independently of repository monitoring. Queue/wait is observed from pipeline state, never invented queue position.
 - [x] Routine polling is quiet; terminal transitions emit events only after a repository baseline. First-seen historical runs do not generate notifications.
 
 
 ## Multi-agent comparison
 
-- [x] At least 6 concurrent worktrees can be grouped under one mission/issue.
+- [x] At least 6 concurrent worktrees can be grouped under one issue.
       Candidate model is unbounded and grouping tested.
 - [x] Each candidate shows diff/test/CI/dev-preview/review evidence.
 - [ ] Browser previews can be opened side-by-side or rapidly switched.
