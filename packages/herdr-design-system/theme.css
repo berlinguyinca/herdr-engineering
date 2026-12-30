@@ -260,6 +260,36 @@
 [data-artifact-registry] [hidden] { display: none !important; }
 [data-artifact-registry] .hd-input { min-width: 0; max-width: 100%; padding: 8px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; }
 .hd-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; background: var(--surface); }
+/* Wide cell content (long ids, unbroken names) keeps its width so the wrapper scrolls instead of the page.
+   Scoped to a wrapped table only: an unwrapped .hd-table has no scroller to fall back to, so nowrap there
+   pushes the whole page sideways (analytics-view.js and artifact-collaborators.js render bare .hd-tables;
+   the global rule measured 912px of scrollWidth in a 390px viewport).
+
+   A cell marked data-wrap is prose and opts out. Applied to every cell the rule also turned sentences into
+   one line that had to be scrolled sideways on a desktop: the deployments problem Detail, the access
+   history Reason and the "Why trusted" column are all prose, and they used to wrap. */
+.hd-table-wrap > .hd-table td, .hd-table-wrap > .hd-table th { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
+.hd-table-wrap > .hd-table td[data-wrap], .hd-table-wrap > .hd-table th[data-wrap] { white-space: normal; overflow-wrap: anywhere; }
+/* Below the stacked breakpoint a stacked table turns each cell into its own labelled block, so the cell has
+   no column to push and must wrap instead. It outranks the rule above on specificity (.hd-table--stack adds
+   a class), not merely by coming later. It is stated as its own rule rather than as
+   :not(.hd-table--stack) on the rule above, which would also drop nowrap on a stacked table at desktop
+   width, where it is still laid out as a real table. Only the stacked table changes here: an ordinary
+   wrapped table still keeps its columns and still scrolls in its wrapper, which is the behaviour that keeps
+   the page contained at 320px.
+
+   The `overflow-wrap: anywhere` here does not currently take effect. components.css has
+   `#view table th, #view table td { overflow-wrap: normal }` inside a max-width 900px query, whose id
+   selector outranks any class rule here, so a long unbroken id in a stacked cell still does not break. That
+   is pre-existing (the same declaration sat in the older `.hd-table--stack td` rule and was equally
+   defeated), and it is measured rather than assumed: at 390px a 388px cell reports scrollWidth 441px with
+   overflow-wrap computed as `normal`. The page itself does not scroll sideways. Fixing the word-break
+   properly means raising the specificity of the wrap declaration against that id rule, which is a wider
+   change than this one and is left to its own. */
+@media (max-width: 600px) {
+  .hd-table-wrap > .hd-table.hd-table--stack td,
+  .hd-table-wrap > .hd-table.hd-table--stack th { white-space: normal; overflow-wrap: anywhere; }
+}
 .hd-table th, .hd-table td { padding: var(--density-row-padding, 8px) 12px; text-align: left; border-bottom: 1px solid var(--border-subtle); }
 .hd-table th { color: var(--text-secondary); font-weight: 500; font-size: 0.8125rem; background: var(--surface-alt); }
 .hd-table td { font-variant-numeric: tabular-nums; }
@@ -323,7 +353,7 @@
   .hd-table--stack, .hd-table--stack tbody { display: block; }
   .hd-table--stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .hd-table--stack tr { display: block; margin: 0 0 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
-  .hd-table--stack td { display: block; min-width: 0; padding: 8px 12px; overflow-wrap: anywhere; border-bottom: 1px solid var(--border-subtle); }
+  .hd-table--stack td { display: block; min-width: 0; padding: 8px 12px; overflow-wrap: anywhere; white-space: normal; border-bottom: 1px solid var(--border-subtle); }
   .hd-table--stack td:last-child { border-bottom: 0; }
   .hd-table--stack td::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); }
 }

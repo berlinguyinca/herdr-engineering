@@ -47,12 +47,22 @@ test('report reader uses versioned metadata and fetches preview/evidence only on
     const preview = page.locator('[data-static-preview]');
     await preview.waitFor();
     // Locators pierce the open shadow root of the static copy.
-    await preview.getByRole('heading', { name: 'Findings', exact: true }).waitFor();
+    await preview.getByRole('heading', { name: /^Findings/ }).waitFor();
     assert.equal(await page.locator('iframe').count(), 0);
     assert.equal(page.frames().length, 1);
-    assert.equal(await preview.locator('a').count(), 0);
+    // Permalinks are rewritten to full URLs by artifacts-view.js, so no bare '#' fragment may survive:
+    // allowing one would let an unrewritten link pass, which is the bug this guards.
+    const permalink = `${base}/#/artifacts/report_1?version=`;
+    const linkHrefs = await preview.locator('a').evaluateAll(els => els.map(el => el.getAttribute('href') || ''));
+    const fragments = linkHrefs.filter(h => h.startsWith('#'));
+    assert.deepEqual(fragments, [], `unrewritten fragment links, which point the reader nowhere: ${fragments.join(', ')}`);
+    const unexpected = linkHrefs.filter(h => !h.startsWith(permalink));
+    assert.ok(unexpected.length === 0, `unexpected external links: ${unexpected.join(', ')}`);
+    assert.ok(linkHrefs.length > 0, 'the preview rendered no links at all, so nothing was checked');
+    assert.ok(linkHrefs.some(h => h.startsWith(permalink)),
+      `no rewritten permalink against this server's origin: ${JSON.stringify(linkHrefs)}`);
     assert.match(await preview.getAttribute('style'), /contain:\s*paint/);
-    await preview.getByRole('heading', { name: 'Findings', exact: true }).click();
+    await preview.getByRole('heading', { name: /^Findings/ }).click();
     assert.equal(page.url(), `${base}/#/artifacts/report_1`);
     await page.getByText('Scripts, frames, audio and video are not shown in this static copy', { exact: true }).waitFor();
     assert.equal(requests.filter(r => r.url.endsWith('/versions/version_2/preview/render')).length, 1);
@@ -330,5 +340,19 @@ test('a very tall PDF page stays under the canvas pixel cap', async () => {
     await page.locator('.hd-pdf-page[data-drawn="true"] canvas').waitFor({ timeout: 20000 });
     const pixels = await page.evaluate(() => { const c = document.querySelector('.hd-pdf-page canvas'); return c.width * c.height; });
     assert.ok(pixels <= 16e6 + 1e5, String(pixels));
+  });
+});
+
+test('report download errors wrap on desktop after the network disconnects', async () => {
+  await withReports(async ({ page, base }) => {
+    await page.goto(`${base}/#/artifacts/report_1`);
+    const button=page.getByRole('button',{name:'Download evidence/timing.csv',exact:true});
+    await button.waitFor();
+    await page.context().setOffline(true);
+    await button.click();
+    const cell=button.locator('..');
+    await cell.getByText(/Download failed/).waitFor({timeout:5000});
+    assert.equal(await cell.evaluate(el=>getComputedStyle(el).whiteSpace),'normal');
+    assert.equal(await button.isEnabled(),true);
   });
 });

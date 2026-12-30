@@ -330,7 +330,7 @@ class ControlPlaneServer:
                  review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  watcher_stop_owner=None,
-                 request_workers=128, request_queue=256, single_operator=False,
+                 request_workers=128, request_queue=256, single_operator=False, decision_schedule=None,
                  assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
                  scheduler_admission=False, scheduler_limits=None, skill_registry=None, build_cache=None,
@@ -366,6 +366,8 @@ class ControlPlaneServer:
         self.usage_prices = list(usage_prices or [])
         from .project_planning import PlanningBoard
         self.planning = PlanningBoard(repo, self.usage_prices)
+        from .decision_routes import DecisionService
+        self.decisions = DecisionService(repo, self._broadcast, decision_schedule)
         # control_plane.evolution (validated; None = defaults): how old a non-terminal status may be and still count as an outcome.
         from .agent_evolution import evolution_config
         self.evolution = evolution_config(evolution)
@@ -1848,6 +1850,8 @@ class ControlPlaneServer:
             self._summary_scanner = threading.Thread(target=self._summary_loop, daemon=True)
             self._summary_scanner.start()
         self._start_background_thread(self._sweep_loop)
+        if self._keys and callable(getattr(self.repo._durable_history, "_get_pool", None)):
+            self._start_background_thread(lambda: self.decisions.run(self._maintenance_stop))
         self._start_background_thread(self._team_roles_loop)
         self._start_background_thread(self._deployments_loop)
         if getattr(self, "ci_watch", None) is not None and self.ci_watch.config["enabled"]:
@@ -3357,6 +3361,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self._rate_limit():
                 return None
             try:
+                if resource == "decisions":
+                    from .decision_routes import route
+                    return route(self, server, parts[4:])
                 from .access_api import route_access
                 if route_access(self, server, parts, resource):
                     return None
@@ -6043,6 +6050,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         # ------------------------------------------------------------ SSE
         def _sse_readable(self, event) -> bool:
             """Artifact events reach only subscribers who may read that artifact (same rule as the per-entity stream)."""
+            if isinstance(event, dict) and event.get("entity_type") == "decision_inbox":
+                from .decision_routes import operator as decision_operator
+                return decision_operator(self, server)
             if not isinstance(event, dict) or event.get("entity_type") != "artifact":
                 return True
             try:

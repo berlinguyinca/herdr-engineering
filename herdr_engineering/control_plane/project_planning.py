@@ -222,15 +222,49 @@ class PlanningBoard:
                 granularity=unit,
                 now=now,
             )
+            calendar = [
+                {
+                    **asdict(e),
+                    "kind": "milestone",
+                    "due_at": e.due_at.isoformat(),
+                    "bucket": e.bucket.isoformat(),
+                }
+                for e in rows
+            ]
+            for project in roots:
+                due = project.target_date
+                if project.tenant_id != TENANT or due is None or not start <= due < end:
+                    continue
+                status = details[project.project_id].rollup.status
+                calendar.append(
+                    {
+                        "kind": "project_deadline",
+                        "tenant_id": TENANT,
+                        "project_id": project.project_id,
+                        "milestone_id": None,
+                        "title": project.name,
+                        "due_at": due.isoformat(),
+                        "bucket": pt._bucket(due, unit).isoformat(),
+                        "state": status.value,
+                        "overdue": due < now,
+                        "at_risk": due < now or status != pt.ProjectStatus.ON_TRACK,
+                    }
+                )
+            calendar.sort(
+                key=lambda e: (
+                    not e["overdue"],
+                    not e["at_risk"],
+                    datetime.fromisoformat(e["due_at"]),
+                    e["project_id"],
+                    e["milestone_id"] or "",
+                )
+            )
             return {
                 "as_of": now.isoformat(),
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "granularity": unit.value,
-                "entries": [
-                    {**asdict(e), "due_at": e.due_at.isoformat(), "bucket": e.bucket.isoformat()}
-                    for e in rows
-                ],
+                "entries": calendar,
             }
         if parts == ["projects"]:
             return {
@@ -253,6 +287,13 @@ class PlanningBoard:
                     "as_of": now.isoformat(),
                     "name": root.name,
                     "repository_id": repos[root.project_id],
+                    "unassigned_sessions": [
+                        targets[s.session_id]
+                        for s in sessions
+                        if s.tenant_id == TENANT
+                        and s.project_id == root.project_id
+                        and s.milestone_id is None
+                    ],
                     "milestones": [
                         {
                             "milestone_id": m.milestone_id,

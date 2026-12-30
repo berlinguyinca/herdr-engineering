@@ -345,9 +345,9 @@ async def _run_artifact_job_pass(conn, *, worker_id: str,
             "artifact_jobs_failed": failed}
 
 
-async def run_one_pass(conn, *, mission_store=None, session_store=None,
+async def run_one_pass(conn, *, session_store=None,
                        service_store=None, host_store=None,
-                       snapshot_store=None, artifact_store=None,
+                       artifact_store=None,
                        lease_ttl=LEASE_TTL, host_ttl=HOST_TTL,
                        artifact_ttl=ARTIFACT_TTL, worker_id=None,
                        artifact_job_runner=None, max_artifact_jobs=1,
@@ -410,17 +410,6 @@ async def run_one_pass(conn, *, mission_store=None, session_store=None,
                         row["host_id"])
                     stale_hosts.append(row["host_id"])
     await step("stale_hosts", stale_hosts_step)
-
-    # Snapshots for active missions.
-    summary["snapshots"] = 0
-
-    async def snapshots_step():
-        if mission_store is not None and snapshot_store is not None:
-            for m in await mission_store.list(status="active"):
-                await snapshot_store.save("mission", m["mission_id"],
-                                          dict(m), sequence=0)
-                summary["snapshots"] += 1
-    await step("snapshots", snapshots_step)
 
     # Artifact GC: Phase 1 scaffold only; real reachability GC in Phase 5.
     summary["artifact_gc"] = 0
