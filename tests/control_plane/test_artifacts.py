@@ -147,35 +147,6 @@ def test_acl_persistence_converts_epoch_expiry_and_preserves_datetime():
 
 
 
-def test_binding_context_uses_observed_canonical_records_without_host_fabrication():
-    from datetime import UTC, datetime
-
-    conn = _JobPersistenceConn()
-    store = artifacts.ArtifactStore(conn, None)
-    mission = {"mission_id": "short", "mission_key": "autospec:short", "title": "Observed",
-               "status": "blocked", "stage": "testing", "created_at": 1767225600.0,
-               "updated_at": "2026-01-01T00:00:01+00:00"}
-    session = {"session_id": "session_seen", "mission_id": "short",
-               "mission_key": "autospec:short", "host_id": "event_only_host", "status": "idle",
-               "created_at": 1767225600.0, "updated_at": "2026-01-01T00:00:01+00:00"}
-    _run(store.ensure_binding_context(mission=mission, session=session))
-    assert len(conn.calls) == 2
-    mission_sql, mission_args = conn.calls[0]
-    session_sql, session_args = conn.calls[1]
-    assert "ON CONFLICT (mission_id) DO NOTHING" in mission_sql
-    assert "ON CONFLICT (session_id) DO NOTHING" in session_sql
-    assert mission_args[0] == "autospec:short"
-    assert "blocked" in mission_args
-    assert datetime(2026, 1, 1, tzinfo=UTC) in mission_args
-    assert session_args[:2] == ("session_seen", "autospec:short")
-    assert "event_only_host" not in session_args
-    assert "idle" in session_args
-    assert datetime(2026, 1, 1, 0, 0, 1, tzinfo=UTC) in session_args
-    conn.calls.clear()
-    _run(store.ensure_binding_context())
-    assert conn.calls == []
-
-
 def test_load_reviews_restores_comments_from_sql_findings_for_manager_restart():
     from herdr_engineering.control_plane.artifact_reviews import ArtifactReviewManager
 

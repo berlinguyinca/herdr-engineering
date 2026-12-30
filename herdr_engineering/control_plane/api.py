@@ -4468,16 +4468,30 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if not self._artifact_call("report_permission", parts[4], self._resource_principal(), "edit"):
                     return self._deny(404, "not found")
                 body = self._read_json() or {}
+                if not isinstance(body, dict):
+                    return self._json({"error":"expected version object"},400)
                 if "created_by" in body:
                     return self._json({"error": "created_by is derived from authentication"}, 400)
                 forged = sorted({"parent_version_ids", "created_via", "collaborator_agent_id"} & set(body))
                 if forged:   # merge parents and collaborator attribution come only from ArtifactStore.merge_commit
                     return self._json({"error": f"{', '.join(forged)}: set only by collaboration"}, 400)
+                if body.keys()-{"base_version_id","source_manifest_blob","output_manifest",
+                        "provenance","agent_id","host_id","session_id","job_id","idempotency_key","report_descriptor",
+                        "validation","origin"}:
+                    return self._json({"error":"unsupported version field"},400)
                 if body.get("report_descriptor") is not None and any(key in body for key in
-                        {"validation", "job_id", "host_id", "agent_id", "session_id", "mission_id"}):
+                        {"validation", "job_id", "host_id", "agent_id", "session_id"}):
                     return self._json({"error": "report execution validation and context are worker-owned; use report checks for attestations"}, 400)
                 if server.artifact_graph_gate is not None and server.artifact_graph_gate.artifact_retracted(parts[4]):
                     return self._json({"error": "artifact is retracted: commit a new artifact instead"}, 409)
+                session_id = body.get("session_id")
+                if session_id is not None:
+                    if not isinstance(session_id, str) or not session_id.strip():
+                        return self._json({"error": "expected session identifier"}, 400)
+                    session_record = r.get_session(session_id)
+                    if session_record is None:
+                        return self._json({"error": "session not found"}, 404)
+                    self._artifact_call("ensure_binding_context", session=session_record)
                 body["created_by"] = self._resource_principal()
                 body["provenance"] = {**(body.get("provenance") or {}), "principal_id": body["created_by"]}
                 committed = self._artifact_call("commit_version", parts[4], **body)
@@ -6047,7 +6061,10 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if mime is None:
                 return self._json({"error": "invalid mime"}, 400)
             session_id = _q(self.path, "session_id")
-            mission_id = _q(self.path, "mission_id")
+            params=parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            if (params.keys()-{"filename","mime","session_id"} or any(len(v)!=1 for v in params.values())
+                    or ("session_id" in params and not (session_id or "").strip())):
+                return self._json({"error":"unsupported or ambiguous upload binding"},400)
             owner = self._resource_principal()
             artifact_id = None
             # When a durable object store is wired, write the payload there
@@ -6055,22 +6072,15 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             # Otherwise fall back to the repo's in-memory blob stand-in.
             storage_key = ""
             sha256 = ""
+            session_record = r.get_session(session_id) if session_id else None
+            if session_id and session_record is None:
+                return self._json({'error': 'session not found'}, 404)
             if server.artifact_store is not None:
-                session_record = r.get_session(session_id) if session_id else None
-                mission_record = r.get_mission(mission_id) if mission_id else None
-                if session_id and session_record is None:
-                    return self._json({'error': 'session not found'}, 404)
-                if mission_id and mission_record is None:
-                    return self._json({'error': 'mission not found'}, 404)
-                if session_record is not None and mission_record is None:
-                    linked = session_record.get('mission_key') or session_record.get('mission_id')
-                    mission_record = r.get_mission(linked) if linked else None
-                if session_record is not None or mission_record is not None:
-                    self._artifact_call('ensure_binding_context',
-                                        mission=mission_record, session=session_record)
+                if session_record is not None:
+                    self._artifact_call('ensure_binding_context', session=session_record)
                 artifact_id = self._artifact_call('register', original_filename=filename,
                     mime_type=mime, data=data, created_by=owner,
-                    mission_id=mission_id, session_id=session_id)
+                    session_id=session_id)
                 durable = self._artifact_call('get_record', artifact_id, principal_id=owner)
                 if durable is None:
                     raise RuntimeError('artifact registration was not acknowledged')
@@ -6080,7 +6090,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             blob = None if server.rustfs is not None or server.artifact_store is not None else data
             aid = r.register_artifact(session_id=session_id,
                                       artifact_id=artifact_id, created_by=owner,
-                                      mission_id=mission_id,
                                       original_filename=filename,
                                       mime_type=mime, size_bytes=len(data),
                                       sha256=sha256, storage_key=storage_key,
