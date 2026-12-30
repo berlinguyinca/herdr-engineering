@@ -70,7 +70,6 @@ class Author:
     host_id: str | None = None
     pane_id: str | None = None
     session_id: str | None = None
-    mission_id: str | None = None
 
 
 @dataclass(frozen=True)

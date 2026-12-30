@@ -99,7 +99,6 @@ class ActivityEvent:
     machine_id: str | None = None
     herdr_session_id: str | None = None
     pi_session_id: str | None = None
-    mission_id: str | None = None
     autospec_issue_id: str | None = None
     repository: str | None = None
     worktree_id: str | None = None
@@ -129,7 +128,6 @@ class ActivityEvent:
             "machine_id": self.machine_id,
             "herdr_session_id": self.herdr_session_id,
             "pi_session_id": self.pi_session_id,
-            "mission_id": self.mission_id,
             "autospec_issue_id": self.autospec_issue_id,
             "repository": self.repository,
             "worktree_id": self.worktree_id,
