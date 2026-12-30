@@ -353,3 +353,15 @@ def test_bare_path_contradicting_clone_never_links():
         }
     )
     assert run.get("repository_identity_conflict")
+
+
+def test_nested_group_must_agree_with_clone_origin():
+    row = relations._run_context(
+        {"repository": "group/sub/repo", "clone_url": "https://gitlab.com/wrong/sub/repo.git"}
+    )
+    assert row.get("repository_identity_conflict")
+
+
+def test_explicit_origin_with_port_must_qualify_bare_path():
+    row = relations._run_context({"repository": "org/app", "forge_host": "forge.test:8443"})
+    assert row["repository_id"] == "forge.test:8443/org/app"

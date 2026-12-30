@@ -98,12 +98,19 @@ def _run_context(row):
     run = dict(row)
     advertised = project_links._identity({**row, "forge_url": None})
     host = row.get("forge_host") or (advertised.split("/", 1)[0] if advertised else None)
+    if host is not None and (
+        not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", host)
+    ):
+        run["repository_identity_conflict"] = True
+        return run
     url = row.get("forge_url")
     if isinstance(url, str) and url.startswith("//"):
         url = "https:" + url
     elif host and isinstance(url, str) and url.startswith("/"):
         url = f"https://{host}{url}"
     link = project_links.canonical_repository(url, forge_host=host)
+    if url and not link:
+        run["repository_identity_conflict"] = True
     if link:
         match = re.fullmatch(r"([^/]+/[^/]+/.+?)/(?:-/)?(merge_requests|pull|commit)/([^/]+)", link)
         if match:
@@ -125,18 +132,36 @@ def _run_context(row):
             != f"{run['forge_host']}/a/b"
         ):
             run["repository_identity_conflict"] = True
-    identity = project_links._identity(run)
-    if identity:
-        for key in ("repository", "repository_id"):
+    origin = run.get("forge_host") or host
+    evidence = dict(run)
+    if origin:
+        for key in ("repository", "repository_id", "clone_url", "repo_url", "repository_url"):
             raw = row.get(key)
-            if isinstance(raw, str) and raw.count("/") == 1:
-                explicit = project_links.canonical_repository(
-                    "https://" + identity.split("/", 1)[0] + "/" + raw
-                )
-                if explicit != identity:
-                    run["repository_identity_conflict"] = True
+            if raw in (None, ""):
+                continue
+            if not isinstance(raw, str):
+                run["repository_identity_conflict"] = True
+                continue
+            raw = raw.strip()
+            if raw.startswith("//"):
+                raw = "https:" + raw
+            if "://" not in raw and "@" not in raw:
+                if raw.lower().startswith(origin.lower() + "/") and raw.rstrip("/").count("/") >= 2:
+                    raw = "https://" + raw
+                elif not project_links.canonical_repository(raw):
+                    raw = f"https://{origin}/" + raw.lstrip("/")
+            resolved = project_links.canonical_repository(raw)
+            if (
+                not resolved
+                or project_links.canonical_repository(f"https://{origin}/a/b")
+                != resolved.split("/", 1)[0] + "/a/b"
+            ):
+                run["repository_identity_conflict"] = True
+            evidence[key] = raw
+    identity = project_links._identity(evidence)
+    if identity:
         run["repository_id"] = identity
-    elif link or advertised or project_links._identities(run):
+    elif origin or project_links._identities(evidence):
         run["repository_identity_conflict"] = True
     return run
 
