@@ -207,6 +207,42 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
         assert call(owner, {"stopped": True, "actor": "other"})[0] == 400
         assert not call(viewer)[1]["stopped"]
         assert run(conn.fetchval("SELECT count(*) FROM watcher_stop_audit")) == 2
+
+        # A closed inbox item alone never restarts automation. The configured
+        # owner must release the specific pause against the observed generation.
+        for index in range(2):
+            row = run(gate.reserve(rule, f"broken-{index}"))
+            run(gate.finish(row.attempt_id, failure_code="lost"))
+        [target_row] = call(operator, path="status")[1]["targets"]
+        assert target_row["state"] == "needs_decision"
+        key = target_row["decision_id"]
+        body = {"decision_id": key, "generation": 2, "confirmed": True}
+        assert call(viewer, body, "resume")[0] == 403
+        assert call(operator, body, "resume")[0] == 403
+        assert call(owner, body, "resume")[0] == 409
+        assert call(owner, {**body, "confirmed": 1}, "resume")[0] == 400
+        assert call(owner, {**body, "target": "other"}, "resume")[0] == 400
+        request = Request(
+            f"http://127.0.0.1:{server.port}/api/v1/decisions/{key}/resolve",
+            data=json.dumps({"resolution": "approve", "via": "tap"}).encode(),
+            headers={"Content-Type": "application/json", "X-API-Key": owner},
+        )
+        with urlopen(request, timeout=5) as response:
+            assert response.status == 200
+        assert run(gate.reserve(rule, "after-card")).reason == "repeated_failure"
+        assert call(operator, {"stopped": True})[0] == 200
+        assert call(owner, {**body, "generation": 3}, "resume")[0] == 409
+        assert call(owner, {"stopped": False, "generation": 3})[0] == 200
+        assert call(owner, body, "resume")[0] == 409
+        body["generation"] = 4
+        assert call(owner, body, "resume")[0] == 200
+        assert call(owner, body, "resume")[0] == 409
+        assert run(conn.fetchval("SELECT resolved_by FROM watcher_escalation")) == owner_id
+        # The cap is still exhausted, so admission creates a new decision.
+        assert run(gate.reserve(rule, "after-card")).reason == "cap_exhausted"
+        [fresh] = call(operator, path="status")[1]["targets"]
+        assert fresh["decision_id"] != key
+        assert call(owner, body, "resume")[0] == 409
     finally:
         server.shutdown()
         thread.join(timeout=5)
