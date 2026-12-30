@@ -905,6 +905,10 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     const statusEl = container.querySelector('#pa-runstatus');
     const creating = 'Creating a conversation. Your draft is kept. Send again when ready.';
     const loading = 'Still loading the conversation; your message is kept.';
+    const clearLoadNotice = () => {
+      if (statusEl.textContent === loading ||
+          (statusEl.textContent === creating && !pendingCreates.has(a.assistant_id))) statusEl.textContent = '';
+    };
     // Bound before the awaits below, not after them. The handler awaits the thread it is about to create,
     // but nothing it needs comes from the thread list or the message load below, so making it wait for
     // them (and for the voice module import that follows them) only meant the button was on screen and
@@ -980,7 +984,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         threads.unshift(created);
         if (statusEl.textContent.startsWith("Could not start a conversation:")) statusEl.textContent = "";
       }
-      if ([creating, loading].includes(statusEl.textContent)) statusEl.textContent = '';
+      clearLoadNotice();
       threadsEl.innerHTML = `<div class="pa-row">${threads.map(t =>
         `<button class="hd-btn hd-btn--sm ${t.thread_id === currentThread ? 'pa-tab--active' : ''}" data-t="${esc(t.thread_id)}">${esc(t.title)}</button>`).join('')}</div>`;
       threadsEl.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', async () => {
@@ -991,7 +995,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       await loadMessages(client, a, currentThread, messagesEl);
     } catch (error) {
       if (!currentChat()) return;
-      if ([creating, loading].includes(statusEl.textContent)) statusEl.textContent = '';
+      clearLoadNotice();
       threadsEl.innerHTML = `<herdr-error message="${esc(error.message)}"></herdr-error>`;
     }
     if (!currentChat()) return;

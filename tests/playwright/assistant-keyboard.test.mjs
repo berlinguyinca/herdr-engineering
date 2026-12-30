@@ -456,3 +456,15 @@ test('automatic recovery removes a failed manual creation warning',()=>withPage(
   await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
   assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Could not start/);
 }));
+
+test('an older thread list cannot dismiss the pending-send notice',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__delay=350;window.__createDelay=1100;});
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.locator('[data-newthread]').click();
+  await page.locator('[data-msg]').fill('For the new thread');
+  await page.locator('[data-msg]').press('Enter');
+  await page.locator('#pa-threads [data-t]').first().waitFor();
+  assert.match(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
+  assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
+}));
