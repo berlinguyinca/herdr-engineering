@@ -355,3 +355,13 @@ def test_postgres_duplicate_restores_evicted_receipt_in_ledger(database):
     repo.ledger = SourceLedger()
     assert ingest.ingest(update)["envelope"]["duplicate"]
     assert repo.ledger.last_sequence(None, "herdr") == 2
+
+
+def test_stored_session_paths_are_not_decoded_or_stripped_twice():
+    for source, persisted in (("app.git.git","app.git"),("app%252Erepo","app%2Erepo")):
+        repo = ControlPlaneRepo()
+        IngestService(repo).ingest(event("session","s",{"clone_url":"https://git/owner/"+source,"commit_sha":SHA}))
+        assert repo.get_session("s")["repository_id"] == "git/owner/"+persisted
+        view = ci_view()
+        view["repos"][0]["forge_url"] = "https://git/owner/app"
+        assert not annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"]

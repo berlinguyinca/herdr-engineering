@@ -258,8 +258,7 @@ def _related_records(repo):
             # The stored ID already normalized default ports for the original
             # transport. Reapplying HTTPS defaults to an SSH ID can change it.
             authority, path = persisted.split("/",1)
-            parsed = canonical_repository("https://" + persisted)
-            identity = authority.lower() + "/" + parsed.split("/",1)[1] if parsed else None
+            identity = persisted.lower() if authority.lower() == "github.com" else authority.lower() + "/" + path
             other = {**record, "repository_id":None}
             if _identities(other) - {identity} or record.get("repository_identity_conflict"):
                 identity = None
