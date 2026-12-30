@@ -66,11 +66,11 @@ export const EDGE_TYPES = Object.keys(EDGE_STYLE);
 export const edgeLabel = (type) => { const st = EDGE_STYLE[type]; return st ? (st.label || st.tag) : String(type); };
 
 // A three-letter chip on a node, so session / attempt / agent (all round) and task / artifact / ci are told apart by a WORD, not by colour.
-export const KIND_CHIP = { agent: 'AGT', attempt: 'ATT', session: 'SES', task: 'TSK', artifact: 'ART', ci: 'CI', pr: 'PR', review: 'REV', handoff: 'HOF', gate: 'GATE', mission: 'MIS' };
+export const KIND_CHIP = { agent: 'AGT', attempt: 'ATT', session: 'SES', task: 'TSK', artifact: 'ART', ci: 'CI', pr: 'PR', review: 'REV', handoff: 'HOF', gate: 'GATE' };
 
 const SHAPE = {
   agent: 'round', attempt: 'round', session: 'round', tab: 'round', pane: 'round', worktree: 'round',
-  task: 'rect', plan: 'rect', mission: 'rect', room: 'rect', workspace: 'rect', approach: 'rect',
+  task: 'rect', plan: 'rect', room: 'rect', workspace: 'rect', approach: 'rect',
   issue: 'tag', pr: 'tag', commit: 'tag', ci: 'tag', artifact: 'tag',
   review: 'diamond', finding: 'diamond', gate: 'diamond', decision: 'diamond',
   handoff: 'hex', thread: 'hex', message: 'hex',
@@ -818,7 +818,7 @@ const shown = (v) => { try { const s = typeof v === 'string' ? v : JSON.stringif
 export const NOT_REPORTED = 'not reported';
 // An artifact's attributes that point at where the bytes live. The inspector never prints them: it shows version and digest only.
 // For an artifact only these attributes are printed (an allowlist: a new storage-location key can never leak by being unknown).
-const ARTIFACT_ATTRS = new Set(['kind', 'version_number', 'version_id', 'parent_version_id', 'content_digests', 'digest', 'sha256', 'sequence', 'commit', 'checkpoint_sha', 'source', 'mission_id', 'session_id', 'agent_id', 'job_id', 'host_id', 'host']);
+const ARTIFACT_ATTRS = new Set(['kind', 'version_number', 'version_id', 'parent_version_id', 'content_digests', 'digest', 'sha256', 'sequence', 'commit', 'checkpoint_sha', 'source', 'session_id', 'agent_id', 'job_id', 'host_id', 'host']);
 const short = (v, n = 12) => (typeof v === 'string' && v ? (v.length > n ? `${v.slice(0, n)}…` : v) : null);
 const firstText = (o, ...keys) => { for (const k of keys) { const v = o && o[k]; if (typeof v === 'string' && v.trim()) return v.trim(); if (typeof v === 'number' && Number.isFinite(v)) return String(v); } return null; };
 const asList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : (typeof v === 'string' && v.trim() ? [v.trim()] : []));
@@ -834,10 +834,6 @@ export function inspectorFacts(graph, id) {
   const outE = graph.edges.filter((e) => e.from_id === id);
   const inE = graph.edges.filter((e) => e.to_id === id);
   const look = (x) => ({ id: x.id, label: text(x.label, idTail(x.id)), type: x.node_type, state: x.state || null });
-  // mission: the node itself, a mission named by attrs.mission_id, else a directly linked mission node
-  const mid = n.node_type === 'mission' ? n.id : withKind(a.mission_id, 'mission');
-  const mission = byId.get(mid) || [...outE.map((e) => e.to_id), ...inE.map((e) => e.from_id)].map((x) => byId.get(x)).find((x) => x && x.node_type === 'mission') || null;
-  const missionStatus = mission ? { ...look(mission), reason: mission.state_reason || null } : (firstText(a, 'mission_status') ? { id: null, label: null, type: 'mission', state: firstText(a, 'mission_status'), reason: null } : null);
   const blockers = [];
   for (const e of outE) if (e.edge_type === 'blocked_by' && byId.has(e.to_id)) blockers.push({ ...look(byId.get(e.to_id)), why: 'blocked by' });
   for (const t of asList(a.blockers)) blockers.push({ id: null, label: clip(t, 160), why: 'reported blocker' });
@@ -901,7 +897,7 @@ export function inspectorFacts(graph, id) {
   }
   const upstream = [...new Set(inE.map((e) => e.from_id))].length;
   const downstream = [...new Set(outE.map((e) => e.to_id))].length;
-  return { node: look(n), missionStatus, blockers, nextAction, artifacts, delivery, handoff, upstream, downstream };
+  return { node: look(n), blockers, nextAction, artifacts, delivery, handoff, upstream, downstream };
 }
 
 const nr = '<span class="lin-nr">not reported</span>';
@@ -910,8 +906,6 @@ const stateTxt = (st) => { const l = stateLook(st); return `${esc(l.glyph)} ${es
 
 function renderFacts(f) {
   const row = (k, v) => `<dt>${esc(k)}</dt><dd>${v}</dd>`;
-  const ms = f.missionStatus;
-  const mission = ms ? `${ms.label ? `${esc(clip(ms.label, 40))}: ` : ''}${stateTxt(ms.state)}${ms.reason ? ` (${esc(clip(ms.reason, 120))})` : ''}` : nr;
   const blockers = f.blockers.length ? `<ul class="lin-facts__list">${f.blockers.slice(0, 6).map((b) => `<li>${b.id ? nodeBtn(b) : esc(b.label)} <span class="cx-msg">${esc(b.why)}${b.state ? `, ${esc(stateLook(b.state).word)}` : ''}</span></li>`).join('')}</ul>` : nr;
   const arts = f.artifacts.length ? `<ul class="lin-facts__list">${f.artifacts.slice(0, 6).map((x) => `<li>${nodeBtn(x)} <span class="cx-msg">${esc(x.kind || 'artifact')} · version ${x.version ? esc(x.version) : nr} · digest ${x.digest ? `<code>${esc(x.digest)}</code>${x.digestCount > 1 ? ` +${x.digestCount - 1}` : ''}` : nr}</span></li>`).join('')}${f.artifacts.length > 6 ? `<li class="cx-msg">and ${f.artifacts.length - 6} more</li>` : ''}</ul>` : nr;
   const dl = (list, label) => (list.length ? `<ul class="lin-facts__list">${list.slice(0, 3).map((x) => `<li>${nodeBtn(x)} <span class="cx-msg">${stateTxt(x.state)}${x.headSha ? ` · head <code>${esc(x.headSha)}</code>` : ''}${x.stale ? ' · <strong>stale</strong>' : ''}${x.hops > 1 ? ` · ${x.hops} links away` : ''}</span></li>`).join('')}${list.length > 3 ? `<li class="cx-msg">and ${list.length - 3} more ${esc(label)}</li>` : ''}</ul>` : nr);
@@ -923,7 +917,7 @@ function renderFacts(f) {
     const one = (x) => `<li>${nodeBtn({ id: x.other, label: x.otherLabel })} <span class="cx-msg">checkpoint ${x.checkpoint ? `<code>${esc(x.checkpoint)}</code>` : nr} · cause ${x.cause ? esc(x.cause) : nr}</span></li>`;
     ho = `<h4>Handoff</h4><dl class="lin-dl lin-facts">${row('Received from', h.from.length ? `<ul class="lin-facts__list">${h.from.slice(0, 3).map(one).join('')}</ul>` : 'none recorded')}${row('Handed on to', h.to.length ? `<ul class="lin-facts__list">${h.to.slice(0, 3).map(one).join('')}</ul>` : 'none recorded')}</dl>`;
   }
-  return `<h4>Summary</h4><dl class="lin-dl lin-facts" data-facts="1">${row('Mission', mission)}${row('Blockers', blockers)}${row('Next action', f.nextAction ? esc(clip(f.nextAction, 200)) : nr)}`
+  return `<h4>Summary</h4><dl class="lin-dl lin-facts" data-facts="1">${row('Status', f.node.state ? stateTxt(f.node.state) : nr)}${row('Blockers', blockers)}${row('Next action', f.nextAction ? esc(clip(f.nextAction, 200)) : nr)}`
     + `${row('Artifacts', arts)}${row('Pull request', dl(f.delivery.pr, 'pull requests'))}${row('CI', dl(f.delivery.ci, 'CI runs'))}${row('Review', dl(f.delivery.review, 'reviews'))}`
     + `${row('Upstream', `${f.upstream} node${f.upstream === 1 ? '' : 's'}`)}${row('Downstream', `${f.downstream} node${f.downstream === 1 ? '' : 's'}`)}</dl>${ho}`;
 }

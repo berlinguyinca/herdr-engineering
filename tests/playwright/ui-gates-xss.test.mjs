@@ -32,9 +32,9 @@ async function hostile(browser, state) {
         const res = await route.fetch();
         if (!/json/.test(res.headers()['content-type'] || '') || /\/collab\/config(\?|$)/.test(route.request().url())) return await route.fulfill({ response: res });   // the sign-in config is how the page finds its own server
         let body; try { body = await res.json(); } catch { return await route.fulfill({ response: res }); }
-        // a room with no linked mission has no milestone to show: give the progress view one, so its label renders
+        // a room with no linked group has no milestone to show: give the progress view one, so its label renders
         if (/\/progress(\?|$)/.test(route.request().url()) && body && Array.isArray(body.milestones) && !body.milestones.length) {
-          body.milestones.push({ ...(body.room || {}), milestone: 'mission:m1', label: 'Milestone one', tasks: 1, complete: 0 });
+          body.milestones.push({ ...(body.room || {}), milestone: 'milestone:one', label: 'Milestone one', tasks: 1, complete: 0 });
         }
         return await route.fulfill({ response: res, json: taint(body, '', used) });
       } catch { /* the page went away mid-request */ }

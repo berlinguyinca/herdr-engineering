@@ -140,6 +140,7 @@ def test_dashboard_submission_is_in_the_same_history_without_delivery():
     row = communication_page(repo)["communications"][0]
     assert row["operation_id"] == "dashboard-one"
     assert row["status"] == "queued"
+    assert row["progress_verified"] is False
     assert row["evidence_kind"] == "server_receipt"
     assert row["text"] == "Please inspect cleanup"
 
