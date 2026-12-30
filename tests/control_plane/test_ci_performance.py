@@ -319,3 +319,21 @@ def test_performance_never_reinstates_a_session_link_after_a_forge_conflict():
     ingest(repo,cache())
     result = annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory, {})
     assert result["cache_groups"][0]["related_sessions"] == []
+
+
+@pytest.mark.parametrize("conflict",[1,5])
+def test_conflicting_samples_withhold_aggregate_links_in_both_orders(conflict):
+    from herdr_engineering.control_plane.ci_performance import annotate_performance
+
+    repo = ControlPlaneRepo(now=lambda:NOW)
+    inventory=[{"id":17,"repository":"org/app","forge_url":"https://github.com/org/app"}]
+    repo.upsert_session("s",repository_id="github.com/org/app",commit_sha="a"*40)
+    for n in range(1,6):
+        host="gitlab.com" if n==conflict else "github.com"
+        repo.observe_ci_pipeline(dict(repository="org/app",provider_repo_id=17,run_number=n,
+                                     branch="main",revision="a"*40,forge_url=f"https://{host}/org/app"))
+        ingest(repo,cache(n,pipeline=str(n),wall_seconds=90),timing(n))
+    result=annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory,{})
+    for key in ("cache_groups","execution_trends","alerts"):
+        assert result[key] and all(not item["related_sessions"] for item in result[key])
+    assert sum(bool(s["related_sessions"]) for s in result["execution_trends"][0]["samples"])==4

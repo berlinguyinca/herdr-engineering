@@ -194,6 +194,19 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
         return {key: copy.deepcopy(row.get(key)) for key in (
             'repository', 'branch', *identity_fields)}
 
+    def group_metadata(rows):
+        result = metadata(rows[0])
+        conflict = any(row.get("repository_identity_conflict") for row in rows)
+        for key in ("provider_url", "repository_id", "forge_host"):
+            if any(row.get(key) != result[key] for row in rows):
+                conflict = True
+                result[key] = None
+        if conflict:
+            result["repository_identity_conflict"] = True
+        if conflict or any(row.get("revision") != result["revision"] for row in rows):
+            result.update(revision=None, related_sessions=[])
+        return result
+
     def alert(group, rule, metric, value, baseline, count, baseline_count=0):
         alerts.append(dict(metadata(group), rule=rule, kind=group.get('kind'), metric=metric,
                            phase=group.get('phase'), measurement_source=group.get('measurement_source'),
@@ -203,7 +216,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
     for _, rows in sorted(cache_groups.items(), key=lambda item: str(item[0])):
         restore = [row for row in rows if row['operation'] == 'restore']
         hits = sum(row['outcome'] == 'hit' for row in restore)
-        group = dict(metadata(rows[0]), kind=rows[0]['kind'], sample_count=len(rows),
+        group = dict(group_metadata(rows), kind=rows[0]['kind'], sample_count=len(rows),
                      hit_count=hits, restore_count=len(restore), hit_rate=hits / len(restore) if restore else None,
                      measurement_source='cache_operation', time_source='ingestion_time')
         for operation in ('restore', 'save'):
@@ -222,7 +235,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
             continue
         baseline = _stats([row['wall_seconds'] for row in rows if _timestamp(row['observed_at']) < start])
         stats = _stats([row['wall_seconds'] for row in current])
-        trend = dict(metadata(current[0]), **stats, baseline=baseline, phase=current[0]['phase'],
+        trend = dict(group_metadata(rows), **stats, baseline=baseline, phase=current[0]['phase'],
                      measurement_source=current[0]['measurement_source'],
                      samples=sorted(current, key=lambda row: (row['observed_at'], row['operation_id'])))
         if stats['p95'] is not None and baseline['p95'] is not None and stats['p95'] >= 2 * baseline['p95']:
