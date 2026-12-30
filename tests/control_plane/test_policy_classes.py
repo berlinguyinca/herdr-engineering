@@ -1648,3 +1648,31 @@ def test_digest_rejects_proposals_and_all_prior_suspension_intervals():
             pc.audit_digest([{**row, "at": T0 + when}], classes=[policy], now=T0 + 8)
     valid = [{**row, "at": T0 + when} for when in (0, 3, 7)]
     assert pc.audit_digest(valid, classes=[policy], now=T0 + 8)["totals"][0]["spend"] == 12
+
+
+def test_nonretroactive_permissions_and_revoked_proposals():
+    policy = cls()
+    action = request(estimated_cost=2)
+    row = pc.audit_record(pc.evaluate([policy], action, at=T0, spend=charges()), action)
+    rejected = pc.transition(
+        make(state=pc.STATE_PROPOSED), pc.STATE_REVOKED, actor="operator", at=T0 + 10
+    )
+    with pytest.raises(pc.PolicyClassError, match="inactive"):
+        pc.audit_digest([row], classes=[rejected])
+    policy = pc.widen(
+        policy,
+        "action_types",
+        ["fleet.write"],
+        actor="operator",
+        at=T0 + 10,
+        reason="allow updates",
+    )
+    policy = pc.widen(policy, "ceiling", 50, actor="operator", at=T0 + 20, reason="more budget")
+    write = request(action_type="fleet.write", at=T0 + 10, estimated_cost=2)
+    second = pc.audit_record(pc.evaluate([policy], write, at=T0 + 20, spend=charges()), write)
+    with pytest.raises(pc.PolicyClassError, match="scope"):
+        pc.audit_digest([{**second, "at": T0 + 9}], classes=[policy])
+    result = pc.audit_digest([row, {**second, "at": T0 + 10}], classes=[policy])
+    assert result["totals"][0]["spend"] == 4
+    result = pc.audit_digest([{**row, "cost": 26}], classes=[policy])
+    assert any("exceeded" in value for value in result["anomalies"])

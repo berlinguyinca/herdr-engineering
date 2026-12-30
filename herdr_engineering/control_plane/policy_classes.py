@@ -295,6 +295,17 @@ def _glob_hits(patterns: Sequence[str], name: str) -> bool:
 
 # ---------------------------------------------------------------------------------------------------- the class
 @dataclass(frozen=True)
+class _Grant:
+    until: float
+    action_types: tuple[str, ...]
+    scope: Scope
+    window: TimeWindow
+    ceiling: Ceiling
+    project: str | None
+    milestone: str | None
+
+
+@dataclass(frozen=True)
 class PolicyClass:
     """One standing approval, spelled out. Everything a matcher needs is here and nothing is optional."""
 
@@ -318,6 +329,8 @@ class PolicyClass:
     revoked_at: float | None = None
     revoked_by: str | None = None
     resumed_at: float | None = None
+    prior_grants: tuple[_Grant, ...] = ()
+    rejected_proposal: bool = False
     suspensions: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
@@ -349,6 +362,17 @@ class PolicyClass:
             or self.revision < 0
         ):
             raise PolicyClassError("revision must be a non-negative integer")
+        if self.rejected_proposal and self.state != STATE_REVOKED:
+            raise PolicyClassError("a rejected proposal cannot grant authority")
+        if not isinstance(self.prior_grants, tuple) or len(self.prior_grants) != self.revision:
+            raise PolicyClassError("incomplete revision history")
+        previous = self.created_at
+        for grant in self.prior_grants:
+            if not isinstance(grant, _Grant) or _instant(grant.until, "grant end") < previous:
+                raise PolicyClassError("invalid grant history")
+            previous = grant.until
+        if self.prior_grants and previous != self.widened_at:
+            raise PolicyClassError("inconsistent widening history")
         if self.state != STATE_REVOKED and (
             self.revoked_at is not None or self.revoked_by is not None
         ):
@@ -489,7 +513,7 @@ def _refusals(policy: PolicyClass, request: ActionRequest) -> tuple[str, ...]:
 
 
 def _scope_refusals(
-    policy: PolicyClass,
+    policy: PolicyClass | _Grant,
     action_type: str,
     target: Target,
     project: str | None,
@@ -759,7 +783,13 @@ def transition(policy: PolicyClass, state: str, *, actor: str, at: float) -> Pol
             policy, state=STATE_SUSPENDED, suspended_at=at, suspended_by=actor
         )
     if state == STATE_REVOKED:
-        return dataclasses.replace(policy, state=STATE_REVOKED, revoked_at=at, revoked_by=actor)
+        return dataclasses.replace(
+            policy,
+            state=STATE_REVOKED,
+            revoked_at=at,
+            revoked_by=actor,
+            rejected_proposal=policy.state == STATE_PROPOSED,
+        )
     # Resume from suspended: the window and the ceiling the class was created (or last widened) with.
     return dataclasses.replace(
         policy,
@@ -838,7 +868,23 @@ def widen(
         if changed.scope == policy.scope:
             raise PolicyClassError("a widening must add scope")
     return dataclasses.replace(
-        changed, revision=policy.revision + 1, widened_at=at, widened_by=actor, widen_reason=reason
+        changed,
+        revision=policy.revision + 1,
+        widened_at=at,
+        widened_by=actor,
+        widen_reason=reason,
+        prior_grants=policy.prior_grants
+        + (
+            _Grant(
+                at,
+                policy.action_types,
+                policy.scope,
+                policy.window,
+                policy.ceiling,
+                policy.project,
+                policy.milestone,
+            ),
+        ),
     )
 
 
@@ -1256,6 +1302,7 @@ def audit_digest(
     totals = {}
     streaks = {}
     clusters = []
+    historical_overruns = set()
     for r in sorted(parsed, key=lambda item: item.at):
         policy = policies.get(r.class_name)
         currency = policy.ceiling.currency if policy else None
@@ -1267,6 +1314,7 @@ def audit_digest(
         if r.outcome == ALLOW and (current or policy is None):
             if policy is not None and (
                 policy.state == STATE_PROPOSED
+                or policy.rejected_proposal
                 or any(start <= r.at < end for start, end in policy.suspensions)
                 or any(
                     stop is not None and r.at >= stop
@@ -1274,8 +1322,13 @@ def audit_digest(
                 )
             ):
                 raise PolicyClassError("execution recorded while policy inactive")
-            if policy is not None and _scope_refusals(
-                policy, r.action, Target.parse(r.target), r.project, r.milestone
+            grant = (
+                next((g for g in policy.prior_grants if r.at < g.until), policy) if policy else None
+            )
+            if grant is not None and not grant.window.covers(r.at):
+                raise PolicyClassError("execution outside effective window")
+            if grant is not None and _scope_refusals(
+                grant, r.action, Target.parse(r.target), r.project, r.milestone
             ):
                 raise PolicyClassError("execution conflicts with configured policy scope")
             if total["currency"] is not None and total["currency"] != r.currency:
@@ -1283,6 +1336,8 @@ def audit_digest(
             total["currency"] = r.currency
             total["executions"] += 1
             total["spend"] += Fraction(str(r.cost))
+            if grant is not None and total["spend"] > Fraction(str(grant.ceiling.cap)):
+                historical_overruns.add(r.class_name)
         last, streak = streaks.get(r.class_name, (None, 0))
         streak = (streak + 1 if last == r.action else 1) if r.outcome == FALLBACK else 0
         streaks[r.class_name] = r.action, streak
@@ -1354,7 +1409,7 @@ def audit_digest(
             anomalies.append(f"{name} audit history is missing retained spend")
             total = {**total, "spend": retained}
         near = total["spend"] >= Fraction(str(NEAR_CEILING_SHARE)) * Fraction(str(caps[name]))
-        if total["spend"] > Fraction(str(caps[name])):
+        if name in historical_overruns or total["spend"] > Fraction(str(caps[name])):
             incomplete.add(name)
             anomalies.append(f"{name} exceeded its approved ceiling. Check the execution history.")
         elif near:
