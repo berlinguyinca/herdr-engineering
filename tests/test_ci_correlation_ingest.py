@@ -223,3 +223,22 @@ def test_retained_session_forge_checked_on_commit_only_update(database):
     for projection in (repo, restarted):
         assert projection.get_session("s")["commit_sha"] == SHA
         assert projection.get_session("s")["repository_id"] == "git/owner/app"
+
+
+def test_single_label_repository_id_with_host_is_already_qualified():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session", "s", {"repository_id": "git/owner/app",
+        "forge_host": "git", "commit_sha": SHA}))
+    assert repo.get_session("s")["repository_id"] == "git/owner/app"
+
+
+def test_duplicate_commit_update_survives_later_session_move():
+    repo = ControlPlaneRepo()
+    ingest = IngestService(repo)
+    ingest.ingest(event("session", "s", {"repository_id": "git.example/owner/app"}))
+    update = dict(event("session", "s", {"forge_host": "git.example", "commit_sha": SHA}),
+                  schema_version=2, event_id="update", source_sequence=1)
+    ingest.ingest(update)
+    ingest.ingest(event("session", "s", {"repository_id": "other.example/owner/app"}))
+    assert ingest.ingest(update)["envelope"]["duplicate"]
+    assert repo.get_session("s")["repository_id"] == "other.example/owner/app"

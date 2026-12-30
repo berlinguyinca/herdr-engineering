@@ -32,7 +32,7 @@ from .federation import (
 from .graph import validate_lineage
 from .host_metrics_store import STATE_KEYS, clean_metrics, clean_state
 from .ids import validate_mission_id
-from .project_links import _origin, canonical_repository
+from .project_links import _origin, _qualified, canonical_repository
 from .sink import EventAlreadyStored
 
 log = logging.getLogger(__name__)
@@ -52,7 +52,9 @@ def _git_identity(payload):
     """Only explicit forge identity and a dedicated full commit SHA link CI."""
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url")
     advertised = [payload[k] for k in fields if payload.get(k) is not None]
-    identities = {canonical_repository(value, forge_host=payload.get("forge_host"))
+    host = _origin(payload.get("forge_host"))
+    identities = {canonical_repository("https://" + value.strip() if _qualified(value, host) else value,
+                                       forge_host=payload.get("forge_host"))
                   for value in advertised}
     if None in identities or len(identities) > 1:
         raise ValueError("repository identity must identify one explicit forge repository")
@@ -378,6 +380,7 @@ class IngestService:
             from .communications import validate_observation
             payload = validate_observation(entity_id, event_type, payload)
         if env is None:
+            self._check_session_origin(entity_type, entity_id, payload)
             return self._dispatch(entity_type, entity_id, event_type, payload, source)
         env["entity_type"] = entity_type
         if server_owned and "agent_ops" in env:
@@ -392,6 +395,7 @@ class IngestService:
         with ledger.lock:
             if ledger.check(env) == "duplicate":
                 return {**head, "envelope": {**ack, "duplicate": True}}
+            self._check_session_origin(entity_type, entity_id, payload)
             if entity_type == "lineage":
                 if valid is not None and not valid():
                     raise PermissionError("not permitted to modify this lineage object")
@@ -473,6 +477,13 @@ class IngestService:
             raise RuntimeError("durable event identity is unavailable")
         return tuple(found)
 
+    def _check_session_origin(self, entity_type, entity_id, payload):
+        if entity_type != "session" or payload.get("forge_host") is None:
+            return
+        identity = _git_identity(payload)["repository_id"] or (self.repo.get_session(entity_id) or {}).get("repository_id")
+        if identity and _origin(payload["forge_host"]) != identity.split("/", 1)[0]:
+            raise ValueError("repository identity conflicts with explicit forge host")
+
     def _prevalidate(self, entity_type, entity_id, payload, event_type="", source="herdr") -> None:
         """Reject what a handler would reject BEFORE the envelope is persisted.
 
@@ -488,11 +499,7 @@ class IngestService:
         if entity_type == "lineage":
             validate_lineage(event_type, payload)
         if entity_type in ("session", "mission"):
-            identity = _git_identity(payload)["repository_id"]
-            if entity_type == "session" and payload.get("forge_host") is not None:
-                identity = identity or (self.repo.get_session(entity_id) or {}).get("repository_id")
-                if identity and _origin(payload["forge_host"]) != identity.split("/", 1)[0]:
-                    raise ValueError("repository identity conflicts with explicit forge host")
+            _git_identity(payload)
         if entity_type == "ai_sync":
             validate_ai_sync(entity_id, event_type, payload)
         if entity_type == "fleet_rollout":
