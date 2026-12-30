@@ -355,3 +355,17 @@ test('Started includes a stopped agent whose finish time is unknown',()=>{
  assert.equal(model.groups.flatMap(g=>g.items).length,1);
  assert.equal(model.groups.flatMap(g=>g.items)[0].completed_at,undefined);
 });
+
+test('repeat failure reports do not move an old failure into the current week',()=>{
+ const sessions=[agent('s','Old failure',{status:'failed',updated_at:iso(now)})];
+ const failed=occurred_at=>({...startedEv('s',occurred_at),kind:'failed'});
+ for(const events of [[],[failed('2026-10-20T14:00:00Z')]]){
+  const data={sessions,timeZone:'UTC',weeklyHistory:history(events)};
+  assert.doesNotMatch(render(data),/Old failure/);
+  assert.equal(weekCardModel(data,loaded,now,now).week.attention_needed.count,0);
+ }
+ const data={sessions,timeZone:'UTC',weeklyHistory:history([failed(iso(now-1000))])};
+ assert.match(render(data),/Old failure/);
+ assert.equal(weekCardModel(data,loaded,now,now).week.attention_needed.count,1);
+ assert.equal(weekCardModel(data,loaded,now,now).week.finished.count,0);
+});

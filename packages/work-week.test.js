@@ -89,7 +89,7 @@ test('paused_quota needs evidenced reason; unevidenced is not counted as paused'
 });
 test('attention_needed counts blocked/review and failed-in-window, not quota pauses', () => {
   const out = week([item('a', {lifecycle: 'blocked'}), item('b', {lifecycle: 'review'}), item('c', {lifecycle: 'paused_quota'}),
-    item('d', {lifecycle: 'failed', updated_at: '2026-11-03T00:00:00Z'}), item('e', {lifecycle: 'failed', updated_at: '2026-09-01T00:00:00Z'})]);
+    item('d', {lifecycle: 'failed', failed_at: '2026-11-03T00:00:00Z'}), item('e', {lifecycle: 'failed', failed_at: '2026-09-01T00:00:00Z'})]);
   assert.equal(out.attention_needed.count, 3);
 });
 test('duplicate work items are counted once', () => {

@@ -176,7 +176,7 @@ const WEEK_FILTERS = {
   finished: inWindow => item => inWindow(item.completed_at),
   open: () => isOpen,
   paused: () => item => item.lifecycle === 'paused_quota',
-  attention: inWindow => item => needsAttention(item) || (item.lifecycle === 'failed' && inWindow(item.updated_at)),
+  attention: inWindow => item => needsAttention(item) || (item.lifecycle === 'failed' && inWindow(item.failed_at)),
 };
 const FILTER_LABEL = {started: 'Started', finished: 'Finished', open: 'Open', paused: 'Quota-paused', attention: 'Needs attention'};
 const weekGroup = item => item.lifecycle === 'paused' ? 'paused_other' : item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';
@@ -211,11 +211,11 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
   const filter = typeof data.weekFilter === 'string' && Object.hasOwn(WEEK_FILTERS, data.weekFilter) ? data.weekFilter : null;
   const groupFor = item => weekGroup(item) === 'completed' && !inWindow(item.completed_at)
-      && !(item.lifecycle === 'failed' && inWindow(item.updated_at)) ? 'ended' : weekGroup(item);
+      && !(item.lifecycle === 'failed' && inWindow(item.failed_at)) ? 'ended' : weekGroup(item);
   const visible = items.filter(item => {
     if (filter === 'started' && inWindow(item.started_at)) return true;
     const group = weekGroup(item);
-    if (group === 'completed') return inWindow(item.completed_at) || (item.lifecycle === 'failed' && inWindow(item.updated_at));
+    if (group === 'completed') return inWindow(item.completed_at) || (item.lifecycle === 'failed' && inWindow(item.failed_at));
     return true;
   });
   const rank = item => NEEDS_ATTENTION.has(item.lifecycle) ? 0 : 1;
