@@ -241,7 +241,7 @@ class Scope:
     def covers(self, kind: str, name: str) -> bool:
         """True when ``kind``/``name`` is inside this scope. An unknown kind is never covered."""
         field_name = _SCOPE_FIELD_FOR.get(kind)
-        if field_name is None:
+        if field_name is None or not isinstance(name, str) or not _CONCRETE.fullmatch(name):
             return False
         return _glob_hits(getattr(self, field_name), name)
 
@@ -1100,6 +1100,8 @@ def _row(raw: Any, where: str) -> _Row:
     Target.parse(target)  # kind:name, refused when it is not
     actor = _text(raw.get("actor"), _ACTOR, f"audit row {where}.actor")
     outcome = raw.get("outcome")
+    if outcome == ALLOW or class_name is not None:
+        class_name = _text(class_name, _NAME, f"audit row {where}.class")
     if outcome not in (ALLOW, FALLBACK):
         raise PolicyClassError(f"audit row {where}.outcome must be allow or fallback")
     cost = raw.get("cost")

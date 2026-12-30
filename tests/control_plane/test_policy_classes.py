@@ -1444,3 +1444,15 @@ def test_unrelated_request_cannot_replace_audited_action():
     decision = pc.evaluate([cls()], request(), at=T0, spend=charges())
     with pytest.raises(pc.PolicyClassError):
         pc.audit_record(decision, request(estimated_cost=5))
+
+
+@pytest.mark.parametrize("name", [None, "", "bad name"])
+def test_allowed_rows_require_valid_class_name(name):
+    action = request()
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError):
+        pc.audit_digest([{**row, "class": name}])
+
+
+def test_empty_segment_does_not_match_scope():
+    assert not cls().scope.covers("repo", "acme/")
