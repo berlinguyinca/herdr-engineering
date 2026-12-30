@@ -1,11 +1,13 @@
 # Live UI refresh and GitHub cache — design
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-24-live-ui-and-github-cache-design.md).
+
 Status: draft for approval. Date: 2026-10-24.
 
 ## Intent
 
-The web UI re-renders too much and too visibly. Five routes (`/hosts`, `/hosts/:id`,
-`/activity`, `/analytics*`, non-Pi `/missions/:id`) replace the whole page with a spinner on
+The web UI re-renders too much and too visibly. Four routes (`/hosts`, `/hosts/:id`,
+`/activity`, `/analytics*`) replace the whole page with a spinner on
 every throttled SSE event (`app.js:114-136`, `app.js:591-603`), losing scroll, open `<details>`,
 filters and selection. The SSE stream also closes after ~15 s idle and replays 100 events on
 reconnect (`control_plane/api.py` `_sse`), firing about 100 spurious refreshes. Every other view
@@ -22,7 +24,7 @@ all pages; and GitHub issues/projects fetched incrementally ("only fetch new thi
 ## Goals
 
 1. No page-level re-render or spinner after first load. Only changed elements update.
-2. One shared keyed patcher replaces the nine hand-rolled signature/restore copies.
+2. One shared keyed patcher replaces the duplicated signature and restore helpers.
 3. A small motion language (tween, ease, flash, pulse, enter/exit, skeleton, draw-in) built on
    the existing `--motion-*` tokens; honours `prefers-reduced-motion`.
 4. Each page shows a freshness chip ("live · updated 3 s ago"; amber when stale; error state).
@@ -53,14 +55,14 @@ under reduced motion). `patchText(el, value)` / `patchAttr` write only on change
 never touches a node the user is interacting with (focused input, open `<details>`, text selection).
 
 **Router rule:** `render()` runs only on a route change. Same-route refresh is `view.refresh()`.
-The five full-render routes get a `mount` returning `{refresh, dispose}` (as Overview does). The
+The four full-render routes get a `mount` returning `{refresh, dispose}` (as Overview does). The
 spinner shows on first load only. Host-detail `?range=` becomes an in-page tab that swaps series.
 
 **Stable keys** (most exist): add `data-host-id` on host cards and fleet-matrix cells; select
 Activity rows by `event_id`, not array index.
 
 **Refresh scheduling:** one shared trailing-throttle (5 s) driven by SSE event type as a hint
-(`HostHeartbeat` -> that host's gauges; `MissionStageChanged` -> that mission row; unknown -> the
+(`HostHeartbeat` -> that host's gauges; unknown -> the
 view's `refresh()`), plus the existing per-view polls as fallback. Hidden tab pauses; becoming
 visible refreshes once.
 
@@ -84,9 +86,7 @@ when the user has scrolled away on Activity and the session stream.
 
 Overview: count-up on metric tiles, skeletons, pulse on new critical item, freshness chip.
 Topology: keyed row diff on `data-topology-entry`, count-up, `current` status dot.
-Missions: animated `<progress>`, row enter/exit by `data-mission-key`, freshness badge colour
-transition, tab/filter count-up. Mission detail: non-Pi path reuses the history refresh; timeline
-slide-in for new items. Sessions: keyed rows, heartbeat dot, new-row highlight. Session detail:
+Sessions: keyed rows, heartbeat dot, new-row highlight. Session detail:
 append transition for inspector rows (already keyed by `seq`), head status updated from SSE,
 recorded-events list stops flickering. Services / Service detail: state-change flash, count-up,
 "last report" tick. Hosts: meters ease, stale hosts dim with "no report for N min", sticky matrix
@@ -138,7 +138,7 @@ the issue's `updatedAt` is unchanged, refetch only when the incremental pass saw
 accept `since=<revision>` and return only changed/removed rows, which the keyed patcher applies,
 so the browser also stops refetching and re-rendering unchanged pages. The same ETag middleware
 is applied to the other read-only JSON endpoints the polled views use (hosts, sessions,
-services, missions) as a cheap, generic win.
+services) as a cheap, generic win.
 
 **Config (YAML only, no env):** `github.organizations`, `github.sync.interval`,
 `github.sync.point_budget`, `github.sync.full_reconcile_interval`, `github.projects.*`.
@@ -146,10 +146,10 @@ services, missions) as a cheap, generic win.
 ## Order of work (each step shippable and tested)
 
 1. Plumbing: SSE keepalive + replay fix; patcher; freshness chip; missing tokens/dark theme.
-2. Mount the five full-render routes; no spinner after first load; host range tabs in-page.
+2. Mount the four full-render routes; no spinner after first load; host range tabs in-page.
 3. Motion primitives; apply first to Hosts and Overview.
 4. Per-page polish, one PR per area.
-5. Migrate the remaining nine views onto the patcher; delete the duplicated code.
+5. Migrate the seven views listed in Task 19 onto the patcher and remove the duplicated code.
 G1-G4 (persistent incremental issue sync) can run in parallel with 1-3 since backend-only;
 G6-G7 after G4; G5 after G4 and confirmation.
 
@@ -203,7 +203,7 @@ A fresh reader asked eight questions; none needs the operator. Rulings, each a c
 1. **Revision scope.** One monotonically increasing integer per resource family (GitHub catalog is
    one family), stored in Postgres; each row keeps the revision of its last change. Removals are
    kept as tombstones for 7 days; a `since` older than the oldest tombstone gets `{"resync": true}`
-   plus the full list. The generic ETag on hosts/sessions/services/missions is a content hash of
+   plus the full list. The generic ETag on hosts/sessions/services is a content hash of
    the serialized body: it saves bandwidth and client re-render, not server work (stated plainly).
 2. **Token identity.** Stored rows and watermarks are tagged with the existing credential
    fingerprint (`credential_identity`) and viewer login. On mismatch the catalog is dropped, never

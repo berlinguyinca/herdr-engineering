@@ -1,5 +1,7 @@
 # CI Observability Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-23-ci-observability.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add cache-operation telemetry, rolling p50/p95 trends, and visible CI regression indicators to the existing Woodpecker/HerdR pipeline.
@@ -17,7 +19,7 @@
 - Invalid or oversized bundles are rejected as a whole; ingestion failure never changes the wrapped build exit status.
 - Aggregates require five valid samples for percentiles and ten operations for hit-rate alerts.
 - Regression rules are visible-only: no email, chat, automatic retry, cancellation, or deployment.
-- Existing repository, branch, period, mission, session, stale, partial, retention, and memory-only semantics remain intact.
+- Existing repository, branch, period, session, stale, partial, retention, and memory-only semantics remain intact.
 - No new third-party dependencies or global cache-limit increases.
 
 ### Task 1: Runner cache-operation telemetry

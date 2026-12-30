@@ -15,17 +15,22 @@ from herdr_engineering.architecture.service import MAX_LINKS_PER_ROOM, Architect
 from herdr_engineering.control_plane.repo import ControlPlaneRepo  # noqa: E402
 from tests.control_plane.test_collab import BASE, Api, invite, make_room  # noqa: E402
 from tests.control_plane.test_collab_public import H, stack  # noqa: E402,F401
-from tests.control_plane.test_collab_tasks import W, code, svc  # noqa: E402,F401
+from tests.control_plane.test_collab_tasks import W, code, svc, user  # noqa: E402,F401
 
-
-MISSION = "m-arch"
+WORKSPACE = "ws-arch"
 OTHER_REPO = "github.com/example/elsewhere"
 
 
-def scope_room(svc, owner, room, crepo, mission=MISSION, repository=REPO_ID):
-    """A room annotates the repositories of its linked missions' sessions."""
-    crepo.upsert_session(f"pi:{mission}", host_id="h1", source="pi", repository_id=repository, mission_id=mission)
-    svc.link_mission(owner, room, {"mission_id": mission})
+def register(svc):
+    admin = user(svc,"alice")
+    admin.admin = True
+    svc.register_host(admin,"h1",{"owners":["alice"]})
+    return admin
+
+
+def scope_room(svc, owner, room, crepo, workspace=WORKSPACE, repository=REPO_ID):
+    crepo.upsert_session(f"pi:{workspace}", host_id="h1", source="pi", repository_id=repository, workspace_id=workspace)
+    return svc.link_workspace(owner, room, {"workspace_id":workspace,"host":"h1","is_primary":True,"grants":["status","architecture"]})
 
 
 @pytest.fixture
@@ -37,7 +42,8 @@ def w(svc, repo):
     svc.architecture = arch
     world = W(svc)
     world.arch, world.sid, world.crepo = arch, snap["snapshot"]["snapshot_id"], crepo
-    scope_room(svc, world.alice, world.room, crepo)
+    world.admin = register(svc)
+    world.workspace = scope_room(svc, world.alice, world.room, crepo)
     return world
 
 
@@ -79,12 +85,12 @@ def test_links_are_room_scoped(w):
 def test_a_room_links_only_its_own_repositories_and_unknown_looks_the_same(w):
     """No cross-fleet existence oracle: a real snapshot of another repository is the same 404 as a missing one."""
     body = {"snapshot_id": w.sid, "node_id": "function:app.core.run"}
-    assert code(w.s.link_architecture, w.alice, w.room2, body) == 404          # room2 has no mission: no repository
+    assert code(w.s.link_architecture, w.alice, w.room2, body) == 404          # room2 has no workspace grant
     missing = code(w.s.link_architecture, w.alice, w.room2, {**body, "snapshot_id": "arch_missing"})
     assert missing == 404
-    scope_room(w.s, w.alice, w.room2, w.crepo, mission="m-other", repository=OTHER_REPO)
+    scope_room(w.s, w.alice, w.room2, w.crepo, workspace="w-other", repository=OTHER_REPO)
     assert code(w.s.link_architecture, w.alice, w.room2, body) == 404          # its repository is a different one
-    scope_room(w.s, w.alice, w.room2, w.crepo, mission="m-same")
+    scope_room(w.s, w.alice, w.room2, w.crepo, workspace="w-same")
     assert w.s.link_architecture(w.alice, w.room2, body)["link_id"]
 
 
@@ -179,8 +185,9 @@ def test_http_routes_enforce_room_roles_end_to_end(stack, repo):
     pub = Https(stack.pub.port)
     _, room = make_room(pub)
     assert invite(pub, room, "carol", "viewer")[0] in (200, 201)
-    stack.srv.repo.upsert_session("pi:m-arch", host_id="h1", source="pi", repository_id=REPO_ID, mission_id=MISSION)
-    assert pub.call("POST", f"{BASE}/rooms/{room}/missions", {"mission_id": MISSION}, user="alice")[0] in (200, 201)
+    register(stack.svc)
+    stack.srv.repo.upsert_session("pi:arch", host_id="h1", source="pi", repository_id=REPO_ID, workspace_id=WORKSPACE)
+    assert pub.call("POST", f"{BASE}/rooms/{room}/workspaces", {"workspace_id":WORKSPACE,"host":"h1","is_primary":True,"grants":["status","architecture"]}, user="alice")[0] in (200,201)
     path = f"{BASE}/rooms/{room}/architecture-links"
     body = {"snapshot_id": sid, "node_id": "function:app.core.run", "note": "hello"}
     assert pub.call("POST", path, body, user="alice", headers=H)[0] == 201
@@ -199,3 +206,42 @@ def test_public_listener_exposes_no_architecture_api(stack):
     assert stack.pub.call("GET", "/api/v1/architecture/snapshots", headers=H)[0] == 404
     assert stack.pub.call("POST", "/api/v1/architecture/snapshots", {}, headers=H)[0] in (404, 405)
     assert stack.pub.call("POST", "/api/v1/architecture/analyses/request", {}, headers=H)[0] in (404, 405)
+
+
+def test_host_proof_is_revocable_and_metadata_only_links_do_not_grant_graph_access(w):
+    link(w,w.alice)
+    w.s.register_host(w.admin,"h1",{"owners":[]})
+    assert code(link,w,w.alice)==404
+    assert not w.s.architecture_links(w.alice,w.room)["links"]
+    w.s.link_workspace(w.alice,w.room2,{"host":"h1","workspace_id":WORKSPACE})
+    assert code(w.s.link_architecture,w.alice,w.room2,{"snapshot_id":w.sid,"node_id":"function:app.core.run"})==404
+
+
+def test_other_host_same_workspace_cannot_supply_an_annotation(w):
+    w.crepo.upsert_session("pi:"+WORKSPACE,workspace_id="different")
+    w.crepo.upsert_session("pi:other",host_id="other",workspace_id=WORKSPACE,repository_id=REPO_ID)
+    assert code(link,w,w.alice)==404
+
+
+def test_status_only_primary_cannot_read_or_create_annotations(w):
+    link(w,w.alice)
+    w.s.set_workspace_grants(w.alice,w.room,w.workspace["link_id"],{"grants":["status"]})
+    assert code(link,w,w.alice) == 404
+    assert not w.s.architecture_links(w.bob,w.room)["links"]
+
+
+def test_host_aliases_are_consistent_for_grant_session_and_snapshot(w):
+    w.crepo._host_aliases = {"h1":"h1.example.test"}
+    assert link(w,w.alice)["link_id"]
+    assert w.s.architecture_links(w.bob,w.room)["links"]
+
+
+def test_architecture_grant_needs_verified_primary_and_tracks_demotion(w):
+    for body in ({"host":"h1","workspace_id":"other"},{"host":"unknown","workspace_id":"unknown","is_primary":True}):
+        assert code(w.s.link_workspace,w.alice,w.room,{**body,"grants":["architecture"]})==403
+    lid = w.workspace["link_id"]
+    assert w.s.authorize_workspace(w.bob,w.room,lid,"architecture")
+    w.s.set_workspace_primary(w.alice,w.room,lid,{"primary":False})
+    assert code(w.s.authorize_workspace,w.bob,w.room,lid,"architecture") == 403
+    assert code(w.s.set_workspace_grants,w.alice,w.room,lid,{"grants":["architecture"]}) == 403
+    assert code(link,w,w.bob)==404

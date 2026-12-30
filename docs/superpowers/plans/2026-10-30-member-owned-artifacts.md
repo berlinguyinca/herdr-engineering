@@ -1,5 +1,7 @@
 # Member-owned artifacts Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-30-member-owned-artifacts.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Ship plan 5 of 5 (spec section E, as amended by the operator on 2026-10-30): signed-in group members create, publish, version, share (lab **or public**) and delete their own artifacts, both from the artifact skill (collaboration MCP server) and from a small "My artifacts" web UI at the configured artifacts host (`artifacts.metabolomics.us`). A member may share any artifact on which they hold the existing `share` permission, under the same rules as the operator path. Storage is not capped by default; usage is accounted per member and visible to the operator.
@@ -196,7 +198,7 @@ Plan 3 (`2026-10-30-artifact-collaborators-mcp-bridge.md`, revised 2026-10-30 wi
 **Interfaces:** `mountMembersPanel(container, client, { signal }) -> { dispose() }`; pure renderers `renderMemberRow(member)`, `renderMemberDetail(detail)`, `renderMemberLinks(links)` returning escaped HTML (`esc()`); usage shows bytes stored / deleted-not-purged and artifact + version counts; a bar against a limit only when that limit is set, otherwise "unlimited"; a "Public links by members" list (member, artifact, created, expiry, Revoke) with an audience filter; limits form in MiB with "unlimited" (empty) allowed; "Disable sharing" asks `confirm()` and says live links (public included) are revoked; per deleted artifact "Purge" requires typing the artifact id.
 
 - [ ] **Step 1: Write failing tests**: hostile display names/titles/emails escaped; usage with null limits renders "unlimited" and no bar; with a limit, the bar value; disabled member shows "Sharing disabled"; empty state "No member artifacts yet"; Playwright: lists two members, the public-links list shows a member's public link and Revoke removes it, set and clear limits round-trip, disable sharing removes the live link rows, purge asks for the id, viewer key sees no Members section.
-- [ ] **Step 2: Run** `node --test packages/artifact-members-panel.test.js` and the Playwright file → FAIL. **Step 3: Implement.** **Step 4: Run** `npm run test:client` + the Playwright file + UI gates for the touched surface (the `dashboard-missions__mobile` baseline is already red on main; not yours) → PASS. **Step 5: Commit** `feat(web): operator members panel`.
+- [ ] **Step 2: Run** `node --test packages/artifact-members-panel.test.js` and the Playwright file → FAIL. **Step 3: Implement.** **Step 4: Run** `npm run test:client` + the Playwright file + UI gates for the touched surface (the former mobile catalog baseline is already red on main; not yours) → PASS. **Step 5: Commit** `feat(web): operator members panel`.
 
 ### Task 11: Artifacts host config, member sessions and the member web API
 

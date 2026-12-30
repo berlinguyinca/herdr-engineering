@@ -141,6 +141,8 @@ async def fetch_page(conn: Any, table: str, session_id: str, *, limit: int, befo
 def entries_from_rows(rows: list[dict]) -> list[dict]:
     """Ring-shaped entries (newest first) from durable rows. A tool call journals several rows: keep its newest.
     ``seq`` is None: durable rows carry no ring sequence number."""
+    from .inspector import association_fields
+
     out, seen = [], set()
     for r in rows:
         p = r["payload"] if isinstance(r["payload"], dict) else {}
@@ -160,7 +162,8 @@ def entries_from_rows(rows: list[dict]) -> list[dict]:
             "ts": stamp.isoformat() if isinstance(stamp, datetime) else stamp,
             "sensitive": bool(p.get("sensitive")), "redacted": bool(p.get("redacted")),
             "truncated": bool(p.get("truncated")), "size": 0,
-            "data": {k: v for k, v in p.items() if k not in _META and not k.startswith("_")},
+            "data": association_fields(p) if kind == "association" else {
+                k: v for k, v in p.items() if k not in _META and not k.startswith("_")},
             "history_id": r["event_id"],
         })
     return out
