@@ -14,8 +14,8 @@ herdr:
   tests/e2e/test_artifact_collab_bridge.py: {scenario: collab, min_tests: 1}
 pi:
   test/e2e/smoke-plane.e2e.test.ts: {scenario: harness, min_tests: 2}
-  test/e2e/s1-standalone-mission.e2e.test.ts: {scenario: s1, min_tests: 16, max_gap: 2}
-  test/e2e/s2-autospec-mission.e2e.test.ts: {scenario: s2, min_tests: 20, max_gap: 5}
+  test/e2e/s1-standalone-*.e2e.test.ts: {scenario: s1, min_tests: 16, max_gap: 2}
+  test/e2e/s2-autospec-*.e2e.test.ts: {scenario: s2, min_tests: 20, max_gap: 5}
   test/e2e/s3-room-two-workspaces.e2e.test.ts: {scenario: s3, min_tests: 13, max_gap: 1}
   test/e2e/s4-external-bridge.e2e.test.ts: {scenario: s4, min_tests: 2, max_gap: 1}
   test/e2e/s5-fork-compare-promote.e2e.test.ts: {scenario: s5, min_tests: 19, max_gap: 3}

@@ -1,5 +1,7 @@
 # Pi session recovery implementation plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-22-pi-session-recovery.md).
+
 Goal: recover eligible outage-stalled sessions through native HerdR controls with a minimum 60-second cooldown after every attempted session.
 
 Architecture: reuse fleet rollout native discovery, foreground proof and typed session maintenance. A private durable journal and controller-wide flock prevent duplicate/overlapping recovery. A bounded same-user metadata reader establishes process birth, transcript failure and model requirements; actual tool-call probes gate model selection.

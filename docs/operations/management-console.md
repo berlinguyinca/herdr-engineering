@@ -43,6 +43,8 @@ deployed build before treating a missing value as a healthy state.
 
 ## Controls to verify before enabling automation
 
+See [watcher admission and Emergency STOP](watcher-admission.md) for operator access, owner release and rollout limits.
+
 1. A new approval class requires explicit owner confirmation. Review exact actions,
    repositories, hosts, services, spend limit and expiry. Approve as class prepares
    a narrow proposal. Activation is a separate decision.

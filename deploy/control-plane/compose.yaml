@@ -3,7 +3,7 @@
 # Runs the control plane's persistence + background worker as one compose
 # project on the master/gateway host:
 #
-#   postgres              PostgreSQL 16 — structured state (missions, sessions,
+#   postgres              PostgreSQL 16 — structured state (sessions,
 #                         services, events, token_usage, state_snapshots, ...).
 #                         NOT SQLite; no large binaries stored here (those live
 #                         in rustfs).

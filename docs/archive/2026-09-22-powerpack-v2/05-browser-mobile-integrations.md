@@ -11,7 +11,7 @@ phone/laptop -> Tailscale -> HerdR web -> local capabilities.
 Never automatically expose CDP/random dev ports/VNC/RDP/unauthenticated dashboards publicly.
 
 Ownership:
-- Pi Engineering: orchestration/policy/missions
+- Pi Engineering: orchestration/policy
 - AutoSpec: spec/issue workflow
 - Plannotator: review semantics
 - HerdR: workspace/session host
@@ -20,4 +20,4 @@ Ownership:
 Reuse swarm/worktree primitives where suitable. Session journal observes/summarizes workflow; it is not another workflow engine.
 
 Do not enable task/Kanban/dispatch plugins by default until reconciled with:
-AutoSpec -> GitHub Issues -> Pi Engineering Mission -> workers -> review -> completion.
+AutoSpec -> GitHub Issues -> Pi Engineering -> workers -> review -> completion.
