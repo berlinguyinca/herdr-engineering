@@ -559,7 +559,7 @@ def fold_entity(entity_id: str, asserts: list[dict]) -> dict:
             fields["project_id"] = a["body"]["fields"]["project_id"]
     vis = _narrowest((a["body"].get("fields") or {}).get("visibility") for a in scoped)
     grantees = _union(scoped, "grantees")
-    if any((a["body"].get("fields") or {}).get("visibility") not in (None,*VIS_ORDER,"artifact") for a in ops):
+    if any((a["body"].get("fields") or {}).get("visibility") not in (None,*VIS_ORDER,"artifact") for a in scoped):
         vis, grantees = "private", []
     elif kind in GATED_KINDS:
         vis = "artifact"

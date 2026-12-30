@@ -247,3 +247,19 @@ def test_retired_events_and_unknown_visibility_never_create_shared_nodes():
     principal={"id":"key:op","kind":"operator","authenticated_by":"api_key"}
     assert not core.visible(principal,{"kind":"mission","visibility":"room"})
     assert not core.visible(principal,{"kind":"task","visibility":"mission","grantees":["key:op"]})
+
+
+def test_retired_ensure_cannot_override_valid_scope_or_expose_retired_owner():
+    s = scenario()
+    uid = wc.urn_for("task", "p1-r0-t0")
+    assertions = [a for row in s.events for a in core.assertions_for_event(core.normalize_event(row))
+                  if a["subject_id"] == uid and a["mode"] == "upsert"]
+    assert assertions
+    old = copy.deepcopy(assertions[0])
+    old["mode"] = "ensure"
+    old["body"]["fields"] = {"visibility":"mission","room_ids":["other"]}
+    valid = core.fold_entity(uid, [*assertions, old])
+    assert valid["visibility"] == "room" and valid["room_ids"] == ["p1-r0"]
+    old["mode"] = "upsert"
+    withheld = core.fold_entity(uid, [*assertions, old])
+    assert withheld["visibility"] == "private" and not withheld["grantees"]

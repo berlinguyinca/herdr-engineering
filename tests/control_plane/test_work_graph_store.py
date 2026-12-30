@@ -266,3 +266,12 @@ def test_retired_stored_rows_hidden_even_from_prior_grantees_without_deletion(wg
             wg.run(st.get_entity(principal,uid))
         assert uid not in {item["id"] for item in wg.run(st.list_entities(principal))["items"]}
     assert wg.run(wg.pool.fetchval("SELECT COUNT(*) FROM wg_entity WHERE entity_id=$1",uid)) == 1
+
+
+def test_retired_scope_records_only_one_diagnostic_on_replay(wg):
+    st = store(wg)
+    s = scenario()
+    row = s.session(303,"old","session.started",scope="mission",room_id="r1")
+    wg.run(st.apply_events([row,row]))
+    assert wg.run(wg.pool.fetchval("SELECT count(*) FROM wg_gap WHERE kind='poison_event'")) == 1
+    assert not wg.run(st.list_entities(OP))["items"]

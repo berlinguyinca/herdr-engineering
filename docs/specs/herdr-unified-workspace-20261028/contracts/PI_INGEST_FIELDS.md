@@ -15,10 +15,9 @@ Transport: `POST /api/v1/ingest` envelope v2, `entity_type: "session"`, `entity_
 | `workspace_id` | envelope column or payload | Herdr workspace/worktree | `attrs.workspace_id`; fact attribute |
 | `agent_id` | envelope column or payload | the **HCN agent id** (`agent_enrolled.agent_id`) | `agent` node ensured; fact subject `agent:<agent_id>` |
 | `agent_instance_id` | **payload** | the Pi process/instance (changes on restart; not an identity) | `attrs.agent_instance_id`; recorded on the historical fact; fact subject `agent_instance:<id>` when no `agent_id` |
-| `mission_id` | envelope column or payload | Pi mission | edge `mission spawned agent_session` |
 | `task_id` | envelope column or payload | the durable task (same id as the HCN room task) | edge `task spawned agent_session` |
 | `project_id` | envelope column or payload | HCN project | `project_id` on the node |
-| `visibility_scope` | envelope | `private|mission|room|org` | scope; `room` without `room_id` degrades to `private` |
+| `visibility_scope` | envelope | `private|room|org` | scope; `room` without `room_id` degrades to `private` |
 
 Rules the Pi side can rely on
 * Idempotent: re-sending an event (same actor + `event_id`) is a no-op; out-of-order delivery converges to the same graph.
@@ -28,3 +27,5 @@ Rules the Pi side can rely on
   and ignores scope-less ones, so a later event without the ids does not lose the room.
 * No secret, prompt text or transcript belongs in these payloads (they are stored in `fabric_events` as sent).
 * `trace_id` (new envelope field, migration 0033) may be sent for correlation; it is stored and indexed, nothing depends on it.
+
+Unsupported visibility values are excluded from projection. Check the work graph gap log for the source and event key.

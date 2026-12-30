@@ -216,6 +216,10 @@ class WorkGraphStore:
                     out["duplicates"] += 1
                     continue
                 out["applied"] += 1
+                scope = ev.get("visibility_scope")
+                if scope is not None and (not isinstance(scope, str) or scope not in core.VIS_ORDER):
+                    await c.execute("INSERT INTO wg_gap (kind, source, detail) VALUES ('poison_event', $1, $2)",
+                                    ev["source"], {"event_key":ev["event_key"], "error":"unsupported visibility scope"})
                 if asserts:
                     await c.executemany(
                         "INSERT INTO wg_assertion (aid, event_key, source, source_sequence, occurred_at, rank, subject_kind, "
