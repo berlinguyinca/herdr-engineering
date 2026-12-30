@@ -65,6 +65,9 @@ def _session(record, now, stream):
             event
             for event in reversed(stream)
             if event["event_type"] in {"SessionStarted", "SessionUpdated"}
+            and event.get("source_sequence") is None
+            and event.get("schema_version", 1) == 1
+            and isinstance(event.get("payload"), dict)
             and event.get("payload", {}).get("status") == record.get("status")
         ),
         None,
@@ -101,7 +104,7 @@ def coordination(repo, registry, now, lineage=()):
         )
         rows = [
             _session(
-                repo._present_host_id(dict(s)),
+                repo._present_host_id({**s, "host_id": _text(s.get("host_id"))}),
                 now,
                 repo._events.get(("session", s["session_id"]), ()),
             )

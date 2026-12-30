@@ -144,3 +144,32 @@ def test_terminal_status_needs_a_valid_report_even_after_compaction():
     assert coordination(repo, registry, now - 600)["items"][0]["state"] == "unconfirmed"
     repo._events[("session", "s")].clear()
     assert coordination(repo, registry, now)["items"][0]["state"] == "unconfirmed"
+
+
+def test_board_skips_unapplied_session_envelopes():
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    now = [1800000000.0]
+    repo = ControlPlaneRepo(now=lambda: now[0])
+    repo.upsert_session("s", status="running")
+    now[0] += 3600
+    stream = repo._events[("session", "s")]
+    stream.append(
+        {**stream[0], "schema_version": 2, "source_sequence": 1, "ingest_timestamp": repo._stamp()}
+    )
+    [row] = coordination(repo, HandoffRegistry(repo), now[0])["items"]
+    assert row["state"] == "unconfirmed" and row["report_age_seconds"] == 3600
+
+
+def test_non_string_host_cannot_break_the_board():
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    repo = ControlPlaneRepo(host_aliases={"old": "new"})
+    for sid, host in (("one", ["bad"]), ("two", {}), ("three", "old")):
+        repo.upsert_session(sid, host_id=host, status="running")
+    rows = coordination(repo, HandoffRegistry(repo), repo._now())["items"]
+    assert {r["session_id"]: r["host_id"] for r in rows} == {
+        "one": None,
+        "two": None,
+        "three": "new",
+    }
