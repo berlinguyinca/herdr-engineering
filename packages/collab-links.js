@@ -13,5 +13,5 @@ export function renderLinks(links) {
   const ws = links.length
     ? `<ul class="cx-list" aria-label="Linked workspaces">${links.map((l) => `<li><span class="grow"><b>${esc(l.workspace_id)}</b> on ${esc(l.host)}<br><span class="cx-msg">Room members can see: ${esc(grantSummary(l.grants))}</span></span>${l.host_verified === false ? '<span class="cx-pill">Host not verified</span>' : ''}${l.is_primary ? '<span class="cx-pill">Primary room</span>' : ''}${l.can_terminal ? '<span class="cx-pill">You may open the terminal</span>' : ''}</li>`).join('')}</ul>`
     : '<div class="hd-empty">No workspaces are linked to this room.</div>';
-  return `<h3 class="hd-card__title">Workspaces</h3>${ws}`;
+  return `<h3 class="hd-card__title">Workspaces</h3>${ws}${links.length ? '<p class="cx-msg">Room membership alone does not grant terminal access.</p>' : ''}`;
 }

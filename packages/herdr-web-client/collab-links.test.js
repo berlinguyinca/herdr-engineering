@@ -11,6 +11,7 @@ test('links render escaped, with the primary marker and without a terminal contr
   assert.ok(html.includes('&lt;img onerror=x&gt;'));
   assert.ok(html.includes('Primary room') && html.includes('You may open the terminal'));
   assert.ok(html.includes('nothing shared'));
+  assert.match(html, /Room membership alone does not grant terminal access/);
   assert.equal(html.split('Host not verified').length - 1, 1, 'only the link marked host_verified:false says so');
   assert.ok(!/<button|<a /.test(html), 'read-only: nothing to click, no terminal link');
 });
