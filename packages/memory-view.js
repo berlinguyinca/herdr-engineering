@@ -82,7 +82,6 @@ export function provenanceLinks(m) {
   const p = m?.provenance || {};
   const out = [];
   const add = (label, kind, id) => { const href = id ? entityHref(kind, id) : null; out.push({ label, id, href }); };
-  if (p.mission_id) add('Mission', 'mission', p.mission_id);
   if (p.session_id) add('Session', 'session', p.session_id);
   if (p.pr_ref) add('Pull request', 'pr', p.pr_ref);
   if (p.commit_sha) out.push({ label: 'Commit', id: p.commit_sha, href: null });
@@ -104,7 +103,7 @@ export function renderDrawer(d) {
   if (d.phase !== 'ok') return head(notice('error', 'alert', 'Could not load', d.message || 'Request failed'));
   const m = d.memory, prov = m.provenance || {};
   const links = provenanceLinks(m);
-  const linkHtml = links.length ? `<ul class="mem-links">${links.map((l) => `<li>${esc(l.label)}: ${l.href ? `<a href="${esc(l.href)}">${esc(clip(l.id, 80))}</a>` : `<code>${esc(clip(l.id, 80))}</code>`}</li>`).join('')}</ul>` : '<p class="mem-note">No linked sessions, missions, commits, pull requests or handoffs are recorded for this memory.</p>';
+  const linkHtml = links.length ? `<ul class="mem-links">${links.map((l) => `<li>${esc(l.label)}: ${l.href ? `<a href="${esc(l.href)}">${esc(clip(l.id, 80))}</a>` : `<code>${esc(clip(l.id, 80))}</code>`}</li>`).join('')}</ul>` : '<p class="mem-note">No linked sessions, commits, pull requests or handoffs are recorded for this memory.</p>';
   const provRows = Object.entries(prov).filter(([k]) => k !== 'evidence_refs').map(([k, v]) => [k, `<code>${esc(v)}</code>`]);
   const evidence = (prov.evidence_refs || []).length ? `<ul>${prov.evidence_refs.map((e) => `<li><code>${esc(e)}</code></li>`).join('')}</ul>` : '<p class="mem-note">None recorded.</p>';
   const revs = Array.isArray(m.revisions) && m.revisions.length
@@ -178,7 +177,7 @@ export function mountMemory(root, client, { query, setQuery = () => {}, freshnes
     const mine = ++detailToken, controller = new AbortController();
     detailController = controller;
     const options = { signal: controller.signal, kind: row.kind === 'summary' ? 'summary' : 'fact', scope: row.scope };
-    if (row.scope === 'project' || row.scope?.startsWith('mission:')) options.project = row.project;
+    if (row.scope === 'project') options.project = row.project;
     drawer = { phase: 'loading' }; paintDrawer();
     $('#mem-drawer-title')?.focus();
     try {
