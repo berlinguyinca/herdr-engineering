@@ -471,6 +471,22 @@ class PostgresSource(DurableSource):
         with self._query_lock:
             return self._run(read())
 
+    def recent_events(self, limit=50):
+        return self._read_history(lambda reader: reader.recent_events(limit))
+
+    def weekly_session_history(self):
+        return self._read_history(lambda reader: reader.weekly_session_history())
+
+    def _read_history(self, read):
+        from .durable_history import DurableHistoryReader
+        from .projection_history import DurableHistoryUnavailable
+        with self._query_lock:
+            reader = DurableHistoryReader(self._conn, events_table=self._events_table)
+            try:
+                return self._run(read(reader))
+            except Exception as exc:
+                raise DurableHistoryUnavailable(type(exc).__name__) from None
+
     def history_stream(self, entity_type, entity_id):
         from .durable_history import DurableHistoryReader
         with self._query_lock:

@@ -771,9 +771,10 @@ class ControlPlaneRepo:
                 if receipt.get("operation_id") == operation_id:
                     if receipt.get("fingerprint") != fingerprint:
                         raise ValueError("operation_id already used for a different message")
-                    return _deep_copy(receipt)
+                    from .communications import command_receipt
+                    return command_receipt(_deep_copy(receipt))
             result = {"operation_id": operation_id, "fingerprint": fingerprint,
-                      "status": "queued", "mission_progress_verified": False,
+                      "status": "queued", "progress_verified": False,
                       "durable": self._sink is not None,
                       "text": redact_payload(message), "artifact_ids": list(artifact_ids)}
             if dispatcher is not None and not callable(getattr(self._sink, "record_required", None)):
@@ -3273,7 +3274,8 @@ class ControlPlaneRepo:
             boundary, anchor = cursor[1], cursor[3]
 
         with self._event_lock:
-            stream = self._events.get((entity_type, entity_id), [])
+            from .projection_history import private_activity
+            stream = [e for e in self._events.get((entity_type, entity_id), []) if not private_activity(e)]
             end = len(stream)
             if boundary is not None:
                 if boundary >= len(stream) or fingerprint(stream[boundary]) != anchor:
@@ -3333,6 +3335,7 @@ class ControlPlaneRepo:
                     for e in stream]
 
     def recent_events(self, limit=50):
+        from .projection_history import private_activity
         if callable(getattr(self._durable_history, 'recent_events', None)):
             return self._durable_history.recent_events(limit)
         out = []
@@ -3350,7 +3353,10 @@ class ControlPlaneRepo:
                 candidates = by_sequence[key].get(seq, [])
                 if not candidates:
                     continue
-                out.append(_copy(candidates.pop()))
+                candidate = candidates.pop()
+                if private_activity(candidate):
+                    continue
+                out.append(_copy(candidate))
                 if len(out) >= limit:
                     break
         return out

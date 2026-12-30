@@ -113,3 +113,18 @@ test('G1 real server, flag OFF: the weekly endpoint is 404 and the page never as
   assert.deepEqual(calls,[]);
  });
 });
+
+test('weekly history reconciles after the first activity request fails',async()=>{
+ await withServer({WORK_CENTER:'1'},async(page,base)=>{
+  let historyReads=0, activityReads=0;
+  page.on('request',r=>{if(r.url().includes('/api/v1/work/weekly-events'))historyReads++;});
+  await page.route('**/api/v1/activity*',route=>{
+    if(++activityReads===1)return route.abort('failed');
+    return route.continue();
+  });
+  await page.goto(`${base}/index.html#/overview`);
+  await until(()=>historyReads===1 && activityReads===1,'initial outage');
+  await until(()=>activityReads>=2,'activity recovery',12000);
+  await until(()=>historyReads===2,'history reconciliation',2000);
+ });
+});

@@ -1,8 +1,8 @@
 """Real processes and kernel locks; Docker/health stay in disposable fixtures."""
 import fcntl
 import json
-import re
 import os
+import re
 import shutil
 import signal
 import stat
@@ -371,7 +371,7 @@ def tool_routes(env):
 
     repo = env["tmp"] / "tool-source"
     subprocess.run(["git", "clone", "-q", "--shared", str(ROOT), str(repo)], check=True)
-    for name in ("deploy.sh", "deploy-lock.sh", "deploy-state.py"):
+    for name in ("deploy.sh", "deploy-lock.sh", "deploy-state.py", "main_visual_gate.py"):
         shutil.copy(DEPLOY.parent / name, repo / "deploy/control-plane" / name)
     git(repo, "add", "deploy/control-plane")
     git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -416,7 +416,7 @@ def test_installed_launcher_against_a_different_target_warns_and_proceeds(env, t
                             cwd=caller / "deploy/control-plane", env=env["env"], capture_output=True, text=True,
                             timeout=DEPLOY_TIMEOUT)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"WARNING: this deploy/control-plane" in result.stderr and "deploy-state.py" in result.stderr
+    assert "WARNING: this deploy/control-plane" in result.stderr and "deploy-state.py" in result.stderr
     assert "deploying with the pinned tool's own scripts" in result.stderr
     assert (state(env) / f"{target[:12]}.json").exists()
 

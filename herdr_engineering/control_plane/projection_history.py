@@ -7,10 +7,24 @@ import json
 import threading
 from datetime import UTC, datetime, timedelta
 
+from .mission_outcome import EVENT as OUTCOME_EVENT
+
 PRIVATE_TYPES = frozenset({'lineage', 'review_request', 'inspector', 'host_metrics',
                            'agent_identity', 'agent_summary', 'deployment', 'deployment_plan',
                            'deployment_request', 'deployment_escalation', 'mission_activity_store'})
 ENVELOPE_ONLY = ('host', 'session', 'mission', 'service', 'inspector', 'mission_activity', 'lineage')
+
+
+# These streams remain available to their dedicated readers. Their feed=False
+# writers must stay out of activity even when PostgreSQL serves the feed.
+PRIVATE_FEED_STREAMS = frozenset({"attention", "assistant_audit", "memory_explorer", "pr_trail"})
+PRIVATE_FEED_EVENTS = frozenset({OUTCOME_EVENT, "SummaryReportRequested", "SummaryReportCompleted",
+                                 "SummaryReportFailed", "DeploymentForceRefused", "DeploymentAckRefused"})
+
+
+def private_activity(event):
+    return (str(event.get("entity_type", "")).casefold() in PRIVATE_FEED_STREAMS
+            or event.get("event_type") in PRIVATE_FEED_EVENTS)
 
 
 def hidden_history(kind):
@@ -136,6 +150,15 @@ class PostgresHistory:
         except Exception as exc:
             raise DurableHistoryUnavailable(type(exc).__name__) from None
 
+    def weekly_session_history(self):
+        return self._call(self._weekly_session_history())
+
+    async def _weekly_session_history(self):
+        from .work_weekly import read_session_history
+        pool = await self._get_pool()
+        async with pool.acquire(timeout=5) as conn:
+            return await read_session_history(conn, self.table)
+
     def events_of_type(self, kind):
         from .stream_policy import COMPACT_TYPES
         if kind not in COMPACT_TYPES:
@@ -171,21 +194,21 @@ class PostgresHistory:
         order = 'sequence,ingest_timestamp,event_id COLLATE "C",COALESCE(actor->>\'id\',\'\') COLLATE "C"'
         descending = 'sequence DESC,ingest_timestamp DESC,event_id COLLATE "C" DESC,COALESCE(actor->>\'id\',\'\') COLLATE "C" DESC'
         async with pool.acquire(timeout=5) as conn, conn.transaction(isolation='repeatable_read', readonly=True):
-            latest = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 ORDER BY {descending} LIMIT 1', kind, identity)
-            args = [kind, identity]
+            args = [kind, identity, list(PRIVATE_FEED_EVENTS)]
+            latest = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]) ORDER BY {descending} LIMIT 1', *args)
             predicate = ''
             if boundary:
                 value, stamp = boundary
                 if value[0]==1:
-                    anchor=await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 '
-                        f'ORDER BY {order} OFFSET $3 LIMIT 1',kind,identity,value[1])
+                    anchor=await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]) '
+                        f'ORDER BY {order} OFFSET $4 LIMIT 1',*args,value[1])
                     from .history_cursor import fingerprint
                     matches=anchor is not None and fingerprint(public_event(anchor))==value[3]
                 else:
                     principal = "COALESCE(actor->>'id','')"
                     key = f"sha256(convert_to(length({principal})::text||':'||{principal}||event_id,'UTF8'))"
-                    anchor = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 '
-                        f'AND sequence=$3 AND ingest_timestamp=$4 AND {key}=$5', kind, identity, value[4], stamp, _unb64(value[2]))
+                    anchor = await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]) '
+                        f'AND sequence=$4 AND ingest_timestamp=$5 AND {key}=$6', *args, value[4], stamp, _unb64(value[2]))
                     matches=anchor is not None and _event_digest(anchor)==value[3]
                 if not matches:
                     raise HistoryCursorStale('staleHistoryCursor')
@@ -193,9 +216,9 @@ class PostgresHistory:
                 if isinstance(actor, str):
                     actor = json.loads(actor)
                 args += [anchor['sequence'], anchor['ingest_timestamp'], anchor['event_id'], actor.get('id') or '']
-                predicate = ' AND (sequence,ingest_timestamp,event_id COLLATE "C",COALESCE(actor->>\'id\',\'\') COLLATE "C") < ($3,$4,$5::text COLLATE "C",$6::text COLLATE "C")'
+                predicate = ' AND (sequence,ingest_timestamp,event_id COLLATE "C",COALESCE(actor->>\'id\',\'\') COLLATE "C") < ($4,$5,$6::text COLLATE "C",$7::text COLLATE "C")'
             args.append(limit + 1)
-            rows = await conn.fetch(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2{predicate} ORDER BY {descending} LIMIT ${len(args)}', *args)
+            rows = await conn.fetch(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]){predicate} ORDER BY {descending} LIMIT ${len(args)}', *args)
         more = len(rows) > limit
         shown = list(reversed(rows[:limit]))
         return {'events': [public_event(row) for row in shown], 'has_more': more,
@@ -306,12 +329,8 @@ class PostgresHistory:
         if type(limit) is not int or limit < 1:
             return []
         pool = await self._get_pool()
-        predicate = "entity_type IS NOT NULL AND entity_id IS NOT NULL AND lower(entity_type)<>ALL($1::text[]) AND lower(entity_type) NOT LIKE 'collab%' AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))"
-        async with pool.acquire(timeout=5) as conn, conn.transaction(isolation='repeatable_read', readonly=True):
-            rows = list(await conn.fetch(f'SELECT * FROM {self.table} WHERE projection_position IS NOT NULL AND {predicate} ORDER BY projection_position DESC LIMIT $3', list(PRIVATE_TYPES), list(ENVELOPE_ONLY), limit))
-            if len(rows) < limit:
-                rows += list(await conn.fetch(f'SELECT * FROM {self.table} WHERE projection_position IS NULL AND {predicate} ORDER BY ingest_timestamp DESC,sequence DESC,event_id DESC LIMIT $3', list(PRIVATE_TYPES), list(ENVELOPE_ONLY), limit-len(rows)))
-        return [public_event(row) for row in rows]
+        async with pool.acquire(timeout=5) as conn:
+            return await recent_public_events(conn, self.table, limit)
 
     def close(self):
         with self._close_lock:
@@ -324,3 +343,24 @@ class PostgresHistory:
                         self._pool.terminate()
                 self.run(close_pool())
             self._closed = True
+
+
+async def recent_public_events(conn, table, limit):
+    """Apply the same public feed boundary with and without checkpoint recovery."""
+    if type(limit) is not int or limit < 1:
+        return []
+    predicate = """entity_type <> '' AND entity_id <> ''
+                   AND lower(entity_type)<>ALL($1::text[]) AND lower(entity_type) NOT LIKE 'collab%'
+                   AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))
+                   AND event_type <> ALL($4::text[])"""
+    args = list(PRIVATE_TYPES | PRIVATE_FEED_STREAMS), list(ENVELOPE_ONLY)
+    async with conn.transaction(isolation='repeatable_read', readonly=True):
+        rows = list(await conn.fetch(
+            f'SELECT * FROM {table} WHERE projection_position IS NOT NULL AND {predicate} '
+            'ORDER BY projection_position DESC LIMIT $3', *args, limit, list(PRIVATE_FEED_EVENTS)))
+        if len(rows) < limit:
+            rows.extend(await conn.fetch(
+                f'SELECT * FROM {table} WHERE projection_position IS NULL AND {predicate} '
+                "ORDER BY ingest_timestamp DESC,sequence DESC,event_id DESC,coalesce(actor->>'id','') DESC LIMIT $3",
+                *args, limit-len(rows), list(PRIVATE_FEED_EVENTS)))
+    return [public_event(row) for row in rows]

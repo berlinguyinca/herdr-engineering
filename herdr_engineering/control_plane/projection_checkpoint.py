@@ -23,6 +23,8 @@ from .stream_policy import CORE_TYPES
 # way that alters restored state. See
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
+# NO_STATE_CHANGE: weekly history reads journal columns without changing replay or checkpoint state.
+# NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
@@ -34,6 +36,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
 # NO_STATE_CHANGE: planning reads separate tables and never enters the capsule.
+# NO_STATE_CHANGE: session hints and names leave replay unchanged. Demo events use the existing session format and reducer.
 # NO_STATE_CHANGE: optional inspector mirror writes leave the journal and restored state unchanged.
 # NO_STATE_CHANGE: Trails are read projections. Event serialization accepts absent optional context that replay already reads with get().
 # NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.

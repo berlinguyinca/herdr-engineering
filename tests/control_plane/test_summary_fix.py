@@ -103,6 +103,7 @@ def test_delivers_verified_item_with_grounded_untrusted_context(harness):
     status, result = h.post({'list': 'blockers', 'index': 0, 'text': 'CI lint fails on api.py'})
     assert status == 200 and result['ok'] is True and result['status'] == 'delivered'
     assert result['replayed'] is False and 'text' not in result
+    assert result['progress_verified'] is False
     assert len(h.sent) == 1
     message = h.sent[0]
     assert message.startswith('The operator asked you to fix one item')

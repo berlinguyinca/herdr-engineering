@@ -176,7 +176,7 @@ const WEEK_FILTERS = {
   finished: inWindow => item => inWindow(item.completed_at),
   open: () => isOpen,
   paused: () => item => item.lifecycle === 'paused_quota',
-  attention: inWindow => item => needsAttention(item) || (item.lifecycle === 'failed' && inWindow(item.updated_at)),
+  attention: inWindow => item => needsAttention(item) || (item.lifecycle === 'failed' && inWindow(item.failed_at)),
 };
 const FILTER_LABEL = {started: 'Started', finished: 'Finished', open: 'Open', paused: 'Quota-paused', attention: 'Needs attention'};
 const weekGroup = item => item.lifecycle === 'paused' ? 'paused_other' : item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';
@@ -211,11 +211,11 @@ export function weekCardModel(data = {}, states = {}, received = Date.now(), now
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
   const filter = typeof data.weekFilter === 'string' && Object.hasOwn(WEEK_FILTERS, data.weekFilter) ? data.weekFilter : null;
   const groupFor = item => weekGroup(item) === 'completed' && !inWindow(item.completed_at)
-      && !(item.lifecycle === 'failed' && inWindow(item.updated_at)) ? 'ended' : weekGroup(item);
+      && !(item.lifecycle === 'failed' && inWindow(item.failed_at)) ? 'ended' : weekGroup(item);
   const visible = items.filter(item => {
     if (filter === 'started' && inWindow(item.started_at)) return true;
     const group = weekGroup(item);
-    if (group === 'completed') return inWindow(item.completed_at) || (item.lifecycle === 'failed' && inWindow(item.updated_at));
+    if (group === 'completed') return inWindow(item.completed_at) || (item.lifecycle === 'failed' && inWindow(item.failed_at));
     return true;
   });
   const rank = item => NEEDS_ATTENTION.has(item.lifecycle) ? 0 : 1;
@@ -526,7 +526,52 @@ export function mountOverview(container, client, { freshness = () => null, workC
     const now=Date.now();
     container.querySelectorAll('[data-overview-stamp]').forEach(el=>{el.textContent=formatDuration(Math.max(0,now-Date.parse(el.dataset.overviewStamp)));});
   }
-  let reconcileHistory = false;
+  function eventKey(event) {
+    return event.event_id && JSON.stringify([event.actor?.id ?? '',event.event_id]);
+  }
+  function activityGap(events) {
+    // The activity endpoint applies visibility checks after limiting rows.
+    // A partial page can lose all previous event IDs just like a full page.
+    if (states.activity?.error) return true;
+    if (!states.activity?.loaded) return Boolean(weeklyAbort || states.weekly?.loaded);
+    const previous = new Set(records(data.events).map(eventKey).filter(Boolean));
+    // Filtering may leave successive pages empty even as sessions finish.
+    // Reuse the activity poll and cap these reconciliations at one per five minutes.
+    if (!previous.size && !events.length) return Date.now() >= emptyFeedRecheckAt;
+    return !records(events).some(e=>previous.has(eventKey(e)));
+  }
+  const terminalEvents = new Set();
+  const pendingEvents = new Set();
+  function hasUnrecordedFinish() {
+    const seen = new Set(records(data.weeklyHistory?.events).map(({evidence})=>eventKey({event_id:evidence?.ref,actor:{id:evidence?.actor_id}})));
+    return [...pendingEvents].some(id=>!seen.has(id));
+  }
+  function newTerminalEvent(events) {
+    let found=false;
+    for (const event of records(events)) {
+      const key=eventKey(event);
+      if (!key || event.entity_type!=='session') continue;
+      const terminal=['SessionFailed','SessionTerminated'].includes(event.event_type)
+        || (['SessionStarted','SessionUpdated'].includes(event.event_type) &&
+            ['finished','failed'].includes(recordOutcome(event.payload || {})));
+      if (!terminal) continue;
+      const outcome=event.event_type==='SessionFailed' || recordOutcome(event.payload || {})==='failed' ? 'failed' : 'finished';
+      const identity = event.entity_id ? JSON.stringify([event.entity_id,outcome]) : key;
+      if (terminalEvents.has(identity)) continue;
+      terminalEvents.add(identity);
+      if (workCenter) pendingEvents.add(key);
+      if (terminalEvents.size>500) terminalEvents.delete(terminalEvents.values().next().value);
+      found=true;
+    }
+    return found;
+  }
+  let reconcileHistory = false, baselineTimer=null;
+  function afterSessionSnapshot() {
+    if (states.activity?.loaded || states.activity?.error || states.weekly || !workCenter) return loadWeekly();
+    // Let the first feed establish an overlap baseline. A slow feed must
+    // neither block the card indefinitely nor leave a gap when it arrives.
+    if (baselineTimer===null) baselineTimer=setTimeout(()=>loadWeekly(),750);
+  }
   const polling = createResourcePoller({ attention: sources.attention, ...sources }, {
     apply(key, response) {
       const field={activity:'events'}[key] || key;
@@ -534,16 +579,20 @@ export function mountOverview(container, client, { freshness = () => null, workC
       if (objectSource ? !response || (key==='attention' ? !response.disabled && !Array.isArray(response.items) : key==='health' ? typeof response.status!=='string' : key==='ci' ? typeof response.available!=='boolean' : key==='fleet' ? !Array.isArray(response.components) : !Array.isArray(response.reviews)) : !Array.isArray(response?.[field])) throw new Error('Invalid response');
       // Query history after the first successful snapshot, so its finish
       // evidence cannot predate the terminal state we have just observed.
+      const newFinish = key==='activity' && newTerminalEvent(response.events);
+      const missedActivity = key==='activity' && activityGap(response.events);
       const refreshHistory = key==='sessions' && (reconcileHistory || !states.sessions?.loaded ||
           hasNewSessionOutcome(data.sessions,response.sessions) || Date.now() >= retryHistoryAt);
       data[key==='activity' ? 'events' : key]=objectSource ? response : records(response?.[field]);
       if(key==='attention' && response.disabled)data.attention=null;
       states[key]={loaded:true,error:false,...(key==='attention' && response.disabled ? {disabled:true} : {})};
-      if (refreshHistory) {reconcileHistory=false;loadWeekly();}
+      if ((key==='activity' && baselineTimer!==null) || missedActivity || (newFinish && !weeklyAbort && hasUnrecordedFinish())) loadWeekly();
+      if (refreshHistory) {reconcileHistory=false;afterSessionSnapshot();}
       chip.ok(key); draw();
     },
     onError(key, error) {
       if (key==='sessions') reconcileHistory=true;
+      if (key==='activity' && baselineTimer!==null) loadWeekly();
       const detail = requestErrorDetail(error);
       states[key]={...states[key],error:`Could not refresh: ${detail}`};
       chip.fail(key,/too many requests|rate.?limit|429/i.test(detail)?`${SOURCE_LABELS[key]} rate limited`:`${SOURCE_LABELS[key]}: ${String(detail).split(/\s*·\s*Request\b/)[0].slice(0,80)}`); draw();
@@ -561,7 +610,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     if(!zone && !start)return;
     const next=sanitizeWeekPreferences({timeZone:zone?zone.value:data.timeZone,weekStart:start?start.value:data.weekStart});
     applyWeekPrefs(next);saveWeekPreferences(weekStore,next);
-    delete data.weeklyHistory;loadWeekly(true);draw();
+    terminalEvents.clear();delete data.weeklyHistory;loadWeekly(true);draw();
   });
   container.addEventListener('click',event=>{
     // G5: in-memory only (per page); keys come from our own markup and are validated by weekCardModel.
@@ -584,14 +633,17 @@ export function mountOverview(container, client, { freshness = () => null, workC
   });
   // Refresh on a terminal transition or preference change. Use existing session
   // polls to retry failed history reads without adding a background timer.
-  let weeklyAbort=null, weeklyPending=false, retryHistoryAt=Infinity;
+  let weeklyAbort=null, weeklyPending=false, retryHistoryAt=Infinity, emptyFeedRecheckAt=Infinity;
   async function loadWeekly(windowChanged=false) {
     if(disposed || !states.sessions?.loaded || !workCenter || typeof client.weeklyEvents!=='function')return;
+    clearTimeout(baselineTimer);baselineTimer=null;
     if(weeklyAbort && !windowChanged){weeklyPending=true;return;}
     weeklyAbort?.abort();
     const controller=new AbortController();
     weeklyAbort=controller;
     weeklyPending=false;
+    pendingEvents.clear();
+    emptyFeedRecheckAt=Date.now()+300000;
     retryHistoryAt=Infinity;
     states.weekly={loaded:false,error:states.weekly?.error || false};
     const timeout=setTimeout(()=>controller.abort(),15000);
@@ -613,11 +665,11 @@ export function mountOverview(container, client, { freshness = () => null, workC
         weeklyAbort=null;
         if(!disposed){
           draw();
-          if(weeklyPending && !states.weekly.error)void loadWeekly();
+          if(!states.weekly.error && (weeklyPending || hasUnrecordedFinish()))void loadWeekly();
         }
       }
     }
   }
   document.addEventListener('visibilitychange',visibility);visibility();
-  return {refresh,dispose(){disposed=true;weeklyAbort?.abort();clearInterval(clock);polling.dispose();document.removeEventListener('visibilitychange',visibility);}};
+  return {refresh,dispose(){disposed=true;clearTimeout(baselineTimer);weeklyAbort?.abort();clearInterval(clock);polling.dispose();document.removeEventListener('visibilitychange',visibility);}};
 }

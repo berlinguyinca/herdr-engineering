@@ -53,7 +53,7 @@ def make_jwt(now: float | None = None) -> str:
     # With a fixed clock (the screenshot server) the page still compares `exp` with the REAL time when it loads, so a day past the fixed
     # instant is a time bomb: the baseline check failed the first time it ran more than 24 hours after FIXED. Fifty years, then.
     life = 50 * 365 * 86400 if now else 86400
-    return f"{_b64({'alg': 'none'})}.{_b64({'exp': int((now or time.time())) + life, 'n': secrets.token_hex(8)})}.{secrets.token_hex(16)}"
+    return f"{_b64({'alg': 'none'})}.{_b64({'exp': int(now or time.time()) + life, 'n': secrets.token_hex(8)})}.{secrets.token_hex(16)}"
 
 
 class GateAuthenticator(StaticTokenAuthenticator):
@@ -91,7 +91,7 @@ class Seeder:
         self.svc.add_member(pr["alice"], self.room, {"user_id": "bob", "role": "contributor"})
         self.svc.add_member(pr["alice"], self.room, {"user_id": "carol", "role": "viewer"})
         self.svc.add_member(pr["alice"], self.room2, {"user_id": "bob", "role": "viewer"})
-        scope = {self.ingest_key: {"rooms": [self.room, self.room2], "missions": []}}
+        scope = {self.ingest_key: {"rooms": [self.room, self.room2]}}
         # the deterministic server also stamps every ingest with a stepping fixed clock (the gantt axis is drawn from these stamps)
         ticks = itertools.count()
         self.repo = ControlPlaneRepo(now=(lambda: FIXED - 600 + next(ticks)) if self.fixed else None)
@@ -223,19 +223,19 @@ class Seeder:
             s._file_request(a.id, self.room, out["agent_id"], ["read", "post"])
 
     def workbench(self):
-        """A realistic Mission Workbench scenario, sent through the real ingest path: one Pi agent that rolled over through 12 sessions
+        """A realistic Session Workbench scenario, sent through the real ingest path: one Pi agent that rolled over through 12 sessions
         (a handoff record and a handoff edge between each pair), then forked at the last session into an independent Claude feature
         branch and a Pi next-phase continuation, with a PR, CI, reviews (one stale), checkpoint and report artifacts, a blocked task
         and a merge gate waiting for approval. Every id and sha is fixed so screenshots are deterministic."""
         sha = lambda ch: ch * 40  # noqa: E731
-        self.node("mission:wb", "running", "Parser rewrite mission", {"mission_id": "wb", "next_action": "Approve the merge gate once CI is green"})
-        self.node("agent:pi-lead", "running", "Pi lead agent", {"harness": "pi", "mission_id": "wb"})
-        self.node("attempt:wb1", "running", "Attempt 1 (Pi)", {"agent_id": "pi-lead", "mission_id": "wb"})
-        self.edge("spawn", "mission:wb", "agent:pi-lead")
+        self.node("task:wb", "running", "Parser rewrite", {"next_action": "Approve the merge gate once CI is green"})
+        self.node("agent:pi-lead", "running", "Pi lead agent", {"harness": "pi"})
+        self.node("attempt:wb1", "running", "Attempt 1 (Pi)", {"agent_id": "pi-lead"})
+        self.edge("spawn", "task:wb", "agent:pi-lead")
         self.edge("spawn", "agent:pi-lead", "attempt:wb1")
         n = int(self.cfg.get("chain") or 12)
         for i in range(1, n + 1):
-            self.node(f"session:pi-{i}", "running" if i == n else "done", f"Pi session {i}", {"attempt_id": "wb1", "agent_id": "pi-lead", "mission_id": "wb", "host": "bender"})
+            self.node(f"session:pi-{i}", "running" if i == n else "done", f"Pi session {i}", {"attempt_id": "wb1", "agent_id": "pi-lead", "host": "bender"})
             self.edge("spawn", "attempt:wb1", f"session:pi-{i}")
             if i > 1:
                 hid = f"handoff:pi-{i - 1}-{i}"
@@ -243,11 +243,11 @@ class Seeder:
                                                                       "checkpoint_sha": f"{i:x}" * 40 if i < 16 else sha("a"), "handoff_kind": "context_rollover"})
                 self.edge("handoff", f"session:pi-{i - 1}", f"session:pi-{i}", {"handoff_id": hid, "handoff_kind": "context_rollover", "cause": "context_threshold"})
         # an independent Claude feature branch and a Pi next-phase continuation, both forked from the last session
-        self.node("agent:claude-feature", "running", "Claude feature agent", {"harness": "claude", "mission_id": "wb"})
-        self.node("attempt:claude-1", "running", "Attempt 2 (Claude branch)", {"agent_id": "claude-feature", "mission_id": "wb", "branch": "feat/parser-claude", "head_sha": sha("b")})
-        self.node("session:claude-1", "running", "Claude session 1", {"attempt_id": "claude-1", "agent_id": "claude-feature", "mission_id": "wb", "host": "beast"})
-        self.node("attempt:pi-phase2", "running", "Attempt 3 (Pi next phase)", {"agent_id": "pi-lead", "mission_id": "wb", "branch": "feat/parser-phase2", "head_sha": sha("d")})
-        self.node("session:pi-13", "running", "Pi session 13", {"attempt_id": "pi-phase2", "agent_id": "pi-lead", "mission_id": "wb", "host": "bender"})
+        self.node("agent:claude-feature", "running", "Claude feature agent", {"harness": "claude"})
+        self.node("attempt:claude-1", "running", "Attempt 2 (Claude branch)", {"agent_id": "claude-feature", "branch": "feat/parser-claude", "head_sha": sha("b")})
+        self.node("session:claude-1", "running", "Claude session 1", {"attempt_id": "claude-1", "agent_id": "claude-feature", "host": "beast"})
+        self.node("attempt:pi-phase2", "running", "Attempt 3 (Pi next phase)", {"agent_id": "pi-lead", "branch": "feat/parser-phase2", "head_sha": sha("d")})
+        self.node("session:pi-13", "running", "Pi session 13", {"attempt_id": "pi-phase2", "agent_id": "pi-lead", "host": "bender"})
         self.edge("fork", f"session:pi-{n}", "attempt:claude-1")
         self.edge("fork", f"session:pi-{n}", "attempt:pi-phase2")
         self.edge("spawn", "agent:claude-feature", "attempt:claude-1")
@@ -261,7 +261,7 @@ class Seeder:
         self.node("ci:run-117", "failed", "CI run 117", {"commit": sha("b")})
         self.node("ci:run-118", "passed", "CI run 118", {"commit": sha("b")})
         self.node("review:rv-1", "done", "Independent review", {})
-        self.node("task:fix-ci", "blocked", "Fix parser fixture", {"mission_id": "wb", "next_action": "Rerun CI after the fixture fix"})
+        self.node("task:fix-ci", "blocked", "Fix parser fixture", {"next_action": "Rerun CI after the fixture fix"})
         self.send("node.state", {"node_id": "task:fix-ci", "state": "blocked", "reason": "CI run 117 failed on the parser fixture"})
         self.node("gate:merge", "pending", "Merge approval", {"plan_digest": "wb-merge-1"})
         self.edge("produced", "attempt:claude-1", "commit:" + sha("b"), {"commit": sha("b")})
@@ -271,7 +271,7 @@ class Seeder:
         self.edge("reviewed", "review:rv-1", "pr:github.com/acme/parser#42", {"commit": sha("b")})
         self.edge("blocked_by", "task:fix-ci", "ci:run-117")
         self.edge("dependency", "gate:merge", "pr:github.com/acme/parser#42")
-        self.edge("spawn", "mission:wb", "task:fix-ci")
+        self.edge("spawn", "task:wb", "task:fix-ci")
         self.node("artifact:checkpoint-11", "done", "Checkpoint 11", {"kind": "checkpoint", "sequence": 11, "commit": sha("b")})
         self.node("artifact:report-parser", "ready", "Parser report v2", {"kind": "report", "version_number": 2, "version_id": "ver_report_2", "source": "artifact-registry",
                                                                        "content_digests": ["sha256:" + "5e" * 32], "storage_uri": "s3://private-bucket/parser/report-v2.html", "blob_url": "https://blob.invalid/report-v2"})

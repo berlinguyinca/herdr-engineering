@@ -99,9 +99,11 @@ export function withWeeklyEvidence(items, history) {
     const at = kind => byKey.get(`${item.work_id}\u0000${kind}`);
     const started = at('started');
     const finished = at('finished');
-    if (!started && !finished) return item;
+    const failed = at('failed');
+    if (!started && !finished && !failed) return item;
     return {...item,
       ...(started ? {started_at: new Date(started.ms).toISOString()} : {}),
+      ...(failed ? {failed_at: new Date(failed.ms).toISOString()} : {}),
       ...(finished ? {completed_at: new Date(finished.ms).toISOString()} : {})};
   });
 }
@@ -161,7 +163,7 @@ export function weeklyActivity({items = [], now, timeZone, weekStartsOn = 1, his
   const pausedAll = work.filter(i => i.lifecycle === 'paused_quota');
   const paused = pausedAll.filter(quotaEvidenced);
   const attention = work.filter(i => needsAttention(i) ||
-    (i.lifecycle === 'failed' && inWin(parseTime(i.updated_at))));
+    (i.lifecycle === 'failed' && inWin(index?.byKey.get(`${i.work_id}\u0000failed`)?.ms ?? parseTime(i.failed_at))));
   const snapCov = work.length ? (work.some(degraded) ? 'partial' : 'complete') : 'unknown';
 
   const server = index ? serverMetrics(work, index, win, serverCoverage(serverHistory, win.start, index.conflict)) : null;
