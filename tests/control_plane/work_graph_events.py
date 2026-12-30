@@ -22,13 +22,13 @@ class Stream:
         return ev
 
     def session(self, minute: float, sid: str, event_type: str, *, room_id=None, workspace_id=None,
-                agent_instance_id=None, mission_id=None, task_id=None, actor="key:pi1", scope="room", seqno=None, **payload) -> dict:
+                agent_instance_id=None, task_id=None, actor="key:pi1", scope="room", seqno=None, **payload) -> dict:
         self.seq += 1
         ev = {"event_id": f"ev-sess-{self.seq}", "entity_type": "session", "entity_id": sid, "sequence": self.seq,
               "event_type": event_type, "source_timestamp": self.at(minute), "payload": payload, "source": "pi",
               "source_sequence": seqno if seqno is not None else self.seq, "actor": {"kind": "ingest", "id": actor},
               "visibility_scope": scope, "room_id": room_id, "workspace_id": workspace_id, "agent_id": agent_instance_id,
-              "mission_id": mission_id, "task_id": task_id}
+              "task_id": task_id}
         self.events.append(ev)
         return ev
 
@@ -67,9 +67,9 @@ def scenario(rooms_per_project: int = 2, tasks_per_room: int = 3) -> Stream:
                          actor_user_id=owner)
     # a Pi session in p1-r0 with the new ids
     s.session(100, "sess-1", "SessionStarted", room_id="p1-r0", workspace_id="ws-9", agent_instance_id="p1-agent",
-              mission_id="mis-1", task_id="p1-r0-t0", agent_role="worker", model="m1")
+              task_id="p1-r0-t0", agent_role="worker", model="m1")
     s.session(110, "sess-1", "SessionStopped", room_id="p1-r0", workspace_id="ws-9", agent_instance_id="p1-agent",
-              mission_id="mis-1", task_id="p1-r0-t0")
+              task_id="p1-r0-t0")
     # artifact events (registry-shaped)
     s.seq += 1
     s.events.append({"event_id": "ev-art-1", "entity_type": "artifact", "entity_id": "art-1", "sequence": s.seq,

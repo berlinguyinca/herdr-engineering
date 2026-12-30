@@ -14,7 +14,6 @@ activity_event:
     machine_id: "bender"
     herdr_session_id: "..."        # optional
     pi_session_id: "..."           # optional
-    mission_id: "..."              # optional
     autospec_issue_id: "..."       # optional
     repository: "owner/repo"       # optional
     worktree_id: "..."             # optional

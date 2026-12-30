@@ -8,7 +8,7 @@ Compose project (spec 0190). It is the structured-state backbone the unified
 
 | Service              | Image                 | Role                                                    |
 |----------------------|-----------------------|---------------------------------------------------------|
-| `postgres`           | `postgres:16-alpine`  | Structured state (missions, sessions, services, events, token_usage, state_snapshots, ...). Not SQLite. |
+| `postgres`           | `postgres:16-alpine`  | Structured state (sessions, services, events, token_usage, state_snapshots, ...). Not SQLite. |
 | `rustfs`             | `minio/minio`         | Object store for artifact payloads. **MinIO drop-in** (see below). |
 | `control-plane-worker` | `herdr-engineering`  | Bounded background worker: migrations on startup, then stale-lease / health / snapshot / artifact-GC passes. |
 
@@ -229,7 +229,7 @@ leaves `ingest.api_key` / `agent.api_key` empty, so hosts send no `X-API-Key` at
 status, version and commit without a key) and the host-token endpoints (`fleet/config*`). Roles: viewer =
 read-only, operator = read + mutate, ingest = `POST /api/v1/ingest`, `host/summary-reports/*` and
 `host/build-cache/report`, agent = ingest + LLM-key mint/revoke + review posting + `POST /api/v1/token-usage`.
-The emit hook, the snapshot loop, the fabric agent and the mission/ai-sync/service feeds send `ingest.api_key`
+The emit hook, the snapshot loop, the fabric agent and the AI sync and service feeds send `ingest.api_key`
 (or `agent.api_key`) as `X-API-Key`; the llm-proxy, `llm-gateway-sync` and `llm-gateway-usage` send a key too (see
 "Client key for the llm services" below). The browser dashboard works through the **dashboard proxy** (next
 section). `build-cache-report` reads its own `fabric_build_cache.report.key_file` from `config.yaml`: put an

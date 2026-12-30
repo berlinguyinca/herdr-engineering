@@ -1,3 +1,4 @@
+import { bindCapacity } from './cluster-capacity.js';
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { formatTimestamp } from './herdr-web-components/format.js';
 import { skeleton } from './motion.js';
@@ -20,6 +21,7 @@ const capturePolicy = host => host && ['allow_tags', 'deny_tags'].every(key =>
   ? { host_uid: host.host_uid, allow_tags: [...host.policy.allow_tags], deny_tags: [...host.policy.deny_tags] } : null;
 
 export function mountScheduling(container, client, { freshness = () => null } = {}) {
+  let disposeCapacity;
   let disposed = false, controller = null, planController = null, policyController = null, loaded = false;
   let reading = null, epoch = 0, latest = { hosts: [] }, reloadBusy = false, requiresReload = false, policyBase = null;
   container.innerHTML = '<p data-scheduler-status role="status"></p><div data-scheduler-content></div><button type="button" data-scheduler-retry hidden>Retry</button>';
@@ -78,7 +80,10 @@ export function mountScheduling(container, client, { freshness = () => null } = 
       const data = await client.schedulerOverview({ signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]) });
       if (disposed || generation !== epoch) return null;
       if (!Array.isArray(data.hosts)) throw new Error('Invalid scheduler response');
-      if (!loaded) content.innerHTML = renderSchedulingView(data);
+      if (!loaded) {
+        content.innerHTML = renderSchedulingView(data);
+        disposeCapacity = bindCapacity(content.querySelector('[data-cluster-capacity]'),client);
+      }
       else {
         const template = container.ownerDocument.createElement('template');
         template.innerHTML = renderSchedulingView(data);
@@ -146,13 +151,22 @@ export function mountScheduling(container, client, { freshness = () => null } = 
       const decision = await client.schedulerPlan({ request_id: values.get('request_id'), agent_family: values.get('agent_family'),
         placement_mode: 'automatic', resource_profile: { class: 'coding', cpu_cores: Number(values.get('cpu_cores')), memory_gib: Number(values.get('memory_gib')) },
       }, { signal: AbortSignal.any([request.signal, AbortSignal.timeout(15000)]) });
-      if (disposed) return;
-      const reasons = Object.entries(decision.explanations || {}).map(([host, explanation]) => `${host}: ${(explanation.reason_codes || []).join(', ') || `score ${explanation.score}`}`).join(' · ');
-      result.textContent = `Selected: ${decision.selected_host_uid || 'queued'}. ${reasons}`;
-    } catch (error) { if (!disposed) result.textContent = `Placement preview failed: ${error.message}. Try again.`; }
-    finally { if (planController === request) planController = null; if (!disposed) button.disabled = false; }
+      if (disposed || planController !== request) return;
+      const reasons = Object.entries(decision.explanations || {}).map(([host, explanation]) => `${host}: ${(explanation.reason_codes || []).map(reasonText).join(', ') || `score ${explanation.score}`}`).join(' · ');
+      const preview = decision.selected_host_uid ? `Would select ${decision.selected_host_uid}` : 'No eligible host';
+      result.textContent = `${preview}. Nothing was queued or launched. ${reasons}`.trim();
+    } catch (error) { if (!disposed && planController === request) result.textContent = `Placement preview failed: ${error.message}. Try again.`; }
+    finally { if (planController === request) { planController = null; if (!disposed) button.disabled = false; } }
   };
   const edit = event => {
+    const preview = event.target.closest('[data-scheduler-plan]');
+    if (preview) {
+      planController?.abort();
+      planController = null;
+      preview.querySelector('output').textContent = '';
+      preview.querySelector('button[type="submit"]').disabled = false;
+      return;
+    }
     const form = event.target.closest('[data-scheduler-policy]'); if (!form || policyController || reloadBusy) return;
     if (event.target.name === 'host_uid') {
       if (event.type === 'change') { form.dataset.dirty = 'false'; form.querySelector('output').textContent = ''; syncPolicy(true); }
@@ -179,7 +193,7 @@ export function mountScheduling(container, client, { freshness = () => null } = 
   retry.addEventListener('click', refresh);
   const stop = pollWhileVisible(refresh, 30000);
   void refresh();
-  return { refresh, dispose() { disposed = true; stop(); controller?.abort(); planController?.abort(); policyController?.abort();
+  return { refresh, dispose() { disposed = true; disposeCapacity?.(); stop(); controller?.abort(); planController?.abort(); policyController?.abort();
     container.removeEventListener('submit', submit); container.removeEventListener('input', edit);
     container.removeEventListener('change', edit); container.removeEventListener('click', click); } };
 }
@@ -199,7 +213,7 @@ function historyRows(history) {
     <td data-wrap>${explanations(row)}</td></tr>`).join('') || '<tr><td colspan="6">No placement requests recorded.</td></tr>';
 }
 
-export function renderSchedulingView(payload, now = Date.now()) {
+export function renderSchedulingView(payload) {
   const hosts = payload?.hosts ?? [];
   const eligible = hosts.filter((h) => h.policy?.mode === 'automatic' && h.trusted && h.owned && h.reachable
     && Number.isFinite(h.telemetry?.freshness_seconds) && h.telemetry.freshness_seconds <= 60).length;
@@ -262,6 +276,13 @@ export function renderSchedulingView(payload, now = Date.now()) {
         <thead><tr><th scope="col">Request</th><th scope="col">Family</th><th scope="col">State</th><th scope="col">Host</th><th scope="col">Requested</th><th scope="col">Explanation</th></tr></thead>
         <tbody data-scheduler-history>${historyRows(payload?.history || [])}</tbody></table></div>
     </section>
+    <details data-cluster-capacity class="hd-card">
+      <summary>Slurm reservations</summary>
+      <p>Set limits for the nightly planner. Zero jobs pauses all new reservations. Zero CPUs or memory pauses a cluster. Existing holds continue until released.</p>
+      <p>Only authorized operators can save. This page does not start or stop jobs.</p>
+      <div data-editor></div><p role="status"></p>
+      <button type="button" class="hd-btn hd-btn--ghost" data-reload>Reload reservations</button>
+    </details>
   </section>`;
 }
 

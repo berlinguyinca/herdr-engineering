@@ -35,13 +35,12 @@ def put_fabric(wg, events):
                 actor = e.get("actor")
                 await c.execute(
                     "INSERT INTO fabric_events (event_id, sequence, event_type, entity_type, entity_id, payload, source_timestamp, "
-                    "schema_version, source, source_sequence, actor, visibility_scope, room_id, workspace_id, task_id, agent_id, "
-                    "mission_id) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,2,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16) "
+                    "schema_version, source, source_sequence, actor, visibility_scope, room_id, workspace_id, task_id, agent_id) "
+                    " VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,2,$8,$9,$10::jsonb,$11,$12,$13,$14,$15) "
                     "ON CONFLICT DO NOTHING",
                     e["event_id"], e["sequence"], e["event_type"], e["entity_type"], e["entity_id"], e["payload"],
                     e["source_timestamp"], e.get("source"), e.get("source_sequence"), actor if actor else None,
-                    e.get("visibility_scope"), e.get("room_id"), e.get("workspace_id"), e.get("task_id"), e.get("agent_id"),
-                    e.get("mission_id"))
+                    e.get("visibility_scope"), e.get("room_id"), e.get("workspace_id"), e.get("task_id"), e.get("agent_id"))
     wg.run(go())
 
 
@@ -252,15 +251,15 @@ def test_trace_id_round_trips_and_writers_work_without_the_column(wg):
     async def go():
         async with wg.pool.acquire() as c:
             store = EventStore(c)
-            await store.append(Event(event_id="t-1", schema_version=2, entity_type="collab", entity_id="log", event_type="x",
+            await store.append(Event(event_id="t-1", schema_version=2, entity_type="collab", entity_id="trace-roundtrip", event_type="x",
                                      source="hcn", source_sequence=1, actor={"id": "a"}, trace_id="trace-77"))
             assert await c.fetchval("SELECT trace_id FROM fabric_events WHERE event_id='t-1'") == "trace-77"
-            back = (await store.read_stream("collab", "log"))[-1]
+            back = (await store.read_stream("collab", "trace-roundtrip"))[-1]
             assert back.trace_id == "trace-77"
             tr = c.transaction()
             await tr.start()
             await c.execute("DROP INDEX ix_fabric_events_trace_id; ALTER TABLE fabric_events DROP COLUMN trace_id")
-            ok = await store.append(Event(event_id="t-2", schema_version=2, entity_type="collab", entity_id="log",
+            ok = await store.append(Event(event_id="t-2", schema_version=2, entity_type="collab", entity_id="trace-roundtrip",
                                           event_type="x", source="hcn", source_sequence=2, actor={"id": "a"}))
             await tr.rollback()
             return ok

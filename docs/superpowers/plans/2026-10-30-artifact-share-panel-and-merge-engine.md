@@ -1,5 +1,7 @@
 # Artifact share panel and merge engine Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-30-artifact-share-panel-and-merge-engine.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Ship plan 1 (Share panel GUI with link tracking, history view, "Restore this version") and plan 2 (version parent graph + three-way text merge engine) of the artifact sharing / collaboration design.
@@ -80,7 +82,7 @@
 
 - [ ] **Step 1: Write the Playwright test**: open an artifact detail page; Private selected → Generate disabled; choose Public, set expiry 7, Review → summary shows files; Generate → dialog shows a URL with the stub's host; Copy works; close → URL no longer in the DOM (`page.content()` does not contain the token); list shows one active public row; double-click Generate does not create a second share (server counts one approve); Revoke → row shows revoked; hostile title `"><img src=x onerror=window.__x=1>` does not execute (`window.__x` stays undefined); Restore on a non-head version creates a new head and the list shows it, 409 path shows the message.
 - [ ] **Step 2: Run** (`npx playwright`/the repo's `npm run test:ui` for this file) → FAIL, then implement the stub until PASS (no product code expected to change here; fix product code if the test reveals a defect).
-- [ ] **Step 3: Run the existing UI gates for the touched surface** (`npm run test:ui-gates` or the repo's equivalent as used in CI) and update any intentionally changed baselines following the repo's baseline-update procedure; note the dashboard-missions__mobile baseline is already red on main (1615 vs 1610) and is NOT yours to touch.
+- [ ] **Step 3: Run the existing UI gates for the touched surface** (`npm run test:ui-gates` or the repo's equivalent as used in CI) and update any intentionally changed baselines following the repo's baseline-update procedure; note the former mobile catalog baseline is already red on main (1615 vs 1610) and is NOT yours to touch.
 - [ ] **Step 4: Commit** `test(web): share panel end-to-end`.
 
 ---

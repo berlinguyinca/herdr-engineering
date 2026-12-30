@@ -33,7 +33,7 @@ Every agent session needs an automatically populated panel with:
 - next step if known
 - host/repo/branch/worktree/model context where available
 - artifacts/files/screenshots/reports
-- Git/browser/Plannotator/mission references
+- Git/browser/Plannotator references
 
 Reuse HerdR's event/session APIs and existing timeline plugins where possible. Pi Engineering should emit concise semantic events rather than forcing terminal-output inference.
 
@@ -46,7 +46,7 @@ ARTIFACTS:
 Make artifacts first-class references connecting the session timeline to shared files, browser inspection, Git and review tools. Avoid duplicating large blobs in journal storage.
 
 BOUNDARIES:
-Pi Engineering owns missions/orchestration. AutoSpec owns spec/issue workflow. Plannotator owns review semantics. HerdR hosts sessions/workspaces. Powerpack integrates. Do not introduce a competing task state machine.
+Pi Engineering owns orchestration. AutoSpec owns spec/issue workflow. Plannotator owns review semantics. HerdR hosts sessions/workspaces. Powerpack integrates. Do not introduce a competing task state machine.
 
 SECURITY:
 Pin reviewed dependencies, inventory licenses/provenance/install hooks/ports/permissions, redact secrets, detect unsafe listeners, keep CDP/dev services private, and default remote access to Tailscale/private networking.
