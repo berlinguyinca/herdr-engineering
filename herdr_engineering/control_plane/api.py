@@ -327,7 +327,7 @@ class ControlPlaneServer:
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
-                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
+                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  watcher_stop_owner=None,
                  request_workers=128, request_queue=256, single_operator=False, decision_schedule=None,
@@ -364,6 +364,7 @@ class ControlPlaneServer:
         self.history_retention_enabled = history_retention_enabled is True
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
+        self.native_usage = native_usage
         from .project_planning import PlanningBoard
         self.planning = PlanningBoard(repo, self.usage_prices)
         from .decision_routes import DecisionService
@@ -1940,6 +1941,11 @@ class ControlPlaneServer:
             self.repo.inspector.sweep()
         except Exception:
             pass
+        if getattr(self, "native_usage", None) is not None:
+            try:
+                self.native_usage.refresh(self.repo)
+            except Exception as exc:
+                log.warning("native usage export failed: %s", type(exc).__name__)
         consumer = getattr(self, "delegation_consumer", None)
         if consumer is not None:
             try:
@@ -5456,7 +5462,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                             decision=body.get("decision", ""), actor=user_id)
                     out, run_error = None, None
                     if (x.status == "approved" and svc.config["actions"]["auto_execute"]
-                            and x.kind in ("propose_branch", "request_mission")):
+                            and x.kind in ("propose_branch", "propose_handoff")):
                         # the decision is already committed: an execution problem is reported next to it, never as
                         # a failed request
                         try:
