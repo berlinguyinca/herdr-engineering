@@ -1241,7 +1241,7 @@ def test_only_the_approved_milestone_may_affect_a_proposal():
         history=[approval(milestone="two", cost=99), approval(milestone="one", cost=2)],
         now=T0,
     )
-    assert proposed.scope.milestones == ("one",)
+    assert proposed.milestone == "one" and not proposed.scope.milestones
     assert proposed.ceiling.cap == 2
 
 
@@ -1254,3 +1254,22 @@ def test_first_time_alert_is_unique_across_projects_for_one_target():
     ]
     digest = pc.audit_digest(rows, classes=[cls()], now=T0)
     assert len([a for a in digest["anomalies"] if "first-time" in a]) == 1
+
+
+def test_milestone_context_cannot_authorize_a_different_target_kind():
+    proposal = pc.propose_from_approval(approval(milestone="one"), history=[], now=T0)
+    active = make(scope=proposal.scope, project=proposal.project, milestone=proposal.milestone)
+    for target, milestone, allowed in [
+        (pc.Target("host", "h1"), "one", True),
+        (pc.Target("host", "h1"), "other", False),
+        (pc.Target("milestone", "one"), "one", False),
+    ]:
+        assert pc.match(active, request(target=target, milestone=milestone)).matched is allowed
+
+
+def test_explicit_milestone_target_is_its_own_context():
+    target = pc.Target("milestone", "one")
+    proposal = pc.propose_from_approval(approval(target=target), history=[], now=T0)
+    active = make(scope=proposal.scope, project=proposal.project)
+    assert pc.match(active, request(target=target)).matched
+    assert not pc.match(active, request(target=target, milestone="another")).matched

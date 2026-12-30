@@ -296,6 +296,7 @@ class PolicyClass:
     created_at: float
     state: str = STATE_PROPOSED
     project: str | None = None
+    milestone: str | None = None
     description: str = ""
     revision: int = 0
     widened_at: float | None = None
@@ -325,6 +326,8 @@ class PolicyClass:
             raise PolicyClassError(f"state must be one of {', '.join(STATES)}")
         if self.project is not None:
             object.__setattr__(self, "project", _text(self.project, _NAME, "project"))
+        if self.milestone is not None:
+            _text(self.milestone, _NAME, "milestone")
         if self.description and not isinstance(self.description, str):
             raise PolicyClassError("description must be text")
         if (
@@ -424,12 +427,18 @@ def _refusals(policy: PolicyClass, request: ActionRequest) -> tuple[str, ...]:
         return (f"action type {request.action_type} is not covered by this class",)
     if not policy.scope.covers(request.target.kind, request.target.name):
         return (f"target {request.target.as_str()} is outside the class scope",)
-    if policy.project is not None and policy.project != request.project:
-        return (f"class belongs to project {policy.project}, request belongs to {request.project}",)
-    if policy.scope.projects and not _glob_hits(policy.scope.projects, request.project):
-        return (f"project {request.project} is outside the class scope",)
-    if policy.scope.milestones and not _glob_hits(policy.scope.milestones, request.milestone):
-        return (f"milestone {request.milestone} is outside the class scope",)
+    for kind, context, restriction, allowed in (
+        ("project", request.project, policy.project, policy.scope.projects),
+        ("milestone", request.milestone, policy.milestone, policy.scope.milestones),
+    ):
+        if request.target.kind == kind:
+            if context is not None and context != request.target.name:
+                return (f"{kind} context conflicts with target",)
+            context = request.target.name
+        if restriction is not None and context != restriction:
+            return (f"{kind} outside class restriction",)
+        if allowed and not _glob_hits(allowed, context):
+            return (f"{kind} outside class scope",)
     if not policy.window.covers(request.at):
         return (f"the class window does not cover this moment ({request.at:g})",)
     return ()
@@ -439,8 +448,7 @@ def _refusals(policy: PolicyClass, request: ActionRequest) -> tuple[str, ...]:
 class SpendLedger:
     """Rolling per-class spend: what a class has cost inside its current window.
 
-    The caller supplies the instants. Entries older than the window are dropped as they are read, so a long-idle
-    class does not carry its history into the next window, and a class whose window has closed counts nothing.
+    The caller supplies the instants. Reads filter the window without discarding charges needed for other instants.
     """
 
     def __init__(
@@ -775,6 +783,7 @@ _KEYS = frozenset(
         "created_at",
         "state",
         "project",
+        "milestone",
         "description",
     }
 )
@@ -842,6 +851,7 @@ def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyC
                 created_at=_instant(entry.get("created_at"), f"{where}.created_at"),
                 state=entry.get("state", STATE_PROPOSED),
                 project=entry.get("project"),
+                milestone=entry.get("milestone"),
                 description=entry.get("description") or "",
             )
         )
@@ -864,6 +874,7 @@ def class_view(
     return {
         "name": policy.name,
         "project": policy.project,
+        "milestone": policy.milestone,
         "description": policy.description,
         "action_types": tuple(policy.action_types),
         "state": policy.state,
@@ -912,6 +923,7 @@ class ClassProposal:
     created_by: str
     created_at: float
     project: str
+    milestone: str | None
     proposal_id: str
     approval_id: str
     state: str = STATE_PROPOSED
@@ -952,8 +964,6 @@ def propose_from_approval(
 
     scope_field = _SCOPE_FIELD_FOR[target.kind]
     fields = {scope_field: (target.name,)}
-    if milestone is not None:
-        fields["milestones"] = (milestone,)
     action_types: set[str] = {action_type}
     if cost > MAX_CEILING:
         raise PolicyClassError("approval cost exceeds the maximum class ceiling")
@@ -981,6 +991,7 @@ def propose_from_approval(
         created_by=_text(approval.get("actor") or "operator", _ACTOR, "proposal created_by"),
         created_at=at,
         project=project,
+        milestone=milestone,
         proposal_id=f"classproposal-{approval_id}",
         approval_id=approval_id,
     )
