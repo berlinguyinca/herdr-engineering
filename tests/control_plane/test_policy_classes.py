@@ -720,7 +720,9 @@ def test_a_proposal_covers_only_what_was_approved_on_the_same_target():
     assert proposal.scope.repos == ("acme/app",)
     assert proposal.ceiling.cap == 1.0
     # The sibling repo was never approved, so nothing covers it.
-    assert pc.match(proposal, request(target=pc.Target("repo", "acme/other"))).matched is False
+    active = make(scope=proposal.scope, project=proposal.project)
+    assert pc.match(active, request(target=pc.Target("repo", "acme/app"))).matched
+    assert not pc.match(active, request(target=pc.Target("repo", "acme/other"))).matched
 
 
 # ---------------------------------------------------------------------------------------------------- digest input
@@ -1293,3 +1295,9 @@ def test_ledger_never_rounds_below_actual_spend():
     for amount in (1, 1e-40):
         ledger.record("a", amount, T0)
     assert ledger.spend("a", T0) > 1
+
+
+def test_digest_accepts_inferred_project_path():
+    action = request(target=pc.Target("project", "Org/Example"), project=None)
+    decision = pc.evaluate([cls()], action, spend=charges())
+    pc.audit_digest([pc.audit_record(decision, action)], now=T0)

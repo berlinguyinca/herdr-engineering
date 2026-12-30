@@ -1077,7 +1077,7 @@ def _row(raw: Any, where: str) -> _Row:
         raise PolicyClassError(f"audit row {where}.currency must be a three-letter code")
     project = raw.get("project")
     if project is not None:
-        project = _text(project, _NAME, f"audit row {where}.project")
+        project = _text(project, _CONCRETE, f"audit row {where}.project")
     return _Row(
         class_name,
         action,
