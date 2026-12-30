@@ -1,5 +1,7 @@
 # Central Fleet Configuration Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-21-central-fleet-config.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** One 0600 YAML file on the control-plane host holds all fleet configuration (secrets included); hosts fetch their role-scoped slice from an endpoint at startup; no configuration env vars remain.
@@ -97,7 +99,7 @@ File shape: `version: 1`, `sections: {name: {roles: [..]|["all"], values: {..}}}
 
 **Files:**
 - Create: `herdr_engineering/host_config.py`
-- Modify: `herdr_engineering/service_metadata_feed.py`, `mission_activity_feed.py`, `session_env.py`, `browser.py`, `plannotator.py`, `cli.py` (every `os.environ.get` for `HERDR_CP_*` / `HERDR_ENGINEERING_*` configuration)
+- Modify: `herdr_engineering/service_metadata_feed.py`, `session_env.py`, `browser.py`, `plannotator.py`, `cli.py` (every `os.environ.get` for `HERDR_CP_*` / `HERDR_ENGINEERING_*` configuration)
 - Test: `tests/test_host_config.py` plus updated consumer tests
 
 **Interfaces:**

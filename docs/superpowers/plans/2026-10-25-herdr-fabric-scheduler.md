@@ -1,5 +1,7 @@
 # Herdr Fabric Resource Scheduler Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-25-herdr-fabric-scheduler.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add one policy-safe, telemetry-aware Herdr agent placement service and integrate it with current control-plane, collaboration, native Herdr, and dashboard seams.
@@ -43,7 +45,7 @@ Files: create focused workspace preparation/manifest module and tests; reuse `Na
 
 ### Task 6: P06 quotas and lifecycle
 
-Files: create lifecycle/fair-queue module/tests; extend scheduler persistence. Add profiles/envelopes, per-host/owner/project/mission/workspace limits, aging, interactive priority, recursive fanout caps, lifecycle states, drain/hibernation semantics, and non-Herdr load accounting.
+Files: create lifecycle/fair-queue module/tests; extend scheduler persistence. Add profiles/envelopes, per-host/owner/project/workspace limits, aging, interactive priority, recursive fanout caps, lifecycle states, drain/hibernation semantics, and non-Herdr load accounting.
 
 ### Task 7: P07 dashboard
 

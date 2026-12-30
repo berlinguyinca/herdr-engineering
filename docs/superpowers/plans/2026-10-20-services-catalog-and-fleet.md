@@ -1,6 +1,8 @@
 # Services catalog and fleet visibility
 
-Goal: explain the fleet service registry, group it into a searchable catalog, retire dead entries reversibly, and extend authenticated Pi mission collection to existing hosts.
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-20-services-catalog-and-fleet.md).
+
+Goal: explain the fleet service registry, group it into a searchable catalog, retire dead entries reversibly, and extend authenticated Pi activity collection to existing hosts.
 
 ## Design
 
@@ -18,4 +20,4 @@ Collectors run from immutable source on existing fleet hosts, authenticate local
 - Fleet owner: authenticated Darwin support and real platform tests, collector deployment and Pi capability audit.
 - Leader: integration, independent review, Python/JS/browser validation, green PR, image rollout with backups, host-by-host native agent convergence and production checks.
 
-No durable event deletion, new dependencies, active Pi restart or mission resume. Rollback uses the previous web image and immutable native source.
+No durable event deletion, new dependencies, active Pi restart or work resumption. Rollback uses the previous web image and immutable native source.

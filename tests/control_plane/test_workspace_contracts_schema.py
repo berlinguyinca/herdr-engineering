@@ -46,7 +46,7 @@ def test_root_schema_is_valid_draft_2020_12_and_covers_every_kind():
     jsonschema.Draft202012Validator.check_schema(ROOT)
     assert ROOT["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert set(wc.ENTITY_KINDS) | {"edge", "event"} <= set(ROOT["$defs"])
-    assert len(wc.ENTITY_KINDS) == 14 and len(wc.EDGE_KINDS) == 14
+    assert len(wc.ENTITY_KINDS) == 13 and len(wc.EDGE_KINDS) == 14
     assert set(ROOT["$defs"]["edge"]["properties"]["type"]["enum"]) == set(wc.EDGE_KINDS)
 
 
@@ -99,8 +99,8 @@ def test_parse_urn_rejects_malformed(bad):
 
 
 def test_real_native_ids_round_trip_through_urns_and_schema():
-    rid, aid = ids.new_id("mission"), ids.new_id("artifact")
-    for kind, native in (("mission", rid), ("artifact", aid)):
+    rid, aid = ids.new_id("session"), ids.new_id("artifact")
+    for kind, native in (("agent_session", rid), ("artifact", aid)):
         u = wc.urn_for(kind, native)
         assert wc.parse_urn(u)[0] == kind
         assert _errors("urn", u) == set()
@@ -235,3 +235,14 @@ def test_capability_absent_by_default_and_present_when_enabled():
     assert "unified_workspace_v1" not in _health(unified_workspace_config={"enabled": False})["capabilities"]
     on = _health(unified_workspace_config={"enabled": True})
     assert "unified_workspace_v1" in on["capabilities"] and "ci_v1" in on["capabilities"]   # additive: nothing removed
+
+
+def test_retired_entity_kind_and_scope_cannot_enter_the_workspace():
+    with pytest.raises(wc.ContractError):
+        wc.urn_for("mission","old")
+    assert _errors("urn","urn:herdr:mission:c1bc2375-11b4-58ab-86eb-a94439f90076")
+    for visibility in ("room","mission"):
+        scope = {"tenant_id":"one","visibility":visibility,"room_id":"r","mission_id":"old"}
+        with pytest.raises(wc.ContractError):
+            wc.validate_scope(scope)
+        assert _errors("scope",scope)

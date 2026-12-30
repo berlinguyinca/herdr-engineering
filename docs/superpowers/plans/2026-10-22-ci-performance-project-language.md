@@ -1,5 +1,7 @@
 # Rust CI reuse and project/language performance implementation plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-22-ci-performance-project-language.md).
+
 > **For agentic workers:** Use native bounded implementation lanes; leader owns integration, independent review, live verification and rollout. Do not recursively delegate.
 
 **Goal:** Extend the existing CI cache work to a measured Rust executable pilot and show meaningful run-time distributions and project/language summaries on HerdR's CI page.
@@ -14,7 +16,7 @@
 - Display language as current primary repository language, not the language used by every historical build step. Do not guess from repository names or count multilingual projects in several languages.
 - Successful, deduplicated runs with finite positive start-to-finish durations form the performance sample. Failed, canceled, skipped, active and unmeasured runs do not bias successful averages.
 - Run execution includes setup/build/test/cache stages and excludes queue time. Do not label it compile-only duration. Show counts, period/selection and partial/stale/memory-only history limits.
-- Existing repository, branch, period, search, mission and session filters apply consistently. Preserve disclosure/focus state on refresh and mobile accessibility.
+- Existing repository, branch, period, search, session filters apply consistently. Preserve disclosure/focus state on refresh and mobile accessibility.
 - Archive and compiler operations on Hive run in compute allocations via shared node-policy wrappers with GPU exclusions. No shared active Rust target directories, login-node builds, new dependencies or global cache-limit increases.
 
 ## Task 1: Rust reuse (separate woodpecker-rust-cache worktree)

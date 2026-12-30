@@ -1,5 +1,7 @@
 # Agent helpers: agents start their own helpers (design)
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-22-agent-helpers-design.md).
+
 Status: approved by the operator 2026-10-22 ("please implement this"); items marked *my call* were settled by the designer, not stated by the operator. Repo: herdr-engineering (collab service, host runner, dashboard). Brainstormed 2026-10-22.
 
 ## Intent
@@ -22,7 +24,7 @@ This applies to **anyone's agents**, including coworkers' agents that reach the 
 ## Non-goals
 - Not a general remote-execution API: an agent never chooses the command that runs.
 - No per-spawn human approval (explicitly declined). Host access is the one approval that stays.
-- Not changing how pi-engineering missions run (its herdr runtime has no production caller; separate project).
+- Not changing how Pi Engineering tasks run (its herdr runtime has no production caller; separate project).
 - No secrets in GitHub, in task text or in logs.
 
 ## Anti-goals (a failure even if it works)

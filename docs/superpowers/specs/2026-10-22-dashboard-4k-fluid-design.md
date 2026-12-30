@@ -1,5 +1,7 @@
 # Dashboard 4K Fluid Layout Design
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-22-dashboard-4k-fluid-design.md).
+
 ## Intent
 
 HerdR operators primarily use 4K displays. The deployed shell currently caps every route at 1600px, leaving roughly 1960px unused at 3840px. Operational evidence should occupy the available canvas while prose remains easy to read.
@@ -28,7 +30,7 @@ HerdR operators primarily use 4K displays. The deployed shell currently caps eve
 
 ## Layout
 
-The app shell uses the full width after the sidebar with a responsive outer gutter. Text introductions retain their existing `ch` limits. At 2200px and above, Overview uses four columns with missions, fleet, hosts, and activity each spanning two balanced columns. Agent project groups use a two-column grid, while rows within each group retain their existing readable structure. Chronological Activity remains a bounded single flow; Services and Topology use two independent group columns; Analytics bounds its linear stage chart. Projects widens its repository rail and gives selected issue detail more space. CI inherits the full canvas for heatmaps and pipeline graphs.
+The app shell uses the full width after the sidebar with a responsive outer gutter. Text introductions retain their existing `ch` limits. At 2200px and above, Overview uses four columns with work, fleet, hosts, and activity each spanning two balanced columns. Agent project groups use a two-column grid, while rows within each group retain their existing readable structure. Chronological Activity remains a bounded single flow; Services and Topology use two independent group columns; Analytics bounds its linear stage chart. Projects widens its repository rail and gives selected issue detail more space. CI inherits the full canvas for heatmaps and pipeline graphs.
 
 The visible CI heatmap row label shows the repository name only. Provider URL and repository ID remain in cell accessible names, exact-count tables, tree summaries, search, and diagnostics.
 
