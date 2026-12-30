@@ -177,7 +177,9 @@ def _host(record, now):
     }
 
 
-def snapshot(server, lineage):
+def snapshot(server, lineage, *, operator=False):
+    from .watcher_admission import board_health
+
     repo = server.repo
     now = repo._now()
     sessions = coordination(repo, server.handoffs, now, lineage[0])
@@ -185,6 +187,7 @@ def snapshot(server, lineage):
     machines = repo.list_hosts()
     hosts = [_host(h, now) for h in machines[:LIMIT] if _text(h.get("host_id"))]
     health = {"items": hosts, "total": len(machines), "truncated": len(machines) > len(hosts)}
+    health["watchers"] = board_health(server, operator=operator)
     try:
         response = server.planning.read(["projects"], "/api/v1/projects")
     except DurableHistoryUnavailable:

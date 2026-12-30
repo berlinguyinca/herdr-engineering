@@ -8,7 +8,10 @@ import urllib.request
 from herdr_engineering.control_plane.artifact_acl import ArtifactAcl
 from herdr_engineering.control_plane.artifact_jobs import ArtifactJobManager
 from herdr_engineering.control_plane.artifact_reviews import ArtifactReviewManager
-from herdr_engineering.control_plane.publication import PrivateOnlyExposureProvider, PublicationController
+from herdr_engineering.control_plane.publication import (
+    PrivateOnlyExposureProvider,
+    PublicationController,
+)
 from tests.control_plane import registry_pg as _registry_pg_module
 from tests.control_plane.test_artifact_delete_api import CREATOR, api
 from tests.control_plane.test_artifact_delete_round2 import status_of
@@ -65,7 +68,7 @@ def test_reviews_list_of_an_event_projection_only_upload_works_when_the_acl_auth
     ctx = api(registry_pg, extra={"artifact_acl": ArtifactAcl(), "artifact_review_manager": reviews})
     with ctx as env:
         aid = "legacy-projection-only"
-        env.server.repo.register_artifact(session_id=None, artifact_id=aid, created_by=CREATOR, mission_id=None,
+        env.server.repo.register_artifact(session_id=None, artifact_id=aid, created_by=CREATOR,
                                           original_filename="old.txt", mime_type="text/plain", size_bytes=3,
                                           sha256="", storage_key="", data=b"old")
         env.server.artifact_acl.grant(aid, CREATOR, {"read", "admin"})
@@ -169,3 +172,22 @@ def test_sse_keepalives_run_from_the_last_write_even_while_hidden_events_arrive(
             stop.set()
             thread.join(2)
         assert theirs.count("StreamKeepalive") >= 1 and "hidden-artifact" not in theirs
+
+
+def test_version_binding_requires_a_session_seen_by_the_server(registry_pg):
+    with api(registry_pg) as env:
+        env.server.repo.upsert_session("seen", status="working")
+        for session, status in (("unknown", 404), ([], 400), ("", 400), ("seen", 201)):
+            aid = env.adapter("register_logical", original_filename="log", created_by=CREATOR)["artifact_id"]
+            body = {"base_version_id": None, "source_manifest_blob": None,
+                    "output_manifest": [], "session_id": session}
+            req = urllib.request.Request(env.base + f"{ROOT}/{aid}/versions",
+                                         data=json.dumps(body).encode(),
+                                         headers={"X-API-Key": "creator-key", "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    assert response.status == status
+                    assert json.load(response)["session_id"] == session
+            except urllib.error.HTTPError as exc:
+                assert exc.code == status
+                assert not env.adapter("list_versions", aid)
