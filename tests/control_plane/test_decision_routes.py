@@ -213,3 +213,15 @@ def test_viewer_stream_skips_private_inbox_hints(decisions):
         server.decisions._changed()
         server.repo.record_event("session", "public", "SessionStarted", {"status": "running"})
         assert b"SessionStarted" in response.readline()
+
+
+def test_show_replaces_the_operators_previous_voice_confirmation(decisions):
+    server, call, _, _ = decisions
+    key = server.decisions.submit(draft(), source_ref="replacement")
+    old, current = [
+        call(f"/{key}/show", {"resolution": "approve"})[1]["confirmation"] for _ in range(2)
+    ]
+    assert old != current
+    payload = {"resolution": "approve", "via": "voice"}
+    assert call(f"/{key}/resolve", {**payload, "confirmation": old})[0] == 409
+    assert call(f"/{key}/resolve", {**payload, "confirmation": current})[0] == 200
