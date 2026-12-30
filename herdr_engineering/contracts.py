@@ -99,6 +99,7 @@ class ActivityEvent:
     machine_id: str | None = None
     herdr_session_id: str | None = None
     pi_session_id: str | None = None
+    _: dataclasses.KW_ONLY
     autospec_issue_id: str | None = None
     repository: str | None = None
     worktree_id: str | None = None
