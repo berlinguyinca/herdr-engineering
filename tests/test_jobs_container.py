@@ -349,7 +349,14 @@ def test_the_scripts_are_present_and_executable(jobs_image: str) -> None:
 
 def test_the_container_user_reaches_the_host_docker_through_the_mounted_socket(jobs_image: str) -> None:
     sock = "/var/run/docker.sock"
-    gid = str(Path(sock).stat().st_gid)
+    # Docker Desktop maps the macOS socket into a Linux VM. Measure the
+    # mounted group in that namespace, just as the Linux deploy host does.
+    gid = _docker(
+        "run", "--rm", "--entrypoint", "stat", "--read-only", "--network", "none",
+        "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{sock}:{sock}:ro",
+        jobs_image, "-c", "%g", sock,
+    ).stdout.strip()
+    assert gid.isdecimal()
     run = _docker(
         "run", "--rm", "--entrypoint", "docker",
         "--user", f"{os.getuid()}:{os.getgid()}", "--group-add", gid,
@@ -405,3 +412,19 @@ def test_the_scheduler_answers_its_healthcheck_url(jobs_image: str) -> None:
         assert ok, _docker("logs", name, check=False).stdout
     finally:
         _docker("rm", "-f", name, check=False)
+
+
+def test_daily_retention_matches_both_schedulers_without_touching_other_series():
+    import shlex
+
+    commands = [command for _, command in _jobs() if "memory-backup.sh backup" in command]
+    daily = next(cmd for cmd in commands if "--target control-plane" in cmd)
+    fallback = (JOBS.parent / "herdr-controlplane-backup.service").read_text()
+    systemd = next(line for line in fallback.splitlines() if line.startswith("ExecStart="))
+    for command in (daily, systemd):
+        args = shlex.split(command)
+        assert args[args.index("--target"):] == ["--target", "control-plane", "--keep", "7"]
+    assert all("--keep" not in c for c in commands if c != daily)
+    deploy = (JOBS.parent / "deploy.sh").read_text()
+    assert "--prefix predeploy-controlplane --keep 5 --no-objects" in deploy
+    assert "KEEP_OBJECTS=3" in (JOBS.parent / "memory-backup.sh").read_text()
