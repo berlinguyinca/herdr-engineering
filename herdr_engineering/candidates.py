@@ -1,7 +1,7 @@
 """Multi-agent worktree / candidate comparison (spec 0140).
 
 A candidate is a projection over existing ownership identifiers, never a new
-executor: mission/issue -> worker/session -> machine -> repo/worktree/revision
+executor: issue -> worker/session -> machine -> repo/worktree/revision
 -> diff -> dev leases -> tests -> CI -> browser artifacts -> review.
 Safe cleanup coordinates with the owner and never deletes another candidate's
 resources based on path/name heuristics.
@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import builtins
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from typing import Any
 
 
 @dataclass
 class Candidate:
     id: str
-    mission_id: str | None = None
+    _: KW_ONLY
     issue_id: str | None = None
     worker_session_id: str | None = None
     machine_id: str | None = None
@@ -42,7 +42,7 @@ class Candidate:
 
 
 class CandidateGroup:
-    """Groups candidates for one mission/issue and guards cleanup."""
+    """Groups candidates for one issue and guards cleanup."""
 
     def __init__(self, group_id: str) -> None:
         self.group_id = group_id
