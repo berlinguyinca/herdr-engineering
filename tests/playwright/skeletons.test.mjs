@@ -24,7 +24,7 @@ const PAYLOAD={communications:[],has_more:false,next_cursor:null,capabilities:[]
  services:[service('svc-1'),service('svc-2')],hosts:[host('h-1'),host('h-2')],activities:[],events:[event(1),event(2)],timeline:[],
  available:true,reviews:[],repositories:[],issues:[],counts:{},pagination:{},status:'ready',components:[],summary:{},reports:[],pipelines:[],samples:[],
  total:2,completed:1,completion_rate:50,by_stage:{review:1,done:1},models:{'qwen-27b':{sessions:2,messages:40},'flint':{sessions:1,messages:12},'codex':{sessions:1,messages:7}},total_sessions:2,healthy:2,unavailable:0,
- session_id:'s-1',host_id:'h-1',host_name:'h-1',title:'Agent one',display_name:'Agent one',updated_at:T0,created_at:T0,stage:'review',sessions:[]};
+ session_id:'s-1',host_id:'h-1',host_name:'h-1',title:'Agent one',display_name:'Agent one',updated_at:T0,created_at:T0,stage:'review'};
 
 const measure=page=>page.evaluate(()=>{
  const view=document.getElementById('view');

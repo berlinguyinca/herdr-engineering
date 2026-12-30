@@ -1,5 +1,5 @@
 // Agent reports grouped by host and session identity.
-import { recordOutcome, recordVisibility } from './record-state.js';
+import { normalize, recordOutcome, recordVisibility } from './record-state.js';
 import { entityHref } from './entity-links.js';
 
 const text = v => typeof v === 'string' ? v.trim() : '';
@@ -14,7 +14,7 @@ function sessionLifecycle(record, now) {
   const outcome = recordOutcome(record);
   if (outcome === 'failed' || outcome === 'finished') return outcome;
   if (recordVisibility(record, now) !== 'current') return 'unconfirmed';
-  const status = text(record.status).toLowerCase().replaceAll('-', '_');
+  const status = normalize(record.status);
   if (status === 'paused_quota') return 'paused_quota';
   if (status === 'review') return 'review';
   return ['blocked','stalled'].includes(status) ? 'blocked' : 'running';

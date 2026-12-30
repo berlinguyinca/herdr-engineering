@@ -292,3 +292,10 @@ test('an active session moving to a different host invalidates weekly history',a
  const {hasNewSessionOutcome}=await import('./overview-view.js');
  assert.equal(hasNewSessionOutcome([agent('s')],[agent('s','Worker',{host_id:'new'})]),true);
 });
+
+test('quota pause spellings agree and truncated history is disclosed',()=>{
+ const sessions=['paused quota','paused-quota','PAUSED_QUOTA'].map(status=>agent(status,'Worker',{status}));
+ const data={sessions,weeklyHistory:history([],{truncated:true})};
+ assert.equal(weekCardModel(data,loaded,now,now).week.paused_quota.count,3);
+ assert.match(render(data),/More events are available/);
+});
