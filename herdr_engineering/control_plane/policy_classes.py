@@ -603,9 +603,9 @@ class SpendLedger:
             return False
         return at >= now - self.window_seconds
 
-    def spend(
+    def _exact_spend(
         self, class_name: str, at: float | None = None, *, since: float | None = None
-    ) -> float:
+    ) -> Fraction:
         """What ``class_name`` has spent inside the window ending at ``at`` (the newest entry, when omitted).
 
         The sum is bounded by ``MAX_AMOUNT``: a nonsense table cannot inflate a ceiling into an overflow.
@@ -613,7 +613,7 @@ class SpendLedger:
         if at is None:
             at = self._latest(class_name)
         if at is None:
-            return 0.0
+            return Fraction(0)
         now = _instant(at, "at")
         if since is not None:
             since = _instant(since, "since")
@@ -631,6 +631,13 @@ class SpendLedger:
             ),
             Fraction(0),
         )
+        return min(total, Fraction(str(MAX_AMOUNT)))
+
+    def spend(
+        self, class_name: str, at: float | None = None, *, since: float | None = None
+    ) -> float:
+        """Round up only for the floating-point summary, never for execution evidence."""
+        total = self._exact_spend(class_name, at, since=since)
         rounded = float(total)
         if Fraction(str(rounded)) < total:
             rounded = math.nextafter(rounded, math.inf)
@@ -640,9 +647,9 @@ class SpendLedger:
         rows = self._entries.get(class_name)
         return None if not rows else max(r[0] for r in rows)
 
-    def spend_now(self, class_name: str, *, at: float, since: float) -> float:
+    def spend_now(self, class_name: str, *, at: float, since: float) -> Fraction:
         """The shape ``evaluate`` calls: spend for one class at one instant."""
-        return self.spend(class_name, at, since=since)
+        return self._exact_spend(class_name, at, since=since)
 
 
 # ---------------------------------------------------------------------------------------------------- evaluation
@@ -668,7 +675,7 @@ def evaluate(
     policies: Iterable[PolicyClass],
     request: ActionRequest,
     *,
-    spend: Callable[..., float],
+    spend: Callable[..., float | Fraction],
     at: float,
     spend_caps: Mapping[str, float] | None = None,
 ) -> Decision:
@@ -710,10 +717,18 @@ def evaluate(
     return Decision(request, FALLBACK, names[0] if len(names) == 1 else None, reasons, at)
 
 
+def _ledger_amount(value: float | Fraction, where: str) -> Fraction:
+    if isinstance(value, Fraction):
+        if not 0 <= value <= MAX_AMOUNT:
+            raise PolicyClassError("invalid ledger amount")
+        return value
+    return Fraction(str(_amount(value, where)))
+
+
 def _ceiling_refusal(
     policy: PolicyClass,
     request: ActionRequest,
-    spend: Callable[..., float],
+    spend: Callable[..., float | Fraction],
     at: float,
     spend_caps: Mapping[str, float] | None,
 ) -> str | None:
@@ -727,11 +742,11 @@ def _ceiling_refusal(
             return "the caller has no spend cap on record for this class, so none can be enforced"
         cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
         cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
-        spent = _amount(
+        spent = _ledger_amount(
             spend(policy.name, at=at, since=max(policy.created_at, policy.window.started_at or 0)),
             "recorded spend",
         )
-        retained = policy.ceiling.spent_before
+        retained = Fraction(str(policy.ceiling.spent_before))
         boundary = policy.retained_boundary
         if spent < retained:
             return "the spend reader is missing retained charges"
@@ -740,7 +755,9 @@ def _ceiling_refusal(
             before = math.nextafter(boundary, -math.inf)
             if before < since:
                 return "retained charges have no verifiable historical interval"
-            subtotal = _amount(spend(policy.name, at=before, since=since), "retained subtotal")
+            subtotal = _ledger_amount(
+                spend(policy.name, at=before, since=since), "retained subtotal"
+            )
             if subtotal < retained or subtotal > spent:
                 return "the spend reader cannot verify retained charges"
     except (
@@ -890,7 +907,7 @@ def widen(
         changed = dataclasses.replace(policy, action_types=policy.action_types + missing)
     else:
         # scope: only additions, and a scope may never shrink.
-        additions = _scope_additions(policy.scope, value)
+        additions = _scope_additions(policy, value)
         changed = dataclasses.replace(policy, scope=_merge_scope(policy.scope, additions))
         if changed.scope == policy.scope:
             raise PolicyClassError("a widening must add scope")
@@ -915,7 +932,7 @@ def widen(
     )
 
 
-def _scope_additions(current: Scope, value: Any) -> dict[str, tuple[str, ...]]:
+def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ...]]:
     """Per-field additions from ``value`` (a mapping of field -> entries, or a list applied to every field)."""
     if isinstance(value, Mapping):
         raw = dict(value)
@@ -932,11 +949,13 @@ def _scope_additions(current: Scope, value: Any) -> dict[str, tuple[str, ...]]:
     out: dict[str, tuple[str, ...]] = {}
     for name, entries in raw.items():
         added = _entries(entries, f"scope.{name}", _GLOB)
-        existing = getattr(current, name)
+        existing = getattr(policy.scope, name)
         if name in ("projects", "milestones") and added and not existing:
-            raise PolicyClassError(
-                "adding the first contextual restriction would narrow the policy"
-            )
+            explicit = policy.project if name == "projects" else policy.milestone
+            if not explicit or not _glob_hits(added, explicit):
+                raise PolicyClassError(
+                    "adding the first contextual restriction would narrow the policy"
+                )
         if added and all(a in existing for a in added):
             raise PolicyClassError(f"scope.{name} may only be widened, not narrowed")
         if len(existing) + len(added) > MAX_ENTRIES:

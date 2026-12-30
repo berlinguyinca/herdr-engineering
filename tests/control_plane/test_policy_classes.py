@@ -1771,3 +1771,42 @@ def test_opening_balance_is_a_floor_until_first_increase():
     assert pc.class_view(wider, spend=7, at=T0 + 2)["remaining"] is None
     assert pc.class_view(wider, spend=7, retained_subtotal=7, at=T0 + 2)["remaining"] == 33
     assert pc.class_view(wider, spend=7, retained_subtotal=8, at=T0 + 2)["remaining"] is None
+
+
+def test_retained_proof_never_uses_upward_rounding():
+    retained = 1.0000000000000002
+    policy = make(ceiling=pc.Ceiling(2, spent_before=retained))
+    ledger = pc.SpendLedger(2, 3600)
+    for amount in (1, 1e-40):
+        ledger.record(policy.name, amount, T0)
+    assert ledger.spend(policy.name, T0) == retained
+    assert not pc.evaluate(
+        [policy], request(), at=T0, spend=ledger.spend_now
+    ).may_run_without_a_card
+    wider = pc.widen(policy, "ceiling", 3, actor="operator", at=T0 + 1, reason="more work")
+    assert not pc.evaluate(
+        [wider], request(), at=T0 + 2, spend=ledger.spend_now
+    ).may_run_without_a_card
+
+
+@pytest.mark.parametrize("context", ["project", "milestone"])
+def test_repeating_explicit_context_when_adding_repository_is_not_narrowing(context):
+    policy = make(**{context: "fixed"})
+    wider = pc.widen(
+        policy,
+        "scope",
+        {context + "s": ["fixed"], "repos": ["new/*"]},
+        actor="operator",
+        at=T0 + 1,
+        reason="new repository",
+    )
+    assert wider.scope.covers("repo", "new/app")
+    with pytest.raises(pc.PolicyClassError):
+        pc.widen(
+            policy,
+            "scope",
+            {context + "s": ["other"], "repos": ["new/*"]},
+            actor="operator",
+            at=T0 + 1,
+            reason="changed context",
+        )
