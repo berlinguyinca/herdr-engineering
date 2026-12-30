@@ -305,3 +305,12 @@ def test_retained_run_cannot_inherit_provider_local_identity_from_new_server():
     view["pipelines"]["1"][0]["provider_url"] = "https://previous.test"
     run = annotate_ci(view, repo)["pipelines"]["1"][0]
     assert not run["related_sessions"] and run["repository_id"] is None
+
+
+def test_protocol_relative_foreign_forge_cannot_be_treated_as_a_namespace():
+    repo = ControlPlaneRepo()
+    with pytest.raises(ValueError, match="repository"):
+        IngestService(repo).ingest(event("session", "s", {"forge_host":"git",
+            "forge_url":"//other.example/org/app", "clone_url":"https://git/other.example/org/app.git",
+            "commit_sha":SHA}))
+    assert repo.get_session("s") is None

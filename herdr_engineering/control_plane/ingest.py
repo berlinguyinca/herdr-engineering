@@ -52,6 +52,8 @@ def _git_identity(payload):
     """Only explicit forge identity and a dedicated full commit SHA link CI."""
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url")
     advertised = [payload[k] for k in fields if payload.get(k) is not None]
+    advertised = ["https:" + value.strip() if isinstance(value, str) and value.strip().startswith("//") else value
+                  for value in advertised]
     host = _origin(payload.get("forge_host"))
     # An absolute transport URL resolves the case where the first
     # namespace has exactly the same spelling as the forge itself.
