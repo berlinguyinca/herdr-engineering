@@ -380,7 +380,10 @@ class IngestService:
             from .communications import validate_observation
             payload = validate_observation(entity_id, event_type, payload)
         if env is None:
-            self._check_session_origin(entity_type, entity_id, payload)
+            if entity_type == "session":
+                with self.repo.ledger.lock:
+                    self._check_session_origin(entity_type, entity_id, payload)
+                    return self._dispatch(entity_type, entity_id, event_type, payload, source)
             return self._dispatch(entity_type, entity_id, event_type, payload, source)
         env["entity_type"] = entity_type
         if server_owned and "agent_ops" in env:
@@ -395,7 +398,16 @@ class IngestService:
         with ledger.lock:
             if ledger.check(env) == "duplicate":
                 return {**head, "envelope": {**ack, "duplicate": True}}
-            self._check_session_origin(entity_type, entity_id, payload)
+            if entity_type == "session":
+                lookup = getattr(getattr(self.repo, "_sink", None), "stored_envelope_identity", None)
+                if callable(lookup):
+                    receipt = lookup(env["event_id"], (env.get("actor") or {}).get("id") or "")
+                    if receipt is not None:
+                        if (receipt[:2] != (env["source"], env["source_sequence"])
+                                or receipt[2] not in (None, env["content_hash"])):
+                            raise EnvelopeConflict("event_id already stored with different content")
+                        return {**head, "envelope": {**ack, "duplicate": True}}
+                self._check_session_origin(entity_type, entity_id, payload)
             if entity_type == "lineage":
                 if valid is not None and not valid():
                     raise PermissionError("not permitted to modify this lineage object")

@@ -242,3 +242,23 @@ def test_duplicate_commit_update_survives_later_session_move():
     ingest.ingest(event("session", "s", {"repository_id": "other.example/owner/app"}))
     assert ingest.ingest(update)["envelope"]["duplicate"]
     assert repo.get_session("s")["repository_id"] == "other.example/owner/app"
+
+
+def test_evicted_commit_retry_uses_durable_content_identity(database):
+    from herdr_engineering.control_plane.envelope import EnvelopeConflict, SourceLedger
+
+    sink, _, _ = database
+    repo = ControlPlaneRepo(sink=sink)
+    repo.ledger = SourceLedger(max_events=1)
+    ingest = IngestService(repo)
+    ingest.ingest(event("session", "s", {"repository_id": "git.example/owner/app"}))
+    update = dict(event("session", "s", {"forge_host": "git.example", "commit_sha": SHA}),
+                  schema_version=2, event_id="update", source_sequence=1)
+    ingest.ingest(update)
+    ingest.ingest(dict(event("session", "s", {"repository_id": "other.example/owner/app"}),
+                       schema_version=2, event_id="move", source_sequence=2))
+    assert not repo.ledger._events.get(("", "update"))
+    with pytest.raises(EnvelopeConflict):
+        ingest.ingest({**update, "payload": {**update["payload"], "commit_sha": OTHER_SHA}})
+    assert ingest.ingest(update)["envelope"]["duplicate"]
+    assert repo.get_session("s")["repository_id"] == "other.example/owner/app"

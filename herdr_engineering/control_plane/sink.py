@@ -400,6 +400,11 @@ class DurableEventSink:
         return {row["entity_id"]: json.loads(row["payload"]) if isinstance(row["payload"], str)
                 else dict(row["payload"]) for row in rows}
 
+    def stored_envelope_identity(self, event_id: str, actor_id: str):
+        with self._write_lock:
+            self._ensure_store()
+            return self._call(self._store.envelope_identity(event_id, actor_id))
+
     def stored_identity(self, event_id: str, actor_id: str = ""):
         """(source, source_sequence) of this principal's stored event, or None when absent."""
         with self._write_lock:
