@@ -60,6 +60,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from .answer_target import AnswerTarget
 from .control_plane.browser_guard import host_ok
 from .fabric_access import Identity
+from .native_handover import DestinationChanged, Jobs
 from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
 from .project_layout import Layout
@@ -112,7 +113,7 @@ FEATURES = ("answer", "conversation", "events", "files", "message", "text", "tun
 MAX_QUEUED_CHANGES = 8
 _PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
-         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "review_roots", "worktree_roots", "launch_profiles"}
+         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "native_handover", "review_roots", "worktree_roots", "launch_profiles"}
 
 
 def _close_message(reason: str) -> bytes:
@@ -146,6 +147,7 @@ class GatewayConfig:
     launch_profiles: dict[str, dict[str, tuple[str, ...]]] = field(default_factory=dict)
     worktree_roots: tuple[Path, ...] = ()
     native_report: Path | None = None
+    native_handover: bool = False
     review_roots: tuple[Path, ...] = ()
 
     def lookup(self, ip: str) -> Identity | None:
@@ -210,10 +212,13 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         launch_profiles = profiles(raw.get("launch_profiles", {}))
     except ValueError:
         raise GatewayConfigError("invalid launch profile") from None
+    native_handover = raw.get("native_handover", False)
+    if type(native_handover) is not bool or (native_handover and text["ssh_host"]):
+        raise GatewayConfigError("native_handover must be a boolean and requires a local gateway")
     if text["ssh_host"] and (roots or report or launch_profiles or worktrees):
         raise GatewayConfigError("native reports and checkout review require a local gateway")
     return GatewayConfig(
-        launch_profiles=launch_profiles, worktree_roots=tuple(map(Path, worktrees)),
+        native_handover=native_handover, launch_profiles=launch_profiles, worktree_roots=tuple(map(Path, worktrees)),
         native_report=Path(report) if report else None, review_roots=tuple(map(Path, roots)),
         users=users, control_nodes=nodes, bind=str(bind), port=_number(raw, "port", DEFAULT_PORT, 1024, 65535),
         hosts=_names(raw, "hosts"), origins=_names(raw, "origins"), tls_cert=text["tls_cert"], tls_key=text["tls_key"],
@@ -394,6 +399,7 @@ class Gateway:
         self.max_message, self.records, self.finish = MAX_INPUT_BYTES, _records, _finish
         self.tunnels = Tunnels(self)
         self.events = Events(self)
+        self.jobs = Jobs()
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_INPUT_BYTES)
@@ -402,6 +408,10 @@ class Gateway:
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
         app.router.add_get("/v1/overview", self._overview)
         app.router.add_post("/v1/launch", self._launch)
+        app.router.add_post("/v1/handovers", self._delegation)
+        app.router.add_get("/v1/handovers/{job}", self._delegation)
+        app.router.add_delete("/v1/handovers/{job}", self._delegation)
+        app.router.add_post("/v1/handovers/{job}/dispatch", self._delegation)
         app.router.add_post("/v1/project-layout", self._project_layout)
         app.router.add_get("/v1/schedules", self._report)
         app.router.add_get("/v1/usage", self._report)
@@ -576,6 +586,8 @@ class Gateway:
         features = [*FEATURES, *self.layout_features(request["level"])]
         if request["level"] == "control":
             features.append("scoped_answer_v1")
+        if self.can_delegate(request["level"]):
+            features.append("reviewed_handover_v1")
         if request["level"] == "control" and not self.cfg.ssh_host:
             for agent, options in self.cfg.launch_profiles.items():
                 if agent in found["agent_kinds"]:
@@ -666,6 +678,86 @@ class Gateway:
             raise web.HTTPConflict()
         async with self._changes:
             return await self._recorded(request, "agent.launch", {"pane": pane, "agent": kind}, work)
+
+    def can_delegate(self, level: str) -> bool:
+        return level == "control" and self.cfg.native_handover and not self.cfg.ssh_host
+
+    async def _delegation(self, request: web.Request) -> web.Response:
+        if not self.can_delegate(request["level"]):
+            raise web.HTTPForbidden()
+        owner = json.dumps([request["ident"].user, request["ident"].node])
+        identifier = request.match_info.get("job")
+        headers = {"Cache-Control": "no-store"}
+
+        async def snapshot() -> dict:
+            try:
+                return await self._snapshot()
+            except HerdrError:
+                raise web.HTTPServiceUnavailable() from None
+
+        async def body() -> dict:
+            if request.content_type != "application/json":
+                raise web.HTTPUnsupportedMediaType()
+            data = json.loads(await _body(request, 310000))
+            if not isinstance(data, dict):
+                raise ValueError
+            return data
+
+        try:
+            if not identifier:
+                draft = await body()
+                job = self.jobs.prepare(owner, draft, (await snapshot()).get("panes", []))
+                return web.json_response(job.response(), headers=headers)
+            job = self.jobs.find(owner, identifier)
+            if job is None:
+                raise web.HTTPNotFound()
+            if request.method == "DELETE":
+                job.cancel()
+                return web.json_response(job.response(), headers=headers)
+            if request.method == "GET":
+                if job.status in ("submitted", "unknown", "answered"):
+                    before = await snapshot()
+                    job.check(before.get("panes", []))
+                    target = job.destination.fields
+                    view = await asyncio.to_thread(of_pane, before, target["pane"], self.sessions, MAX_MESSAGES)
+                    job.check((await snapshot()).get("panes", []))
+                    if view.get("session_key") == target["session"]:
+                        result = job.result(view["messages"])
+                        if result is not None:
+                            job.finish("answered")
+                            return web.json_response({**job.response(), "result": result}, headers=headers)
+                return web.json_response(job.response(), headers=headers)
+            action = await body()
+            if set(action) != {"confirmed", "prompt"} or action["confirmed"] is not True or not isinstance(action["prompt"], str):
+                raise ValueError
+            if job.status != "ready":
+                raise DestinationChanged
+            pane = job.destination.fields["pane"]
+
+            async def dispatch() -> tuple[int, dict[str, Any]]:
+                async with self._changes:
+                    current = await snapshot()
+                    if self.jobs.find(owner, identifier) is not job:
+                        raise DestinationChanged
+                    job.begin(action["prompt"], current.get("panes", []))
+                    try:
+                        await self._herdr("agent", "prompt", pane, action["prompt"])
+                    except HerdrError as exc:
+                        job.finish("rejected" if exc.code in ("agent_blocked", "pane_not_found", "agent_not_found") else "unknown")
+                    else:
+                        job.finish("submitted")
+                    finally:
+                        if job.status == "sending":
+                            job.finish("unknown")
+                    return 200, job.response()
+
+            reply = await self._recorded(request, "agent.handover", {"pane": pane}, dispatch)
+            reply.headers.update(headers)
+            return reply
+        except DestinationChanged:
+            return web.json_response({"error": "The reviewed handover is no longer current."}, status=409, headers=headers)
+        except (ValueError, RecursionError):
+            return web.json_response({"error": "Invalid or conflicting handover request."}, status=400, headers=headers)
 
     async def _report(self, request: web.Request) -> web.Response:
         if request["level"] != "control" or self.cfg.ssh_host:
