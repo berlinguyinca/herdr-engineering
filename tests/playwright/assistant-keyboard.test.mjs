@@ -434,3 +434,15 @@ test('automatic first conversation clears its pending-send warning and preserves
   assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
   assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/messages')).length,0);
 }));
+
+test('redrawing during automatic creation joins the request even when the new list arrives later',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__emptyAssistant=true;window.__createDelay=400;});
+  const tab=page.locator('[data-atab="asst_2"]');
+  await tab.click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.method==='POST'&&c.path.endsWith('/asst_2/threads')));
+  await page.evaluate(()=>{window.__delay=700;});
+  await tab.click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
+  assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/asst_2/threads')).length,1);
+  assert.equal(await page.locator('#pa-threads [data-t]').count(),1);
+}));
