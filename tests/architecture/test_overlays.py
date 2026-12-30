@@ -193,3 +193,11 @@ def test_ingest_validates_stores_and_rebuilds_the_worktree_id():
         with pytest.raises(ValueError):
             svc.ingest({"entity_type": "session", "entity_id": "pi:w2", "event_type": "session.started", "source": "pi",
                         "payload": {"host_id": "h1", "worktree_id": bad}})
+
+
+def test_missing_role_is_unknown(world):
+    base, _, snapshot, head = world
+    _STATE["repo"].upsert_session("no-role", host_id="h1", repository_id=REPO_ID, commit_sha=head)
+    rows = call(base, f"/api/v1/architecture/snapshots/{snapshot}/correlations")[1]["correlations"]
+    row = next(r for r in rows if r["session_id"] == "no-role")
+    assert row["agent_role"] is None and "agent_role" in row["unknown"]

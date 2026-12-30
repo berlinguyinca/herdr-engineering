@@ -81,13 +81,18 @@ def _session_rows(repo, meta: dict) -> list[dict]:
     return rows[:RELATED_LIMIT]
 
 
+def _role(session: dict) -> str | None:
+    role = session.get("agent_role")
+    return role if isinstance(role, str) and role.strip() else None
+
+
 def correlation(meta: dict, session: dict | None = None, *, node=None, pr_refs=(), evidence=None) -> dict:
     rec = dict.fromkeys(CORRELATION_FIELDS)
     rec.update(snapshot_id=meta["snapshot_id"], host_id=meta["host_id"], commit_sha=meta["commit_sha"],
                node_or_edge_id=node, evidence_ref=evidence)
     if session:
         rec.update(session_id=session["session_id"], parent_worker_id=session.get("parent_session_id"),
-                   agent_role=session.get("agent_role"))
+                   agent_role=_role(session))
         rec["session_host_id"] = session.get("host_id")
         rec["worktree_id"] = session.get("worktree_id")
     if len(pr_refs) == 1:
@@ -103,11 +108,11 @@ def overlays(repo, gate_store, meta: dict) -> dict:
     prs = pull_requests(gate_store, meta)
     return {"snapshot_id": meta["snapshot_id"], "repository_id": meta["repository_id"], "commit_sha": meta["commit_sha"],
             "ci": ci_runs(repo, meta), "pull_requests": prs,
-            "sessions": [{"session_id": s["session_id"], "agent_role": s.get("agent_role"), "status": s.get("status"),
+            "sessions": [{"session_id": s["session_id"], "agent_role": _role(s), "status": s.get("status"),
                           "created_at": s.get("created_at"),
                           "host_id": s.get("host_id"), "parent_session_id": s.get("parent_session_id"),
                           "worktree_id": s.get("worktree_id")} for s in sessions],
-            "worktree_sessions": [{"session_id": s["session_id"], "agent_role": s.get("agent_role"), "status": s.get("status"),
+            "worktree_sessions": [{"session_id": s["session_id"], "agent_role": _role(s), "status": s.get("status"),
                                    "host_id": s.get("host_id"), "worktree_id": s.get("worktree_id"),
                                    "commit_sha": s.get("commit_sha"),
                                    "at_this_commit": False} for s in same_worktree],
