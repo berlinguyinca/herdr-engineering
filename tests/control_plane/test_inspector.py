@@ -47,7 +47,7 @@ def test_all_kinds_roundtrip(store):
          "failures": [{"name": "test_x", "message": "boom"}]},
         {"kind": "usage", "input_tokens": 10, "output_tokens": 5, "context_tokens": 50,
          "context_window": 200},
-        {"kind": "association", "mission_id": "m1", "branch": "b", "pr": {"number": 7, "url": "u"}},
+        {"kind": "association", "handoff_id": "h1", "branch": "b", "pr": {"number": 7, "url": "u"}},
         {"kind": "model", "model": "x", "previous_model": "y", "reason": "handoff"},
         {"kind": "lifecycle", "phase": "started"},
     )
@@ -360,7 +360,7 @@ def test_messages_and_summary_kinds_are_persisted_and_hydrate_after_restart():
         {"kind": "capabilities", "reasoning": "none"},
         {"kind": "message", "text": "conversation survives restart"},
         tool("c", "start", tool="bash"), tool("c", "end", output="o" * 5000),
-        {"kind": "association", "mission_id": "m9", "branch": "feat", "handoff_from": "w0:p0"},
+        {"kind": "association", "handoff_id": "h9", "branch": "feat", "handoff_from": "w0:p0"},
         {"kind": "model", "model": "b", "previous_model": "a", "reason": "switch"},
         {"kind": "test", "run_id": "r", "phase": "end", "passed": 1, "failed": 1,
          "failures": [{"name": "t", "message": "m"}]},
