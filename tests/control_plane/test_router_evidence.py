@@ -349,3 +349,61 @@ def test_changed_muse_request_invalidates_original_dispatch(decisions):  # noqa:
             )
         )
     assert run(router.read(key, allowed=True))["state"] == "unknown"
+
+
+def test_bad_late_actor_does_not_commit_earlier_receipts(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+    key = attempt("muse")
+    router = Router(conn)
+    sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    actor = {**sender, "id": "worker"}
+    registry = server.handoffs
+    name = router.handoff_id(key)
+    assert run(
+        router.dispatch_muse(
+            key,
+            "new",
+            int(time.time() * 1000) - 5000,
+            registry,
+            {"source_harness": "pi", "target_harness": "codex", "goal": "task"},
+            sender,
+            {"sender": "sender", "worker": "worker"},
+        )
+    )
+    registry.transition(name, "claimed", actor)
+    registry.transition(name, "accepted", actor)
+    registry.transition(name, "in_progress", {**actor, "id": "other"})
+    assert run(router.sync_muse(key, registry, allowed=True))["state"] == "unknown"
+    assert run(conn.fetchval("SELECT count(*) FROM console_router_receipt")) == 0
+
+
+def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F811
+    from herdr_engineering.control_plane.handoffs import HandoffRegistry
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    server, call, conn, run = decisions
+    key = attempt("muse")
+    router = Router(conn)
+    sender = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    actor = {**sender, "id": "worker"}
+    registry = HandoffRegistry(ControlPlaneRepo())
+    name = router.handoff_id(key)
+    assert run(
+        router.dispatch_muse(
+            key,
+            "new",
+            int(time.time() * 1000) - 5000,
+            registry,
+            {"source_harness": "pi", "target_harness": "codex", "goal": "task"},
+            sender,
+            {"sender": "sender", "worker": "worker"},
+        )
+    )
+    registry.transition(name, "claimed", actor)
+    earlier = ControlPlaneRepo()
+    earlier.import_state(registry.repo.export_state())
+    assert HandoffRegistry(earlier).get(name)["state"] == "claimed"
+    registry.transition(name, "accepted", actor)
+    assert run(router.sync_muse(key, registry, allowed=True))["state"] == "accepted"
+    assert run(router.sync_muse(key, HandoffRegistry(earlier), allowed=True))["state"] == "unknown"
+    assert call("/dispatches")[1]["items"] == []

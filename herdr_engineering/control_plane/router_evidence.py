@@ -181,6 +181,7 @@ class Router:
         # the durable source timestamp, so use the journal on both paths.
         if len(events) != len(row["history"]) - 1:
             return await self.refresh(key, allowed=False, as_of_ms=stamp)
+        observed = {}
         for seq, event in enumerate(row["history"]):
             state = event["state"]
             if not normalize("muse", state):
@@ -200,10 +201,37 @@ class Router:
             ref = f"registry-{seq}"
             if ref == binding["source_event"]:
                 ref += "-receipt"
-            await self.record(
-                key, ref, state, int(occurred.timestamp() * 1000), actor=key.recipient
+            observed[ref] = (normalize("muse", state), int(occurred.timestamp() * 1000))
+
+        async with self._write():
+            locked = await self._current(key)
+            now = await self.conn.fetchval("SELECT clock_timestamp()")
+            retained = await self.conn.fetch(
+                "SELECT source_event,state,occurred_ms FROM console_router_receipt" + WHERE,
+                *key.key,
             )
-        return await self.refresh(key, allowed=True, as_of_ms=stamp)
+            # A stale registry must never extend the visibility of a newer
+            # attempt history. Compare the entire prefix, not only its length.
+            if (
+                locked["registry_fingerprint"] != row["fingerprint"]
+                or any(
+                    observed.get(r["source_event"]) != (r["state"], r["occurred_ms"])
+                    for r in retained
+                )
+                or any(
+                    t < locked["sent_ms"] or t > int(now.timestamp() * 1000)
+                    for _, t in observed.values()
+                )
+            ):
+                return await self._refresh(key, locked, False, stamp)
+            if observed:
+                await self.conn.executemany(
+                    """INSERT INTO console_router_receipt
+                    (tenant,path,dispatch,attempt,source_event,state,occurred_ms)
+                    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING""",
+                    [(*key.key, ref, state, t) for ref, (state, t) in observed.items()],
+                )
+            return await self._refresh(key, locked, True, stamp)
 
     async def _head(self, key):
         await self.conn.execute(
@@ -349,52 +377,53 @@ class Router:
         """Called after a complete source read or an explicit revocation."""
         async with self._write():
             row = await self._current(key)
-            now = await self.conn.fetchval("SELECT clock_timestamp()")
-            now_ms = int(now.timestamp() * 1000)
-            _time(as_of_ms, now)
-            prior = row["checked_ms"] or 0
-            if allowed is True and (
-                as_of_ms < prior
-                or (
-                    row["checked_ms"] is not None
-                    and row["visible_until"] is None
-                    and as_of_ms == prior
-                )
-            ):
-                raise ValueError("outdated source snapshot")
-            fresh = allowed is True and as_of_ms >= row["sent_ms"] and as_of_ms + TTL_MS > now_ms
-            until = now + timedelta(milliseconds=as_of_ms + TTL_MS - now_ms) if fresh else None
-            state = await self._state(key) if fresh and not row["conflicted"] else "unknown"
-            due = row["sent_ms"] + 1000 * key.threshold_seconds
-            decision = row["decision_id"]
-            pending = state == "sent" and as_of_ms >= due
-            if pending and not decision:
-                draft = DecisionDraft(
-                    ItemKind.ESCALATION,
-                    f"Review unaccepted {key.path} dispatch {key.dispatch[:92]} (attempt {key.attempt})",
-                    "Decide whether the coordinator should follow up with the assigned worker.",
-                    key.project,
-                    key.milestone,
-                    context={**asdict(key), "sent_ms": row["sent_ms"], "deadline_ms": due},
-                    escalation_reason=EscalationReason.DISPATCH_UNACCEPTED,
-                )
-                item = DecisionInbox().submit(draft, at=now)
-                decision, _ = await DecisionService._insert(
-                    self.conn,
-                    f"dispatch:{key.path}:{key.dispatch}:{key.attempt}",
-                    _snapshot(draft),
-                    item,
-                )
-            await self._visibility(decision, until if pending else None)
-            await self.conn.execute(
-                "UPDATE console_router_attempt SET checked_ms=$5,visible_until=$6,decision_id=$7"
-                + WHERE,
-                *key.key,
-                max(prior, as_of_ms) if allowed is True else now_ms,
-                until,
-                decision,
+            return await self._refresh(key, row, allowed, as_of_ms)
+
+    async def _refresh(self, key, row, allowed, as_of_ms):
+        now = await self.conn.fetchval("SELECT clock_timestamp()")
+        now_ms = int(now.timestamp() * 1000)
+        _time(as_of_ms, now)
+        prior = row["checked_ms"] or 0
+        if allowed is True and (
+            as_of_ms < prior
+            or (
+                row["checked_ms"] is not None and row["visible_until"] is None and as_of_ms == prior
             )
-            return {"state": state}
+        ):
+            raise ValueError("outdated source snapshot")
+        fresh = allowed is True and as_of_ms >= row["sent_ms"] and as_of_ms + TTL_MS > now_ms
+        until = now + timedelta(milliseconds=as_of_ms + TTL_MS - now_ms) if fresh else None
+        state = await self._state(key) if fresh and not row["conflicted"] else "unknown"
+        due = row["sent_ms"] + 1000 * key.threshold_seconds
+        decision = row["decision_id"]
+        pending = state == "sent" and as_of_ms >= due
+        if pending and not decision:
+            draft = DecisionDraft(
+                ItemKind.ESCALATION,
+                f"Review unaccepted {key.path} dispatch {key.dispatch[:92]} (attempt {key.attempt})",
+                "Decide whether the coordinator should follow up with the assigned worker.",
+                key.project,
+                key.milestone,
+                context={**asdict(key), "sent_ms": row["sent_ms"], "deadline_ms": due},
+                escalation_reason=EscalationReason.DISPATCH_UNACCEPTED,
+            )
+            item = DecisionInbox().submit(draft, at=now)
+            decision, _ = await DecisionService._insert(
+                self.conn,
+                f"dispatch:{key.path}:{key.dispatch}:{key.attempt}",
+                _snapshot(draft),
+                item,
+            )
+        await self._visibility(decision, until if pending else None)
+        await self.conn.execute(
+            "UPDATE console_router_attempt SET checked_ms=$5,visible_until=$6,decision_id=$7"
+            + WHERE,
+            *key.key,
+            max(prior, as_of_ms) if allowed is True else now_ms,
+            until,
+            decision,
+        )
+        return {"state": state}
 
     async def read(self, key: Attempt, *, allowed: bool):
         if allowed is not True:
