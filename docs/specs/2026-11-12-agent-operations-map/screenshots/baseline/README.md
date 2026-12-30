@@ -2,9 +2,9 @@
 
 > Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/2026-11-12-agent-operations-map/screenshots/baseline/README.md) for the complete record.
 
-Files: `<page>-<light|dark>-<1440|820|390>.png` (viewports 1440x900, 820x1180, 390x844; viewport-sized, not full page). 72 PNGs.
+Files: `<page>-<light|dark>-<1440|820|390>.png` (viewports 1440x900, 820x1180, 390x844; viewport-sized, not full page). 66 PNGs remain here. The original revision links to the full capture.
 
-Seeded server (SPA, hash routes):
+The historical capture used these server settings.
 `BURST=0 WORK_CENTER=1 RELATED_SEED=1 PR_TRAIL_SEED=1 AGENT_EVOLUTION_SEED=1 PI_ACTIVITY_SEED=1 LLM_SEED=1 CI_OFFLINE=1 python3 tests/playwright/server.py`
 (needs nh3, slack_sdk, etc.; run with a venv outside the repo). Theme set via localStorage `herdr.theme` plus colorScheme.
 

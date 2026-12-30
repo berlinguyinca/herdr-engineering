@@ -3,7 +3,7 @@
 // The same file runs for a before and an after checkout (copy/overlay it, run it from that checkout), so both sides come out of identical code.
 //
 //   node tests/playwright/capture-matrix.mjs --out <dir> [--modes phone,ipad-portrait,ipad-landscape,desktop,local] [--appearance light,dark|light|dark|both]
-//        [--routes all|slug,slug,missions,analytics*] [--jobs 4] [--local-size WxH[@dpr]] [--list] [--include-skipped]
+//        [--routes all|slug,slug,sessions,analytics*] [--jobs 4] [--local-size WxH[@dpr]] [--list] [--include-skipped]
 //
 //   defaults: all five modes x light+dark x all routes. --list prints the plan (and every mode's exact viewport) and captures nothing.
 //
