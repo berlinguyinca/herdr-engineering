@@ -1341,7 +1341,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
                     help="optional Postgres DSN to hydrate the repo from "
                          "durable state on startup (Spec §106)")
     p2.add_argument("--system-graph", action="store_true",
-                    help="opt-in: reflect mission/session/repo/trace lifecycle events "
+                    help="opt-in: reflect organization-visible session/repo/trace lifecycle events "
                          "into the running lineage graph (system-graph spec P2-P4)")
     p2.add_argument("--seed-demo", action="store_true",
                     help="seed a fresh in-memory repo with demo data so the "
@@ -5203,7 +5203,7 @@ def _cmd_cp_web(args) -> int:
             raise SystemExit("fleet config control_plane.lineage_key_scopes: an entry names an operator-role key; operator keys "
                              "are not restricted, so the entry would silently do nothing. Remove it or use a non-operator key")
         lineage_key_scopes = {str(k): v for k, v in raw_scopes.items()}
-    # Opt-in: reflect mission/session/repo/trace lifecycle events into the running
+    # Opt-in: reflect organization-visible session/repo/trace lifecycle events into the running
     # lineage graph (system-graph spec P2-P4). Off by default.
     system_graph = bool(cp.get("system_graph")) or bool(getattr(args, "system_graph", False))
     if args.collab_cognito_group is None:
