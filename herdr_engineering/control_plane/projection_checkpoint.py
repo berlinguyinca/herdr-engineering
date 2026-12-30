@@ -38,6 +38,7 @@ from .stream_policy import CORE_TYPES
 # v9 groups resource usage by recorded session and kind.
 # v10 narrows historical lineage to supported room and workspace scopes.
 PROJECTION_SCHEMA_VERSION = 10
+# NO_STATE_CHANGE: dropped an unused snapshot query column outside inspector event reduction.
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.

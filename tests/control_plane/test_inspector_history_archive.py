@@ -38,7 +38,7 @@ async def _seed(dsn, *, archive=True, move=True, duplicate=False):
                 " payload, source_timestamp, ingest_timestamp) VALUES ($1,$2,$3,'inspector',$4,$4,$5::jsonb,$6,$6)",
                 f"x{n}", n, f"inspector.{kind}", SID, json.dumps(p), _iso(t))
         if archive and move:
-            cols = "event_id, sequence, event_type, entity_type, entity_id, mission_id, session_id, payload," \
+            cols = "event_id, sequence, event_type, entity_type, entity_id, session_id, payload," \
                    " source_timestamp, ingest_timestamp, schema_version, source, source_sequence"
             verb = f"INSERT INTO fabric_events_archive ({cols}, archived_at) SELECT {cols}, now() FROM fabric_events "
             await conn.execute(verb + "WHERE ingest_timestamp < $1", _iso(T0 + ARCHIVED_BEFORE))

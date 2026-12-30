@@ -165,7 +165,7 @@ from herdr_engineering.control_plane.bridge import _rebuild_events  # noqa: E402
 def db_row(ev):
     return {"event_id": f"id-{ev['sequence']}", "schema_version": 1, "source_timestamp": datetime.fromisoformat(ev["source_timestamp"]),
             "ingest_timestamp": datetime.fromisoformat(ev["ingest_timestamp"]), "entity_type": "inspector",
-            "entity_id": ev["entity_id"], "mission_id": None, "session_id": ev["entity_id"], "sequence": ev["sequence"],
+            "entity_id": ev["entity_id"], "session_id": ev["entity_id"], "sequence": ev["sequence"],
             "event_type": ev["event_type"], "payload": json.dumps(ev["payload"])}
 
 

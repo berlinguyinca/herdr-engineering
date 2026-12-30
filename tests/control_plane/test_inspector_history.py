@@ -23,7 +23,7 @@ from tests.control_plane._private_pg import private_postgres
 
 FABRIC = """CREATE TABLE fabric_events (
   event_id text NOT NULL, sequence bigint NOT NULL, event_type text NOT NULL, entity_type text, entity_id text,
-  mission_id text, session_id text, payload jsonb, source_timestamp timestamptz NOT NULL,
+  session_id text, payload jsonb, source_timestamp timestamptz NOT NULL,
   ingest_timestamp timestamptz NOT NULL DEFAULT now(), schema_version integer NOT NULL DEFAULT 1,
   source text, source_sequence bigint);
 CREATE INDEX idx_fabric_events_stream ON fabric_events (entity_type, entity_id, sequence);"""

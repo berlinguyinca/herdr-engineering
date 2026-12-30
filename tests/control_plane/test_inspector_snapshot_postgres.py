@@ -12,11 +12,11 @@ from tests.control_plane._private_pg import private_postgres
 from tests.control_plane.test_inspector_snapshot import LIMITS, T0, canon, store, stream
 
 MIGRATION = Path(__file__).parents[2] / "deploy/control-plane/migrations/0030_inspector_snapshots.sql"
-FABRIC = """CREATE TABLE missions (mission_id text); CREATE TABLE sessions (session_id text);
+FABRIC = """CREATE TABLE sessions (session_id text);
 CREATE TABLE services (service_id text); CREATE TABLE hosts (host_id text);
 CREATE TABLE fabric_events (
   event_id text NOT NULL, sequence bigint NOT NULL, event_type text NOT NULL, entity_type text, entity_id text,
-  mission_id text, session_id text, payload jsonb, source_timestamp timestamptz NOT NULL,
+  session_id text, payload jsonb, source_timestamp timestamptz NOT NULL,
   ingest_timestamp timestamptz NOT NULL DEFAULT now(), schema_version integer NOT NULL DEFAULT 1,
   source text, source_sequence bigint);"""
 
