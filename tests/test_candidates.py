@@ -36,3 +36,14 @@ def test_cleanup_requires_owner_and_token():
                      dev_fabric_close=closed.append, evidence_materializer=materialized.append) is True
     assert 18000 in closed
     assert c.status == "cleaned"
+
+
+def test_comparison_ownership_requires_explicit_fields():
+    import pytest
+
+    with pytest.raises(TypeError):
+        Candidate("candidate", "ambiguous")
+    row = Candidate("candidate", issue_id="org/project#7", worker_session_id="worker").to_dict()
+    assert {k: v for k, v in row.items() if k.endswith("_id")} == {
+        "issue_id": "org/project#7", "worker_session_id": "worker", "machine_id": None, "worktree_id": None,
+    }
