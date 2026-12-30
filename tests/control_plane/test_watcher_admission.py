@@ -143,6 +143,8 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
         assert call("invalid")[0] in (401, 403)
         assert call(viewer)[1]["stopped"] is False
         assert call(viewer, {"stopped": True})[0] == 403
+        if not checkpoints:
+            source._run(source._conn.close())
         assert call(operator, {"stopped": True})[1]["stopped"] is True
         assert call(operator, {"stopped": False, "generation": 1})[0] == 403
         assert call(owner, {"stopped": False, "generation": 0})[0] == 409
@@ -248,3 +250,14 @@ def test_recheck_requires_the_same_live_envelope_and_rejects_revocation(database
         assert not run(gate.current(attempt.attempt_id, replace(rule, policy=policy)))
     assert not run(gate.current(attempt.attempt_id, replace(rule, target="changed")))
     assert not run(gate.current(attempt.attempt_id, replace(rule, limit=1)))
+
+
+@pytest.mark.parametrize("other", [{"agent": "new-agent"}, {"target": "other-launcher"}])
+def test_target_and_agent_limits_are_independent(database, other):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    initial = target(limit=1)
+    policy = replace(initial.policy, scope=pc.Scope(services=("pi-launcher", "other-launcher")))
+    rule = replace(initial, policy=policy)
+    assert run(gate.reserve(rule, "first")).admitted
+    assert run(gate.reserve(replace(rule, **other), "second")).reason == "cap_exhausted"
