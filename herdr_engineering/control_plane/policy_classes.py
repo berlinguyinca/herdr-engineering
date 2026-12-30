@@ -812,9 +812,11 @@ def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyC
         if name in seen:
             raise PolicyClassError(f"{where}.name repeats {name}; class names are unique")
         seen.add(name)
-        scope_raw = entry.get("scope") or {}
+        scope_raw = entry.get("scope", {})
         if not isinstance(scope_raw, Mapping):
             raise PolicyClassError(f"{where}.scope must be a mapping")
+        if any(value is None for value in scope_raw.values()):
+            raise PolicyClassError(f"{where}.scope entries cannot be null")
         if sorted(str(k) for k in set(scope_raw) - _SCOPE_KEYS):
             raise PolicyClassError(f"{where}.scope has an unknown key")
         out.append(
@@ -935,18 +937,23 @@ def propose_from_approval(
     target = approval.get("target")
     if not isinstance(target, Target):
         raise PolicyClassError("approval target must be a Target")
-    if target.name == "*" or target.name.endswith("/*"):
-        raise PolicyClassError(
-            "a wildcard target cannot become a class: approve concrete targets instead"
-        )
     project = _text(approval.get("project"), _NAME, "approval project")
+    milestone = approval.get("milestone")
+    if milestone is not None:
+        _text(milestone, _NAME, "approval milestone")
+    if target.kind == "project" and target.name != project:
+        raise PolicyClassError("project target differs from approval scope")
+    if target.kind == "milestone" and milestone is not None and milestone != target.name:
+        raise PolicyClassError("milestone target differs from approval scope")
     cost = approval.get("cost")
     if cost is None:
         raise PolicyClassError("an approval without a cost estimate cannot set a spend ceiling")
     cost = _amount(cost, "approval cost")
 
     scope_field = _SCOPE_FIELD_FOR[target.kind]
-    seen: set[str] = {target.name}
+    fields = {scope_field: (target.name,)}
+    if milestone is not None:
+        fields["milestones"] = (milestone,)
     action_types: set[str] = {action_type}
     if cost > MAX_CEILING:
         raise PolicyClassError("approval cost exceeds the maximum class ceiling")
@@ -957,6 +964,7 @@ def propose_from_approval(
         if (
             row.get("target") == target
             and row.get("project") == project
+            and row.get("milestone") == milestone
             and row.get("action_type") == action_type
             and row.get("currency", "USD") == approval.get("currency", "USD")
             and row.get("cost") is not None
@@ -967,7 +975,7 @@ def propose_from_approval(
     return ClassProposal(
         name=_proposal_name(action_types, target),
         action_types=tuple(sorted(action_types)),
-        scope=Scope(**{scope_field: tuple(sorted(seen))}),
+        scope=Scope(**fields),
         ceiling=Ceiling(cap=total, currency=approval.get("currency", "USD")),
         window=TimeWindow(seconds=PROPOSAL_WINDOW_SECONDS, started_at=at),
         created_by=_text(approval.get("actor") or "operator", _ACTOR, "proposal created_by"),
@@ -1191,6 +1199,7 @@ def audit_digest(
         if class_name is not None:
             for target in sorted(cell["targets"]):
                 if (class_name, target) not in known:
+                    known.add((class_name, target))
                     anomalies.append(f"first-time target {target} executed inside {class_name}")
     recommendations = _recommend(summaries, caps, now)
     return {

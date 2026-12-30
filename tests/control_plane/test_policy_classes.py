@@ -636,7 +636,9 @@ def test_an_approval_without_a_project_is_refused():
 def test_a_wildcard_target_cannot_be_proposed_as_a_class():
     """A single approval for "everything" would be a standing approval by another name."""
     with pytest.raises(ValueError, match="target"):
-        pc.propose_from_approval(approval(target=pc.Target("host", "acme/*")), history=[], now=T0)
+        pc.Target("host", "acme/*")
+    with pytest.raises(ValueError, match="target"):
+        pc.propose_from_approval(approval(target="host:acme/*"), history=[], now=T0)
 
 
 def test_a_proposal_needs_the_id_of_the_approval_it_comes_from():
@@ -1216,3 +1218,39 @@ def test_database_failure_returns_to_the_card():
                 return cur.fetchone()[0]
 
         assert pc.evaluate([cls()], request(), spend=spend).outcome == pc.FALLBACK
+
+
+@pytest.mark.parametrize("field", ["projects", "milestones", "repos", "hosts", "services"])
+def test_explicit_null_scope_entries_are_invalid(field):
+    raw = {
+        "name": "one",
+        "action_types": ["fleet.read"],
+        "scope": {"repos": ["acme/app"], field: None},
+        "spend_ceiling": 1,
+        "window_seconds": 60,
+        "created_by": "gert",
+        "created_at": T0,
+    }
+    with pytest.raises(pc.PolicyClassError, match="scope"):
+        pc.parse_policy_classes([raw])
+
+
+def test_only_the_approved_milestone_may_affect_a_proposal():
+    proposed = pc.propose_from_approval(
+        approval(milestone="one"),
+        history=[approval(milestone="two", cost=99), approval(milestone="one", cost=2)],
+        now=T0,
+    )
+    assert proposed.scope.milestones == ("one",)
+    assert proposed.ceiling.cap == 2
+
+
+def test_first_time_alert_is_unique_across_projects_for_one_target():
+    rows = [
+        pc.audit_record(
+            pc.evaluate([cls()], request(project=p), spend=charges()), request(project=p)
+        )
+        for p in ("one", "two")
+    ]
+    digest = pc.audit_digest(rows, classes=[cls()], now=T0)
+    assert len([a for a in digest["anomalies"] if "first-time" in a]) == 1
