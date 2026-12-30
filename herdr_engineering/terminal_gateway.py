@@ -63,6 +63,7 @@ from .fabric_access import Identity
 from .native_handover import DestinationChanged, Jobs
 from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
+from .native_review_records import enrich
 from .project_layout import Layout
 from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
 from .terminal_gateway_events import Events
@@ -113,7 +114,7 @@ FEATURES = ("answer", "conversation", "events", "files", "message", "text", "tun
 MAX_QUEUED_CHANGES = 8
 _PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
-         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "native_handover", "review_roots", "worktree_roots", "launch_profiles"}
+         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "native_handover", "review_records", "review_roots", "worktree_roots", "launch_profiles"}
 
 
 def _close_message(reason: str) -> bytes:
@@ -148,6 +149,7 @@ class GatewayConfig:
     worktree_roots: tuple[Path, ...] = ()
     native_report: Path | None = None
     native_handover: bool = False
+    review_records: Path | None = None
     review_roots: tuple[Path, ...] = ()
 
     def lookup(self, ip: str) -> Identity | None:
@@ -205,6 +207,10 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         raise GatewayConfigError("review_roots must list absolute checkout paths")
     if report is not None and not (isinstance(report, str) and Path(report).is_absolute()):
         raise GatewayConfigError("native_report must be an absolute path")
+    records = raw.get("review_records")
+    if records is not None and (not roots or not isinstance(records, str) or not Path(records).is_absolute()
+                                or any(Path(records).resolve().is_relative_to(Path(r).resolve()) for r in roots)):
+        raise GatewayConfigError("review_records must be an absolute path outside the approved checkouts")
     worktrees = raw.get("worktree_roots", [])
     if not isinstance(worktrees, list) or not all(isinstance(r, str) and Path(r).is_absolute() for r in worktrees):
         raise GatewayConfigError("worktree_roots must list absolute checkout paths")
@@ -218,6 +224,7 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     if text["ssh_host"] and (roots or report or launch_profiles or worktrees):
         raise GatewayConfigError("native reports and checkout review require a local gateway")
     return GatewayConfig(
+        review_records=Path(records) if records else None,
         native_handover=native_handover, launch_profiles=launch_profiles, worktree_roots=tuple(map(Path, worktrees)),
         native_report=Path(report) if report else None, review_roots=tuple(map(Path, roots)),
         users=users, control_nodes=nodes, bind=str(bind), port=_number(raw, "port", DEFAULT_PORT, 1024, 65535),
@@ -785,6 +792,8 @@ class Gateway:
         try:
             before = await scope()
             result = await asyncio.to_thread(review_changes, Path(before[1]), self.cfg.review_roots, before[0])
+            root = max((r for r in self.cfg.review_roots if Path(before[1]).resolve().is_relative_to(r)), key=lambda r:len(r.parts))
+            result = await asyncio.to_thread(enrich, result, self.cfg.review_records, request["ident"].user, root)
             if before != await scope():
                 raise web.HTTPConflict()
         except (ValueError, OSError, HerdrError, subprocess.SubprocessError):
