@@ -3,11 +3,13 @@ import copy
 
 import pytest
 
-from herdr_engineering.control_plane.bridge import load_into
+from herdr_engineering.control_plane.bridge import PostgresSource, load_into
 from herdr_engineering.control_plane.ingest import IngestService
 from herdr_engineering.control_plane.project_links import annotate_ci
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from tests.control_plane.test_inspector_write_modes import database as private_database
 
+database = private_database
 SHA = "a" * 40
 OTHER_SHA = "b" * 64
 
@@ -207,3 +209,17 @@ def test_scheme_less_qualified_run_link_on_internal_forge():
     view["repos"][0]["forge_url"] = "https://git/owner/app"
     view["pipelines"]["1"][0]["forge_url"] = "git/owner/app/commit/" + SHA
     assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id": "s"}]
+
+
+def test_retained_session_forge_checked_on_commit_only_update(database):
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink)
+    ingest = IngestService(repo)
+    ingest.ingest(event("session", "s", {"repo_url": "https://git/owner/app", "commit_sha": SHA}))
+    with pytest.raises(ValueError, match="repository"):
+        ingest.ingest(event("session", "s", {"forge_host": "other.test", "commit_sha": OTHER_SHA}))
+    restarted = ControlPlaneRepo()
+    load_into(restarted, PostgresSource(conn, run=run))
+    for projection in (repo, restarted):
+        assert projection.get_session("s")["commit_sha"] == SHA
+        assert projection.get_session("s")["repository_id"] == "git/owner/app"
