@@ -5126,6 +5126,8 @@ class AssistantService:
                 self.store.audit_record(tenant_id=run.tenant_id, user_id=run.user_id, actor=run.user_id,
                                         action="assistant.delegation.routed", subject_id=run.run_id,
                                         detail=f"{routed['target']}: {'; '.join(routed['reasons'])}"[:300])
+            if tool_id == "propose_handoff" and args.get("target_system") in (None, ""):
+                args = {**args, "target_system": "pi"}
             target_field = {
                 "browse": "url", "run_shell": "command",
                 "connector_request": "connector_id", "delegate": "target_system",

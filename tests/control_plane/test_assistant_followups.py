@@ -1023,3 +1023,11 @@ def test_f2_the_head_anchors_truncation_and_bad_key_files_stop_startup(tmp_path)
     short.write_bytes(b"tiny")
     with pytest.raises(ValueError, match="at least 16"):
         AssistantService(config=cfg(short))
+
+
+def test_blank_handoff_target_uses_the_pi_grant_before_authorization():
+    svc, run, _ = build()
+    grant(svc, run, "propose_handoff", "pi")
+    propose(svc, run, "propose_handoff", {"title": "Fix", "task": "Repair", "target_system": ""})
+    (proposal,) = svc.store.proposals.values()
+    assert proposal.payload["target_system"] == "pi"

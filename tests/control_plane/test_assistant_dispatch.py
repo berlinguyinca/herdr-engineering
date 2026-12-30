@@ -410,3 +410,22 @@ def test_interrupted_retired_dispatch_recovers_existing_handoff_only(world):
     assert d.status == "succeeded"
     assert len(handoffs(h)) == 1
     assert d not in svc.list_delegations(tenant_id=d.tenant_id, user_id=d.user_id)
+
+
+def test_retired_delegations_resolve_runtime_only_for_existing_external_tasks(world):
+    from herdr_engineering.assistant_pi_delegate import (
+        HcnPiTaskTransport,
+        PiSecretaryBinding,
+        PiSecretaryDelegationAdapter,
+    )
+
+    h, svc, _ = world
+    d = approved_delegation(h, svc)
+    d.kind = "obsolete_producer"
+    d.target_system = "pi-secretary"
+    svc.config["delegation"] = {"binding_scope": {"tenant_id": d.tenant_id, "user_id": d.user_id}}
+    adapter = PiSecretaryDelegationAdapter(PiSecretaryBinding("room", "agent"), HcnPiTaskTransport(h, "agent"))
+    svc.delegation_adapter = adapter
+    assert svc._delegation_adapter_for(d) is None
+    d.external_id = "existing"
+    assert svc._delegation_adapter_for(d) is adapter
