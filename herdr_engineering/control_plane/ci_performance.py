@@ -149,7 +149,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
     by_run = defaultdict(list)
     for row in pipelines:
         by_run[(row.get('repository'), row.get('run_number'))].append(row)
-    identity_fields = ('provider_repo_id', 'provider_url', 'repository_id', 'forge_host',
+    identity_fields = ('provider_repo_id', 'provider_url', 'repository_id', 'repository_id_format', 'forge_host',
                        'project_id', 'revision', 'related_sessions', 'repository_identity_conflict')
     samples = []
     for original in records:
