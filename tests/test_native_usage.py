@@ -321,3 +321,15 @@ def test_ingested_usage_alias_and_numeric_request_ids_are_local_to_their_row():
             {"id": "agent", "kind": "agent", "authenticated_by": "api_key"},
         )
     assert account_report(repo, [RULE], PRICES, as_of=NOW)[0]["days"][0]["input"] == 9
+
+
+def test_overflow_does_not_discard_an_independent_account():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    other = dict(RULE, account="Personal", key_id="other-key")
+    for value in (2**62, 2**62):
+        repo.record_token_usage("garden", "sample", value, 1, key_id="private-id")
+    repo.record_token_usage("garden", "sample", 42, 6, key_id="other-key")
+    report = {r["account"]: r for r in account_report(repo, [RULE, other], PRICES, as_of=NOW)}
+    assert report["Personal"]["days"][0]["input"] == 42
+    assert report["Work"]["days"][0]["estimated_usd"] is None
+    assert 0 < report["Work"]["days"][0]["input"] < 2**63

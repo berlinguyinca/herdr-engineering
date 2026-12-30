@@ -35,3 +35,7 @@ Use a directory owned by the service user with mode 0700. The owner must equal t
 Each entry maps one exact project, source and key identifier. Supported sources are llm-proxy and llm-gateway. Avoid mapping two sources for the same requests. Shared display aliases combine their scopes. Prices use USD per million tokens. Days with missing rates remain unpriced. The 30-day view can be partial when raw event retention is shorter. Hourly totals lack the account identifier and cannot safely be assigned to a particular account. Unknown token counts contribute no tokens to the displayed lower bound and make the affected day unpriced. Optional session_remaining_percent and weekly_remaining_percent are operator estimates. Omit them when unavailable. The sweep timestamp describes the report, not a live quota lookup.
 
 The projection reads token events on the normal maintenance sweep. No device receives admin access, the operator mapping or raw token events. Verify with an isolated local control-plane repository and a temporary gateway before enabling on any shared host.
+
+Each daily count saturates at the largest signed 64-bit integer. Treat that
+value as a lower bound. Overflow makes the affected day unpriced and leaves
+other accounts independent.

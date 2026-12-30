@@ -77,7 +77,10 @@ def account_report(
         for direction in ("input", "output"):
             count = tokens[direction]
             if type(count) is int and 0 <= count < 2**63:
-                cell[direction] += count
+                total = cell[direction] + count
+                if total >= 2**63:
+                    cell["estimated_usd"] = None
+                cell[direction] = min(total, 2**63 - 1)
             else:
                 cell["estimated_usd"] = None
         if data.get("schema") == 2 and data.get("usage_known") is not True:
