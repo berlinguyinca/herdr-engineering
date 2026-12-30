@@ -140,3 +140,16 @@ def test_unknown_journal_metadata_prevents_removal(connection):
         call(conn.execute(f"UPDATE {table} SET extra_context='keep'"))
     assert call(run_batch(conn, replace(ACTIVE, dry_run=True))) == 0
     assert call(run_batch(conn, ACTIVE)) == 0
+
+
+def test_json_null_metadata_is_distinct_from_sql_null(connection):
+    conn, call = connection
+    call(prepare(conn))
+    assert call(SnapshotWriter(InspectorStore, settle=0, tables=True).tick(conn)).startswith("written")
+    for table in ("fabric_events", "fabric_events_archive"):
+        call(conn.execute(f'ALTER TABLE {table} ADD COLUMN "extra context" jsonb'))
+    assert call(run_batch(conn, replace(ACTIVE, dry_run=True))) == 1
+    for table in ("fabric_events", "fabric_events_archive"):
+        call(conn.execute(f"""UPDATE {table} SET "extra context"='null'::jsonb"""))
+    assert call(run_batch(conn, replace(ACTIVE, dry_run=True))) == 0
+    assert call(run_batch(conn, ACTIVE)) == 0

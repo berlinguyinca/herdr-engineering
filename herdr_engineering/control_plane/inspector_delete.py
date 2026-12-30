@@ -6,11 +6,14 @@ from dataclasses import dataclass
 
 from asyncpg import Connection
 
-from .events import V2_COLUMNS
 from .inspector_backfill import _TYPES
 from .inspector_snapshot import decode, matches_basis, table_count
 
-_METADATA = ", ".join("j." + name for name in V2_COLUMNS if name != "actor")
+_REPRESENTED = (
+    "event_id", "sequence", "event_type", "entity_type", "entity_id", "session_id",
+    "payload", "source_timestamp", "ingest_timestamp", "schema_version", "actor",
+    "archived_at", "projection_position", "recovery_instance",
+)
 _SOURCES = ("fabric_events", "fabric_events_archive")
 
 
@@ -77,6 +80,17 @@ async def run_batch(conn: Connection, cfg: DeleteConfig) -> int:
         await conn.execute("SELECT pg_advisory_xact_lock(770084312)")
         cutoff, watermark = await _evidence(conn)
         for source in _SOURCES:
+            # Hold the relation definition through deletion. PostgreSQL quotes
+            # identifiers, including future columns. Check SQL NULL directly
+            # so that an explicit JSON null still counts as stored metadata.
+            await conn.execute(f"LOCK TABLE {source} IN ACCESS SHARE MODE")
+            metadata = await conn.fetchval(
+                """SELECT coalesce(string_agg(format('j.%I IS NULL', attname), ' AND '), 'TRUE')
+                   FROM pg_catalog.pg_attribute
+                   WHERE attrelid=$1::text::regclass AND attnum>0 AND NOT attisdropped
+                     AND attname::text <> ALL($2::text[])""",
+                source, _REPRESENTED,
+            )
             # Recheck every replay field. Never remove preferences, envelopes,
             # unsampled differences or rows represented only by an old rollup.
             candidates = f"""
@@ -88,14 +102,8 @@ async def run_batch(conn: Connection, cfg: DeleteConfig) -> int:
                     AND j.event_type='inspector.'||d.event_kind
                 JOIN rollup_seen s ON s.actor_id=d.actor_id AND s.event_id=d.event_id
                 WHERE j.entity_type='inspector' AND j.event_type=ANY($1::text[])
-                    AND j.schema_version=1 AND j.trace_id IS NULL
-                    AND jsonb_strip_nulls(to_jsonb(j) - ARRAY[
-                        'event_id','sequence','event_type','entity_type','entity_id','session_id',
-                        'payload','source_timestamp','ingest_timestamp','schema_version','actor',
-                        'archived_at','projection_position','recovery_instance'
-                    ]::text[]) = '{{}}'::jsonb
+                    AND j.schema_version=1 AND ({metadata})
                     AND (j.session_id IS NULL OR j.session_id=d.session_id)
-                    AND num_nonnulls({_METADATA})=0
                     AND (j.actor IS NULL OR j.actor=jsonb_build_object('id',d.actor_id))
                     AND j.sequence <= $2 AND j.ingest_timestamp < $3
                 ORDER BY j.sequence,j.event_id LIMIT $4
