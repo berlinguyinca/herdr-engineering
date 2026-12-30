@@ -24,7 +24,7 @@ handoffs. It does not authorize any action.
 Use session, host and handoff events on the existing authenticated
 `/api/v1/events/stream` as refresh hints. Fetch a new snapshot after a
 reconnect. The sections are sampled separately. They do not form an
-atomic cross-service transaction. Watcher health, per-account quotas and
+atomic cross-service transaction. Target health probes, per-account quotas and
 remediation actions require separate integrations.
 
 Session freshness uses retained session reports. A command receipt cannot
@@ -32,3 +32,22 @@ refresh the reported state. If compaction removed the last report, the state
 stays unconfirmed until another report arrives. The coordination section's
 `lineage_status` indicates whether the caller-visible Pi handoff history is
 available, truncated or unavailable. A missing link is inconclusive.
+
+## Watcher admission
+
+The authenticated board includes `health.watchers`. Viewers see availability,
+the stop state and control generation. Only operators can see target summaries.
+A missing database or unavailable reader produces `available: false` and
+`stopped: null`. Do not infer permission or service health from that response.
+
+Each target includes the last recorded attempt limit, its rolling window in
+seconds and the count in that window. Receipts written before migration 0076
+have unknown limits. A separate agent cap, class suspension or spend ceiling
+may prevent another attempt even when a target has room.
+
+A trusted, in-process watcher passes the server broadcast callback as
+`WatcherGate(conn, notify=server._broadcast)`. Refresh after an operator-only
+`WatcherStatusChanged` hint or a `WatcherAdmissionChanged` stop event.
+The hint contains no target or log content. Reconnects, out-of-process writers
+and lost hints require a new snapshot. A settled attempt alone does not
+establish that the host recovered.

@@ -140,3 +140,27 @@ revision and the observed confirmation behavior before marking a voice action av
 
 Changing or removing `policy_class_owner` requires a control-plane restart.
 The previous owner retains authority until the running server restarts.
+
+## Remediation decisions
+
+The watcher checks the registered class both at admission and before work.
+An unregistered grant, a suspended or revoked class, and a changed envelope
+all stop the next action. Class writes and admission checks coordinate in
+PostgreSQL. A policy change cannot recall an external side effect already sent.
+
+A target reaching its rolling cap or failing twice with the same code creates
+one nonurgent remediation decision in the same transaction as the pause.
+Review the interruption and its recorded reason. Routine admissions remain
+in the audit ledger. Resolving the card alone never resumes a paused target.
+
+Operators can read `GET /api/v1/watchers/status` for up to 100 targets.
+The 24-hour total is separate from the last admitted limit and rolling
+attempt count. Earlier receipts show an unknown limit. Check the
+[board access rules](console-boards.md) for stop state and refresh behavior. A settled command does not
+certify target health. A lapsed, unfinished attempt stays unknown.
+
+`GET /api/v1/watchers/weekly` summarizes settled attempts admitted over
+the last seven days. Compare successful and failed settlements separately
+from estimated spend. Cost is the amount reserved at admission, never an
+invoice. A report with incomplete or inconsistent class history or more than 5,000 rows
+reports unavailable instead of silently dropping observations.

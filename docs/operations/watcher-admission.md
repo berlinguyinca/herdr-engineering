@@ -45,6 +45,7 @@ Do not accept a client-supplied policy or attempt count.
    beyond the rolling limit opens a single escalation for that target.
    A pending escalation prevents further admission.
 
-The escalation table is a local record. Delivery to a GitHub tracker and the
-operator inbox, and release of a resolved escalation, require separate
+Each escalation adds one decision to the operator inbox in the same
+transaction. Resolving that decision does not resume the target. Delivery to
+a GitHub tracker and release of a resolved escalation require separate
 integration. No automatic external notifications are sent.

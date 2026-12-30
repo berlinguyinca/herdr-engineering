@@ -39,7 +39,7 @@ def test_parallel_cap_survives_new_clients_and_replays(database, limit, price, a
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     dsn = f"postgresql://t@/postgres?host={socket}"
-    rule = target(limit=limit, price=price)
+    rule = approved(database, limit=limit, price=price)
 
     async def attempt(n):
         client = await asyncpg.connect(
@@ -65,7 +65,7 @@ def test_parallel_cap_survives_new_clients_and_replays(database, limit, price, a
 
 def test_stop_revokes_existing_authority_and_release_never_restores_it(database):
     _, conn, run = database
-    rule = target()
+    rule = approved(database)
     gate = WatcherGate(conn)
     attempt = run(gate.reserve(rule, "before"))
     assert attempt.admitted and run(gate.current(attempt.attempt_id, rule))
@@ -82,7 +82,7 @@ def test_stop_revokes_existing_authority_and_release_never_restores_it(database)
 def test_policy_bound_spend_and_repeated_failure_are_not_bypassed(database):
     _, conn, run = database
     gate = WatcherGate(conn)
-    rule = target(limit=10, price=4)
+    rule = approved(database, limit=10, price=4)
     assert run(gate.reserve(replace(rule, project="other"), "wrong")).reason == "outside_policy"
     assert (
         run(gate.reserve(replace(rule, action=Action.REQUEUE_JOB), "wrong-action")).reason
@@ -135,9 +135,9 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
     thread.start()
     server.wait_until_ready()
 
-    def call(key, body=None):
+    def call(key, body=None, path="stop"):
         request = Request(
-            f"http://127.0.0.1:{server.port}/api/v1/watchers/stop",
+            f"http://127.0.0.1:{server.port}/api/v1/watchers/{path}",
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Content-Type": "application/json", "X-API-Key": key},
         )
@@ -150,6 +150,41 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
     try:
         assert call("invalid")[0] in (401, 403)
         assert call(viewer)[1]["stopped"] is False
+        for report in ("weekly", "status"):
+            assert call(viewer, path=report)[0] == 403
+            assert call(ingest, path=report)[0] == 403
+            assert call(operator, path=report)[0] == 200
+            assert call(operator, {}, path=report)[0] == 404
+        assert call(operator, path="weekly")[1]["classes"] == []
+        assert call(operator, path="status")[1]["targets"] == []
+
+        def board(key):
+            request = Request(
+                f"http://127.0.0.1:{server.port}/api/v1/boards", headers={"X-API-Key": key}
+            )
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)["health"]["watchers"]
+
+        assert board(viewer)["stopped"] is False
+        assert "targets" not in board(viewer)
+        rule = approved(database)
+        gate = WatcherGate(conn, notify=server._broadcast)
+        stream_url = f"http://127.0.0.1:{server.port}/api/v1/events/stream"
+        with urlopen(Request(stream_url, headers={"X-API-Key": operator}), timeout=5) as stream:
+            assert b"StreamConnected" in stream.readline()
+            stream.readline()
+            held = run(gate.reserve(rule, "from-board"))
+            assert b"WatcherStatusChanged" in stream.readline()
+            stream.readline()
+            [target_row] = board(operator)["targets"]
+            assert target_row["state"] == "fixing"
+            assert target_row["limit"] == 3 and target_row["window_seconds"] == 21600
+            assert target_row["attempts_in_window"] == 1
+            run(gate.finish(held.attempt_id))
+            assert b"WatcherStatusChanged" in stream.readline()
+            assert board(operator)["targets"][0]["state"] == "settled"
+            assert "pi-launcher" not in json.dumps(board(viewer))
+
         assert call(viewer, {"stopped": True})[0] == 403
         if not checkpoints:
             source._run(source._conn.close())
@@ -181,7 +216,7 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
 def test_repeat_stops_unfinished_work_and_fails_closed_for_actor_changes(database):
     _, conn, run = database
     gate = WatcherGate(conn)
-    rule = target(limit=5)
+    rule = approved(database, limit=5)
     rows = [run(gate.reserve(rule, f"incident-{n}")) for n in range(3)]
     for row in rows[:2]:
         run(gate.finish(row.attempt_id, failure_code="same"))
@@ -214,7 +249,7 @@ def test_invalid_envelope_is_never_an_unbounded_default(patch):
 def test_no_charge_for_replay_and_expired_window_allows_a_new_attempt(database):
     _, conn, run = database
     gate = WatcherGate(conn)
-    rule = target(limit=1)
+    rule = approved(database, limit=1)
     first = run(gate.reserve(rule, "same"))
     assert run(gate.reserve(rule, "same")).reason == "duplicate"
     run(
@@ -230,7 +265,7 @@ def test_no_charge_for_replay_and_expired_window_allows_a_new_attempt(database):
 
 def test_denied_operation_cannot_escalate_a_full_cap(database):
     _, conn, run = database
-    rule = target(limit=1)
+    rule = approved(database, limit=1)
     gate = WatcherGate(conn)
     admitted = run(gate.reserve(rule, "valid"))
     assert run(gate.reserve(replace(rule, project="wrong"), "wrong")).reason == "outside_policy"
@@ -242,7 +277,7 @@ def test_an_older_database_snapshot_never_proves_current_permission(database):
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     stop = WatcherGate(conn)
-    rule = target()
+    rule = approved(database)
     row = run(stop.reserve(rule, "snapshot"))
 
     async def race():
@@ -262,7 +297,7 @@ def test_an_older_database_snapshot_never_proves_current_permission(database):
 def test_recheck_requires_the_same_live_envelope_and_rejects_revocation(database):
     _, conn, run = database
     gate = WatcherGate(conn)
-    rule = target()
+    rule = approved(database)
     attempt = run(gate.reserve(rule, "policy-recheck"))
     assert run(gate.current(attempt.attempt_id, rule))
     for state in (pc.STATE_SUSPENDED, pc.STATE_REVOKED):
@@ -276,9 +311,7 @@ def test_recheck_requires_the_same_live_envelope_and_rejects_revocation(database
 def test_target_and_agent_limits_are_independent(database, other):
     _, conn, run = database
     gate = WatcherGate(conn)
-    initial = target(limit=1)
-    policy = replace(initial.policy, scope=pc.Scope(services=("pi-launcher", "other-launcher")))
-    rule = replace(initial, policy=policy)
+    rule = approved(database, limit=1, services=("pi-launcher", "other-launcher"))
     assert run(gate.reserve(rule, "first")).admitted
     assert run(gate.reserve(replace(rule, **other), "second")).reason == "cap_exhausted"
 
@@ -298,7 +331,7 @@ def test_each_stop_requires_a_fresh_release(database):
 def test_settlement_order_survives_wall_clock_changes(database):
     _, conn, run = database
     gate = WatcherGate(conn)
-    rule = target()
+    rule = approved(database)
     success = run(gate.reserve(rule, "successful"))
     run(gate.finish(success.attempt_id))
     run(conn.execute("UPDATE watcher_attempt SET finished_at=finished_at+interval '1 day'"))
@@ -313,7 +346,7 @@ def test_mutations_cannot_report_success_inside_an_outer_transaction(database):
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     gate = WatcherGate(conn)
-    row = run(gate.reserve(target(), "before"))
+    row = run(gate.reserve(approved(database), "before"))
 
     async def check():
         client = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
@@ -329,3 +362,21 @@ def test_mutations_cannot_report_success_inside_an_outer_transaction(database):
             await client.close()
 
     run(check())
+
+
+def approved(database, *, limit=3, price=1, services=("pi-launcher",)):
+    from herdr_engineering.control_plane.class_lifecycle import _operation, load_class
+
+    _, conn, run = database
+    policy = {
+        "name": "restart-local",
+        "action_types": ["restart_session"],
+        "scope": {"services": list(services)},
+        "window_seconds": 3600,
+        "spend_ceiling": 10,
+        "currency": "USD",
+        "project": "agar",
+    }
+    run(_operation(conn, "propose", "restart-local", "proposer", policy))
+    run(_operation(conn, "approve", "restart-local", "owner", {"version": 1, "confirmed": True}))
+    return replace(target(limit=limit, price=price), policy=run(load_class(conn, "restart-local")))

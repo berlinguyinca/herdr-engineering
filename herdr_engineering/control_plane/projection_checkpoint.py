@@ -37,6 +37,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5
+# NO_STATE_CHANGE: the weekly remediation report folds watcher receipts from SQL on request. Replay never calls it.
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: weekly history reads journal columns without changing replay or checkpoint state.
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.

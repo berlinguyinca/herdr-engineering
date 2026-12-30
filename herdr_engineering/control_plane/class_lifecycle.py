@@ -89,6 +89,8 @@ def _view(policy, version, at):
 
 async def load_class(conn, name):
     """Call inside an admission transaction. A missing policy never confers authority."""
+    if conn.is_in_transaction():
+        await conn.execute("SELECT pg_advisory_xact_lock_shared($1,$2)", 127849, 1256)
     rows = await conn.fetch(
         "SELECT * FROM console_policy_change WHERE tenant_id=$1 AND name=$2 ORDER BY version",
         TENANT,
