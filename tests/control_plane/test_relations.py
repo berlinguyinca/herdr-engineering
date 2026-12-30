@@ -618,3 +618,24 @@ def test_missing_commit_metadata_does_not_conflict_with_direct_pull_ref():
     repo.upsert_pull_request("p", repository="github.com/org/app", number=7)
     assert _ids(relations.related(repo, "pr", "p"), "ci") == {"7:1"}
     assert _ids(relations.related(repo, "ci", "7:1"), "pr") == {"p"}
+
+
+@pytest.mark.parametrize(
+    "slug, details",
+    [
+        (
+            "github.com/org/app",
+            {"repository": "org/app", "forge_url": "https://github.com/org/app/commit/" + "a" * 40},
+        ),
+        (
+            "gitlab.com/team.dev/sub/app",
+            {"repository": "team.dev/sub/app", "forge_host": "gitlab.com", "revision": "a" * 40},
+        ),
+    ],
+)
+def test_provider_identity_evidence_is_sufficient_for_session_links(slug, details):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id=slug, commit_sha="a" * 40)
+    repo.observe_ci_pipeline({"provider_repo_id": 7, "run_number": 1, **details})
+    assert _ids(relations.related(repo, "session", "s"), "ci") == {"7:1"}
+    assert _ids(relations.related(repo, "ci", "7:1"), "agents") == {"s"}

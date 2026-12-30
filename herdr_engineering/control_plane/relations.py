@@ -163,6 +163,8 @@ def _run_context(row):
                     commits and commits != {ref.lower()}
                 ):
                     run["commit_identity_conflict"] = True
+                elif not commits:
+                    run["commit_sha"] = ref.lower()
             elif not re.fullmatch("[1-9][0-9]{0,9}", ref) or (numbers and numbers != {int(ref)}):
                 run["repository_identity_conflict"] = True
             else:
@@ -205,7 +207,12 @@ def _run_context(row):
                     and raw.rstrip("/").count("/") >= 2
                 ):
                     raw = "https://" + raw
-                elif not project_links.canonical_repository(raw):
+                elif (
+                    key == "repository"
+                    and row.get("forge_host")
+                    and not (link or transport or qualified)
+                    and not raw.lower().startswith(origin.lower() + "/")
+                ) or not project_links.canonical_repository(raw):
                     raw = relative
             resolved = project_links.canonical_repository(raw)
             if (
