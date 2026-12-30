@@ -436,3 +436,11 @@ def test_nonfinite_money_is_rejected(value):
         project(budget=value)
     with pytest.raises(pt.TimelineError):
         session("s", spend=value)
+
+
+def test_budget_equality_at_currency_precision():
+    result = rollup(
+        project=project(budget=0.30), sessions=(session("a", spend=0.1), session("b", spend=0.2))
+    )
+    assert result.spend == 0.3
+    assert result.over_budget is False

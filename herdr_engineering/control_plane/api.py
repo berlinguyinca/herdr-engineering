@@ -3695,7 +3695,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _api_get(self, parts, resource):
             r = server.repo
             if resource in ("projects", "timeline"):
-                if not self._valid_api_key() or self._role() not in ("viewer", "operator"):
+                if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
+                        or self._role() not in ("viewer", "operator")):
                     return self._json({"error": "authenticated planning access required"}, 403)
                 return self._json(server.planning.read(parts[3:], self.path))
             if resource == "fabric" and len(parts) == 5 and parts[4] == "services":

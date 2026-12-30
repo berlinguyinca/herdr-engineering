@@ -20,7 +20,7 @@ database = private_db
 
 
 @pytest.fixture
-def planning(database):
+def planning(database, request):
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     dsn = f"postgresql://t@/postgres?host={socket}"
@@ -30,7 +30,12 @@ def planning(database):
     load_into(repo, source)
     key = secrets.token_hex(32)
     prices = usage_prices_config({"prices": [{"model": "metered", "input": 1, "output": 2}]})
-    server = ControlPlaneServer(repo, api_key=key, host="127.0.0.1", port=0, usage_prices=prices)
+    config = (
+        {"ci_fix": {"enabled": True, "hosts": ["test"], "agent_api_key": key}}
+        if getattr(request, "param", "") == "runner"
+        else {"api_key": key}
+    )
+    server = ControlPlaneServer(repo, host="127.0.0.1", port=0, usage_prices=prices, **config)
     thread = threading.Thread(target=server.serve, daemon=True)
     thread.start()
     server.wait_until_ready()
@@ -137,3 +142,27 @@ def test_no_raw_storage_details_on_unavailable_usage(planning):
     status, body = read("projects")
     assert status == 503
     assert "llm_usage_hourly" not in str(body)
+
+
+@pytest.mark.parametrize("planning", ["runner"], indirect=True)
+def test_runner_authority_cannot_read_planning_on_an_open_listener(planning):
+    read, *_ = planning
+    for endpoint in ("projects", "timeline", "projects/agar"):
+        assert read(endpoint)[0] == 403
+
+
+def test_pending_link_keeps_failure_evidence_and_unknown_cost(planning):
+    read, conn, run, repo = planning
+    run(
+        conn.execute("""INSERT INTO console_session_link(tenant_id,project_id,milestone_id,session_id,judge_failed)
+                        VALUES ('dev-fleet','agar','enrollment','s1',false),
+                               ('dev-fleet','agar','enrollment','missing',true)""")
+    )
+    repo.upsert_session("s1", host_id="h", status="working")
+    repo.record_token_usage("agar", "metered", 1000000, 0, session_id="s1")
+    result = read("projects/agar")[1]
+    assert result["spend"] is None
+    assert result["status"] == "at_risk"
+    assert result["judge_failed_session_ids"] == ["missing"]
+    m = next(m for m in result["milestones"] if m["milestone_id"] == "enrollment")
+    assert next(s for s in m["sessions"] if s["session_id"] == "missing")["href"] is None

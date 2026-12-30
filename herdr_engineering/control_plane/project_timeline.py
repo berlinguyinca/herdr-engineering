@@ -25,6 +25,7 @@ class MilestoneState(StrEnum):
 
 
 class SessionState(StrEnum):
+    UNKNOWN = "unknown"
     ACTIVE = "active"
     BLOCKED = "blocked"
     DONE = "done"
@@ -242,7 +243,8 @@ def rollup_project(
     status = project.status_override or derived
 
     amounts = [s.spend for s in my_sessions if s.spend is not None]
-    spend = math.fsum(amounts) if len(amounts) == len(my_sessions) and amounts else None
+    # Match the pricing engine and compare in millionths of one USD.
+    spend = round(math.fsum(amounts), 6) if len(amounts) == len(my_sessions) and amounts else None
     last_event = max(
         (s.last_event_at for s in my_sessions if s.last_event_at is not None), default=None
     )

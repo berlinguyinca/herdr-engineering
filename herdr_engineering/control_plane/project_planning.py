@@ -40,7 +40,9 @@ def _session_state(row):
         return pt.SessionState.BLOCKED
     if state in ("active", "working", "running", "waiting"):
         return pt.SessionState.ACTIVE
-    return pt.SessionState.DONE
+    if state in ("complete", "completed", "done", "stopped", "failed"):
+        return pt.SessionState.DONE
+    return pt.SessionState.UNKNOWN
 
 
 def _stamp(value):
@@ -113,9 +115,7 @@ class PlanningBoard:
             with self.repo._event_lock:
                 for link in links:
                     sid = link["session_id"]
-                    record = self.repo._sessions.get(sid)
-                    if record is None:
-                        continue
+                    record = self.repo._sessions.get(sid) or {}
                     sessions.append(
                         pt.Session(
                             TENANT,
@@ -132,7 +132,7 @@ class PlanningBoard:
                         "session_id": sid,
                         "host_id": record.get("host_id"),
                         "pane_id": record.get("pane_id"),
-                        "href": "#/herd/session/" + quote(sid, safe=""),
+                        "href": "#/herd/session/" + quote(sid, safe="") if record else None,
                     }
             roots = [
                 pt.Project(
