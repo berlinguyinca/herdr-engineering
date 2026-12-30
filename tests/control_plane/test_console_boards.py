@@ -131,3 +131,16 @@ def test_board_includes_authorized_pi_lineage(planning):  # noqa: F811
     feed.node("handoff:open", state="acknowledged", attrs={"from_session_id": "session:a"})
     [row] = read("boards")[1]["coordination"]["items"]
     assert row["handoff"] == {"id": "handoff:open", "state": "accepted", "role": "source"}
+
+
+def test_terminal_status_needs_a_valid_report_even_after_compaction():
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    repo = ControlPlaneRepo()
+    registry = HandoffRegistry(repo)
+    repo.upsert_session("s", status="failed")
+    now = repo._now()
+    assert coordination(repo, registry, now + 86400)["items"][0]["state"] == "dead"
+    assert coordination(repo, registry, now - 600)["items"][0]["state"] == "unconfirmed"
+    repo._events[("session", "s")].clear()
+    assert coordination(repo, registry, now)["items"][0]["state"] == "unconfirmed"

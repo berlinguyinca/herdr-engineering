@@ -72,8 +72,8 @@ def _session(record, now, stream):
     updated = _age(report.get("ingest_timestamp"), now) if report else None
     status = (_text(record.get("status")) or "").strip().lower().replace("-", "_").replace(" ", "_")
     state = _STATES.get(status, "unconfirmed")
-    if state not in {"dead", "finished", "stopped"} and (
-        updated is None or updated > STALE_SECONDS
+    if updated is None or (
+        state not in {"dead", "finished", "stopped"} and updated > STALE_SECONDS
     ):
         state = "unconfirmed"
     return {
