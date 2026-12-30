@@ -531,7 +531,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     // A partial page can lose all previous event IDs just like a full page.
     if (!states.activity?.loaded) return false;
     const previous = new Set(records(data.events).map(e=>e.event_id).filter(Boolean));
-    return previous.size > 0 && !records(events).some(e=>previous.has(e.event_id));
+    return (previous.size > 0 || events.length > 0) && !records(events).some(e=>previous.has(e.event_id));
   }
   const terminalEvents = new Set();
   const pendingEvents = new Set();
