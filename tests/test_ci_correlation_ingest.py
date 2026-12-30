@@ -373,3 +373,17 @@ def test_stored_session_paths_are_not_decoded_or_stripped_twice():
             inputs = {"cache_groups":[],"alerts":[],"execution_trends":[dict(run,samples=[run])]}
             trend = annotate_performance(inputs,repo,view["repos"],{})["execution_trends"][0]
             assert trend["related_sessions"] == trend["samples"][0]["related_sessions"] == expected
+
+
+def test_relative_inventory_paths_preserve_nondefault_clone_authority():
+    repo = ControlPlaneRepo()
+    source = "ssh://git@git:443/owner/app.git"
+    IngestService(repo).ingest(event("session","s",{"clone_url":source,"commit_sha":SHA}))
+    for path in (None, "/owner/app/commit/" + SHA):
+        view = ci_view()
+        view["repos"][0] = {"id":1,"repository":"owner/app","clone_url":source}
+        view["pipelines"]["1"][0]["forge_url"] = path
+        for _ in range(2):
+            view = annotate_ci(view,repo)
+            assert view["repos"][0]["repository_id"] == "git:443/owner/app"
+            assert view["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]

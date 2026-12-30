@@ -93,6 +93,23 @@ def _origin(host):
     return authority.split("/",1)[0] if authority else None
 
 
+def _anchored_origin(host, anchor):
+    # Inventory authorities have already applied the transport's default
+    # port. Reapplying HTTPS defaults changes the origin of an SSH clone.
+    if anchor and isinstance(host, str) and host.lower() == anchor.split("/",1)[0]:
+        return host.lower()
+    return _origin(host)
+
+
+def _resolved_path(value, raw, host, anchor):
+    normalized = canonical_repository(value, forge_host=host)
+    if (normalized and anchor and isinstance(raw,str) and "://" not in raw and "@" not in raw
+            and not raw.strip().startswith("//") and host == anchor.split("/",1)[0]
+            and normalized.split("/",1)[0] == _origin(host)):
+        return host + "/" + normalized.split("/",1)[1]
+    return normalized
+
+
 def _forge_link(value, host, identity=None):
     """Resolve web links without treating a dotted repository owner as a host."""
     if not isinstance(value, str):
@@ -158,8 +175,8 @@ def _identities(record, *, inventory=None):
     if transports:
         anchors = transports
     anchor = inventory or (next(iter(anchors)) if len(anchors) == 1 else None)
-    if anchor and not host:
-        host = anchor.split("/",1)[0]
+    if anchor:
+        host = _anchored_origin(record.get("forge_host"), anchor) or anchor.split("/",1)[0]
     for field in fields:
         value = record.get(field)
         if field == "repository_id" and anchor and value == anchor:
@@ -184,7 +201,7 @@ def _identities(record, *, inventory=None):
         if _qualified(value,host):
             value = "https://" + value.strip()
         value = _owner_path(value, host)
-        identity = canonical_repository(value, forge_host=host)
+        identity = _resolved_path(value, record.get(field), host, anchor)
         if identity:
             result.add(identity)
         elif value not in (None, "") and (host or not isinstance(value, str) or "://" in value or value.startswith("//")):
@@ -340,7 +357,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
             # repository inventory forge_url identifies the repository itself.
             host = row.get("forge_host") or (identity.split("/", 1)[0] if identity else None)
             link = _forge_link(row.get("forge_url"), host, identity)
-            forge_identity = canonical_repository(link, forge_host=host)
+            forge_identity = _resolved_path(link, row.get("forge_url"), host, identity)
             context = re.fullmatch(
                 r"([^/]+/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
                 forge_identity or "") or re.fullmatch(
@@ -357,7 +374,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
                 row["commit_identity_conflict"] = True
             advertised = row.get("forge_host")
             host_conflict = advertised is not None and (not isinstance(advertised, str) or
-                _origin(advertised) != (identity or "").split("/",1)[0])
+                _anchored_origin(advertised,identity) != (identity or "").split("/",1)[0])
             if identity and (host_conflict or (row_identities and row_identities != {identity})):
                 row["repository_identity_conflict"] = True
             matched_record = record if not row.get("repository_identity_conflict") and (
