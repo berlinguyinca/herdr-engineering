@@ -1676,3 +1676,18 @@ def test_nonretroactive_permissions_and_revoked_proposals():
     assert result["totals"][0]["spend"] == 4
     result = pc.audit_digest([{**row, "cost": 26}], classes=[policy])
     assert any("exceeded" in value for value in result["anomalies"])
+
+
+def test_digest_rejects_post_creation_execution_outside_grant_window():
+    action = request()
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError, match="window"):
+        pc.audit_digest([{**row, "at": T0 + 3600}], classes=[cls()])
+
+
+@pytest.mark.parametrize(
+    "metadata", [{"widened_at": T0}, {"widened_by": "operator"}, {"widen_reason": "new action"}]
+)
+def test_widening_metadata_requires_revision_history(metadata):
+    with pytest.raises(pc.PolicyClassError, match="widening"):
+        make(**metadata)

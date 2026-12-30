@@ -371,6 +371,11 @@ class PolicyClass:
             if not isinstance(grant, _Grant) or _instant(grant.until, "grant end") < previous:
                 raise PolicyClassError("invalid grant history")
             previous = grant.until
+        if any(
+            bool(self.prior_grants) != (value is not None)
+            for value in (self.widened_at, self.widened_by, self.widen_reason)
+        ):
+            raise PolicyClassError("widening metadata must match revision history")
         if self.prior_grants and previous != self.widened_at:
             raise PolicyClassError("inconsistent widening history")
         if self.state != STATE_REVOKED and (
@@ -1311,7 +1316,7 @@ def audit_digest(
             {"class": r.class_name, "spend": Fraction(0), "currency": currency, "executions": 0},
         )
         current = policy is not None and r.at >= policy.created_at and policy.window.covers(r.at)
-        if r.outcome == ALLOW and (current or policy is None):
+        if r.outcome == ALLOW and (policy is None or r.at >= policy.created_at):
             if policy is not None and (
                 policy.state == STATE_PROPOSED
                 or policy.rejected_proposal
