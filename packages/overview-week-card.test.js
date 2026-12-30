@@ -369,3 +369,15 @@ test('repeat failure reports do not move an old failure into the current week',(
  assert.equal(weekCardModel(data,loaded,now,now).week.attention_needed.count,1);
  assert.equal(weekCardModel(data,loaded,now,now).week.finished.count,0);
 });
+
+test('weekly evidence deduplicates exact activity reports and keeps a failure after recovery', async () => {
+ const {weeklySignal} = await import('./overview-view.js');
+ const failure={event_id:'first',entity_type:'session',entity_id:'one',event_type:'SessionUpdated',payload:{status:'failed'}};
+ assert.ok(weeklySignal(failure));
+ assert.equal(weeklySignal(failure),weeklySignal({...failure}));
+ assert.notEqual(weeklySignal(failure),weeklySignal({...failure,event_id:'second'}));
+ assert.notEqual(weeklySignal(failure),weeklySignal({...failure,actor:{id:'different'}}));
+ assert.equal(weeklySignal({...failure,payload:{status:'working'}}),null);
+ assert.ok(weeklySignal({...failure,payload:{status:'paused-quota'}}));
+ assert.equal(weeklySignal({...failure,entity_type:'host'}),null);
+});
