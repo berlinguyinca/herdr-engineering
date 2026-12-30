@@ -1843,3 +1843,25 @@ def test_widen_counts_distinct_targets_at_limit():
         reason="last target",
     )
     assert changed.scope.repos == (*original, "org/new")
+
+
+def test_mixed_scope_widening_accepts_unchanged_fields():
+    result = pc.widen(
+        cls(),
+        "scope",
+        {"repos": ["acme/*"], "hosts": ["worker"]},
+        actor="operator",
+        at=T0 + 1,
+        reason="add worker",
+    )
+    assert result.scope.repos == ("acme/*",) and result.scope.hosts == ("worker",)
+
+
+def test_historical_overrun_accounts_for_unreported_retained_spend():
+    policy = make(ceiling=pc.Ceiling(25, spent_before=20))
+    policy = pc.widen(policy, "ceiling", 30, actor="operator", at=T0 + 5, reason="raise once")
+    policy = pc.widen(policy, "ceiling", 60, actor="operator", at=T0 + 10, reason="raise twice")
+    action = request(estimated_cost=15)
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    report = pc.audit_digest([{**row, "at": T0 + 7}], classes=[policy], now=T0 + 12)
+    assert any("exceeded" in a for a in report["anomalies"])

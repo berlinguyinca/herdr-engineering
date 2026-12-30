@@ -951,8 +951,6 @@ def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ..
                 raise PolicyClassError(
                     "adding the first contextual restriction would narrow the policy"
                 )
-        if added and all(a in existing for a in added):
-            raise PolicyClassError(f"scope.{name} may only be widened, not narrowed")
         if len(set(existing).union(added)) > MAX_ENTRIES:
             raise PolicyClassError(f"scope.{name} may hold at most {MAX_ENTRIES} entries")
         out[name] = added
@@ -1433,8 +1431,16 @@ def _digest(
                 boundaries[policy.name] is None or r.at < boundaries[policy.name]
             ):
                 before_raise[policy.name] = total["spend"]
-            if grant is not None and total["spend"] > Fraction(str(grant.ceiling.cap)):
-                historical_overruns.add(r.class_name)
+            if grant is not None:
+                effective_spend = total["spend"]
+                if boundaries[policy.name] is not None and r.at >= boundaries[policy.name]:
+                    effective_spend += max(
+                        0,
+                        Fraction(str(policy.ceiling.spent_before))
+                        - before_raise.get(policy.name, Fraction(0)),
+                    )
+                if effective_spend > Fraction(str(grant.ceiling.cap)):
+                    historical_overruns.add(r.class_name)
         last, streak = streaks.get(r.class_name, (None, 0))
         streak = (streak + 1 if last == r.action else 1) if r.outcome == FALLBACK else 0
         streaks[r.class_name] = r.action, streak
@@ -1502,6 +1508,8 @@ def _digest(
         if total["currency"] != policy.ceiling.currency:
             raise PolicyClassError("currency mismatch for configured class")
         retained = Fraction(str(policy.ceiling.spent_before))
+        if retained > Fraction(str((policy.prior_grants or (policy,))[0].ceiling.cap)):
+            historical_overruns.add(name)
         missing = retained - before_raise.get(name, Fraction(0))
         if missing > 0:
             incomplete.add(name)
