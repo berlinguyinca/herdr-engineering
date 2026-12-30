@@ -200,10 +200,12 @@ class PostgresHistory:
             if boundary:
                 value, stamp = boundary
                 if value[0]==1:
-                    anchor=await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 AND event_type <> ALL($3::text[]) '
-                        f'ORDER BY {order} OFFSET $4 LIMIT 1',*args,value[1])
+                    # The memory cursor indexes the original stream, including
+                    # private gaps. An anchor itself must still be public.
+                    anchor=await conn.fetchrow(f'SELECT * FROM {self.table} WHERE entity_type=$1 AND entity_id=$2 '
+                        f'ORDER BY {order} OFFSET $3 LIMIT 1',kind,identity,value[1])
                     from .history_cursor import fingerprint
-                    matches=anchor is not None and fingerprint(public_event(anchor))==value[3]
+                    matches=anchor is not None and not private_activity(anchor) and fingerprint(public_event(anchor))==value[3]
                 else:
                     principal = "COALESCE(actor->>'id','')"
                     key = f"sha256(convert_to(length({principal})::text||':'||{principal}||event_id,'UTF8'))"

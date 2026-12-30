@@ -267,3 +267,17 @@ def test_failure_after_recovery_is_new_evidence_not_a_repeat(planning):  # noqa:
             "events"
         ]
         assert [r["occurred_at"] for r in later] == ["2025-01-05T00:00:00Z"]
+
+
+def test_memory_page_cursor_retains_raw_index_across_private_gaps(planning):  # noqa: F811
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    _, _, _, repo = planning
+    for kind in ("SessionStarted", "SummaryReportRequested", "SessionUpdated", "SessionUpdated"):
+        repo.record_event("session", "cursor", kind, {}, require_durable=True)
+    memory = ControlPlaneRepo()
+    memory._events["session", "cursor"] = repo.stream("session", "cursor")
+    first = memory.stream_page("session", "cursor", limit=2)
+    assert first["has_more"]
+    next_page = repo.stream_page("session", "cursor", limit=2, before=first["next_cursor"])
+    assert [r["event_type"] for r in next_page["events"]] == ["SessionStarted"]
