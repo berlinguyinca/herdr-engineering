@@ -56,3 +56,27 @@ def test_retired_snapshot_fields_cannot_reappear_after_restore(destination):
             "branch": "feature",
             "_flags": {"redacted": False, "truncated": False},
         }
+
+
+@pytest.mark.parametrize("name", ["issue", "pr"])
+@pytest.mark.parametrize("field", ["url", "number", "repo"])
+@pytest.mark.parametrize("destination", ["summary", "event"])
+def test_retired_binding_cannot_enter_nested_recovered_references(name, field, destination):
+    store = InspectorStore()
+    store.ingest(
+        "s",
+        {
+            "kind": "association",
+            name: {"number": 7, "url": "https://example.org", "repo": "org/app"},
+        },
+    )
+    for state, read in [
+        (store.export_state(), store.load_state),
+        (store.export_checkpoint(), store.restore_checkpoint),
+    ]:
+        row = state["sessions"][0]
+        values = row["assoc"] if destination == "summary" else row["events"][0]["data"]
+        values[name][field] = {"mission_id": "obsolete"}
+        with pytest.raises((SnapshotStale, ValueError)):
+            read(state)
+        assert "mission_id" not in json.dumps(store.query("s", "viewer"))

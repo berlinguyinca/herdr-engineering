@@ -313,7 +313,11 @@ def _check_association(row):
                             and all(type(v) is bool for v in row["_flags"].values()))
     for ref in ("pr", "issue"):
         if ref in row:
-            _checkpoint_require(type(row[ref]) is dict and row[ref].keys() <= {"number", "url", "repo"})
+            item = row[ref]
+            _checkpoint_require(type(item) is dict and item.keys() == {"number", "url", "repo"}
+                                and (item["number"] is None or type(item["number"]) is int)
+                                and type(item["url"]) is str
+                                and (item["repo"] is None or type(item["repo"]) is str))
     for key in _ASSOCIATION_TEXT:
         if key in row:
             _checkpoint_require(type(row[key]) is str)
