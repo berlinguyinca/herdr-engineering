@@ -742,3 +742,9 @@ def test_updater_installed_without_record_warns(home, tmp_path, monkeypatch):
 def test_installer_advertises_only_named_engineering_scopes():
     assert mcp.ALLOWED_SCOPE_PATTERN == r"^(project|global|infra)$"
     assert not mcp.valid_scope("project\n")
+
+
+@pytest.mark.parametrize("invalid", [None,False,0,"",[]])
+def test_explicit_invalid_scope_does_not_fall_back_to_the_project(invalid):
+    with pytest.raises(ValueError):
+        mcp.build_argv("memory_recall",{"query":"q","scope":invalid},"codex","/x")

@@ -36,6 +36,7 @@ MAX_OFFSET = 500
 MAX_PROJECT_CALLS = 8
 MAX_LOOKUP_CALLS = MAX_PROJECT_CALLS + 2
 RECALL_CAP = 200
+ENGINEERING_SCOPES = ("project", "global", "infra")
 STATUSES = ("candidate", "verified", "superseded", "retracted")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _PROJECT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
@@ -329,13 +330,13 @@ class MemoryExplorer:
             return "forbidden"
         raw_scopes = [s for s in (query.get("scope") or "").split(",") if s]
         for s in raw_scopes:
-            if s not in ("project", "global", "infra"):
+            if s not in ENGINEERING_SCOPES:
                 return "bad scope"
             if s in ("global", "infra") and s not in viewer.scopes:
                 return "forbidden"
             if s == "project" and not (viewer.all_projects or viewer.projects):
                 return "forbidden"
-        scopes = raw_scopes or [s for s in ("project", "global", "infra")
+        scopes = raw_scopes or [s for s in ENGINEERING_SCOPES
                                 if s in viewer.scopes or (s == "project" and (viewer.all_projects or viewer.projects))]
         return scopes, project
 

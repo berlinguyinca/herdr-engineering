@@ -250,3 +250,10 @@ def test_explicit_subscope_cannot_reach_cli_even_with_a_readable_project(setup,r
     code,_=build(lambda argv: pytest.fail("unsupported scope reached CLI"))(
         [route],{"q":"x","scope":"project:release","project":"canary"})
     assert code==400 and calls==[]
+
+
+def test_the_entire_scope_allowlist_matches_the_installed_client():
+    from herdr_engineering.control_plane.memory_explorer import ENGINEERING_SCOPES
+    from herdr_engineering.memory_mcp import valid_scope
+    assert set(ENGINEERING_SCOPES) == {"project", "global", "infra"}
+    assert all(valid_scope(name) for name in ENGINEERING_SCOPES)

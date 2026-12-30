@@ -47,7 +47,7 @@ TOOLS = [
 
 
 def build_argv(tool: str, args: dict, harness: str, exe: str) -> list[str]:
-    scope = args.get("scope") or "project"
+    scope = args.get("scope", "project")
     if not valid_scope(scope):
         raise ValueError("scope not addressable (allowed: project, global, infra)")
     base = [exe, "--harness", harness]
