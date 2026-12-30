@@ -333,3 +333,25 @@ def test_dotted_two_part_owner_uses_advertised_forge_without_clone():
     view["repos"][0] = {"id":1,**fields}
     view["pipelines"]["1"][0]["repository"] = "team.dev/app"
     assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
+
+
+def test_transport_specific_port_cannot_collapse_into_https_default():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session","s",{"clone_url":"ssh://git@git:443/owner/app.git","commit_sha":SHA}))
+    assert repo.get_session("s")["repository_id"] == "git:443/owner/app"
+    view = ci_view()
+    view["repos"][0]["forge_url"] = "https://git/owner/app"
+    assert not annotate_ci(view,repo)["pipelines"]["1"][0]["related_sessions"]
+
+
+def test_postgres_duplicate_restores_evicted_receipt_in_ledger(database):
+    from herdr_engineering.control_plane.envelope import SourceLedger
+
+    sink, _, _ = database
+    repo = ControlPlaneRepo(sink=sink)
+    ingest = IngestService(repo)
+    update = dict(event("session","s",{"commit_sha":SHA}),schema_version=2,event_id="saved",source_sequence=2)
+    ingest.ingest(update)
+    repo.ledger = SourceLedger()
+    assert ingest.ingest(update)["envelope"]["duplicate"]
+    assert repo.ledger.last_sequence(None, "herdr") == 2

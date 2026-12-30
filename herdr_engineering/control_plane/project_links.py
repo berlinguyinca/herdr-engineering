@@ -255,8 +255,16 @@ def _related_records(repo):
         persisted = record.get("repository_id")
         if (isinstance(persisted, str) and persisted.count("/") >= 2 and "://" not in persisted
                 and not record.get("forge_host") and _origin(persisted.split("/", 1)[0])):
-            record = {**record, "repository_id": "https://" + persisted}
-        identity = _identity(record)
+            # The stored ID already normalized default ports for the original
+            # transport. Reapplying HTTPS defaults to an SSH ID can change it.
+            authority, path = persisted.split("/",1)
+            parsed = canonical_repository("https://" + persisted)
+            identity = authority.lower() + "/" + parsed.split("/",1)[1] if parsed else None
+            other = {**record, "repository_id":None}
+            if _identities(other) - {identity} or record.get("repository_identity_conflict"):
+                identity = None
+        else:
+            identity = _identity(record)
         commit = _commit({"commit_sha": record.get("commit_sha")})
         session_id = record.get("session_id")
         if identity and commit and isinstance(session_id, str) and session_id.strip():

@@ -421,6 +421,7 @@ class IngestService:
                         if (receipt[:2] != (env["source"], env["source_sequence"])
                                 or receipt[2] not in (None, env["content_hash"])):
                             raise EnvelopeConflict("event_id already stored with different content")
+                        ledger.commit(env)
                         return {**head, "envelope": {**ack, "duplicate": True}}
                 self._check_session_origin(entity_type, entity_id, payload)
             if entity_type == "lineage":
