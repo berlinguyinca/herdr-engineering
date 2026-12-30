@@ -98,6 +98,11 @@ def _identities(record):
         identity = canonical_repository(value, forge_host=host)
         if identity:
             result.add(identity)
+    if host is not None and result:
+        if not isinstance(host, str) or any(r.split("/",1)[0] != host.lower().rstrip(".") for r in result):
+            # Preserve an explicit contradiction rather than reinterpreting
+            # a fully qualified repository as a path relative to this host.
+            result.add(None)
     return result
 
 
@@ -233,7 +238,10 @@ def annotate_ci(view, repo, *, repository_languages=None):
             mismatched_commit = context and context.group(2) and context.group(2).lower() != _commit(row)
             if mismatched_commit:
                 row["commit_identity_conflict"] = True
-            if identity and row_identities and row_identities != {identity}:
+            advertised = row.get("forge_host")
+            host_conflict = advertised is not None and (not isinstance(advertised, str) or
+                advertised.lower().rstrip(".") != (identity or "").split("/",1)[0])
+            if identity and (host_conflict or (row_identities and row_identities != {identity})):
                 row["repository_identity_conflict"] = True
             matched_record = record if not row.get("repository_identity_conflict") and (
                 not row_identities or row_identities == {identity}) else {}

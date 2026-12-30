@@ -294,3 +294,14 @@ def test_single_label_forge_and_missing_commit_handling():
     result=annotate_ci(view,repo,repository_languages={"github.com/org/frontend":"Rust"})
     run=result["pipelines"]["org/frontend"][0]
     assert run["language"]=="Rust" and run["related_sessions"]==[]
+
+
+def test_explicit_forge_host_conflict_cannot_be_overwritten():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo=ControlPlaneRepo()
+    repo.upsert_session("s",repository_id="github.com/org/frontend",commit_sha=SHA)
+    view=snapshot()
+    view["pipelines"]["org/frontend"][0].update(repository_id="github.com/org/frontend",forge_host="elsewhere.test",repository=None)
+    first=annotate_ci(view,repo)
+    for result in (first, annotate_ci(first,repo)):
+        assert result["pipelines"]["org/frontend"][0]["related_sessions"]==[]
