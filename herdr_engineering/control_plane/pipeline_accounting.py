@@ -38,6 +38,7 @@ _FORMATS = {
     "repository": r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}",
     "task_ref": _REF,
     "task_type": _NAME,
+    "reservation": r"[A-Za-z0-9_-]{1,128}",  # the operation of cluster_reservations.reserve
     "event_id": _REF,
     "provider": _NAME,
     "artifact_ref": _REF,
@@ -45,10 +46,10 @@ _FORMATS = {
 }
 # An IPv4 literal (also with a trailing dot, but not a longer version number), or a short or full IPv6 one.
 _ADDRESS = re.compile(
-    r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?!\.?[0-9])"
+    r"(?<![0-9])(?<![0-9]\.)[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?!\.?[0-9])"
     r"|::|(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f])"
 )
-_OPTIONAL = {"cluster", "job_id", "room_ref", "herdr_session", "worktree_ref", "branch", "task_ref"}
+_OPTIONAL = {"cluster", "job_id", "room_ref", "herdr_session", "worktree_ref", "branch", "task_ref", "reservation"}
 
 
 class Conflict(Exception):
@@ -83,7 +84,10 @@ _PAYLOAD: dict[Kind, set[str]] = {
 
 @dataclass(frozen=True)
 class Session:
-    """``cluster`` and ``job_id`` are both None for a session outside Slurm."""
+    """``cluster`` and ``job_id`` are both None for a session outside Slurm.
+
+    ``reservation`` names the capacity hold the session ran under, released or not.
+    """
 
     session_id: str
     run_id: str
@@ -102,6 +106,7 @@ class Session:
     task_ref: str | None
     task_type: str
     started_at: datetime
+    reservation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +153,8 @@ def _check_session(session: Session) -> None:
         raise ValueError("invalid issue")
     if (session.cluster is None) != (session.job_id is None):
         raise ValueError("cluster and job_id belong together")
+    if session.reservation is not None and session.cluster is None:
+        raise ValueError("a reservation needs a cluster")
     _time(session.started_at)
 
 
@@ -196,6 +203,13 @@ async def start(conn: asyncpg.Connection, session: Session) -> bool:
     _independent(conn)
     marks = ",".join(f"${n}" for n in range(1, len(_SESSION_COLUMNS) + 2))
     async with conn.transaction(isolation="read_committed"):
+        # Holds are never deleted and keep their cluster, so no lock is needed.
+        if session.reservation is not None and session.cluster != await conn.fetchval(
+            "SELECT cluster FROM console_cluster_hold WHERE tenant=$1 AND operation=$2",
+            TENANT,
+            session.reservation,
+        ):
+            raise ValueError("unknown reservation for this cluster")
         created = await conn.fetchval(
             f"""INSERT INTO pipeline_sessions(tenant,{",".join(_SESSION_COLUMNS)}) VALUES({marks})
                 ON CONFLICT DO NOTHING RETURNING true""",
