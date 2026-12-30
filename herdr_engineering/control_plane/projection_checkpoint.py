@@ -36,6 +36,7 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
+# NO_STATE_CHANGE: watcher permissions are stored separately and never enter the journal replay.
 # NO_STATE_CHANGE: the local JSONL journal is independent of database projection recovery.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.

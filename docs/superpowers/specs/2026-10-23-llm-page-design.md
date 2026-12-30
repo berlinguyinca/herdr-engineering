@@ -1,5 +1,7 @@
 # LLM page design
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-23-llm-page-design.md).
+
 Status: draft for operator review, 2026-10-23. Statements marked **(guess)** were not verified in code or live data.
 
 ## Goal
@@ -89,7 +91,6 @@ Every number shown is tagged with its source, and the page **never sums across s
 
 - The session workspace header and the herd row get a "LLM usage" chip linking to `#/llm/session/<id>`. It shows today's tokens and errors.
 - `#/llm/session/<id>` links back with "Open agent" (`#/herd/session/<id>`). Each row in the agent table on `#/llm` links to its usage view.
-- Mission pages link to `#/llm?mission=<id>`. The mission id is already on usage events.
 
 ## Metric definitions
 
@@ -135,7 +136,7 @@ The errors view groups records by class, then model, then session. For each grou
 All routes are served on the **operator listener only**. Nothing is added to `_PUBLIC_STATIC` or to the collab allowlist.
 
 ```
-GET /api/v1/llm/stats?window=24h&group=model|project|session|route&project=&model=&mission=
+GET /api/v1/llm/stats?window=24h&group=model|project|session|route&project=&model=
     → {window, groups:[{key, source, requests, errors, tokens{...}, ttft{p50,p95,n},
        speed{p50,p95,n}, e2e{...}, queue{...}}], partial, retained_since}
 GET /api/v1/llm/timeseries?window=7d&step=1h&metric=requests|tokens_out|ttft_p95|speed_p50|errors
@@ -290,5 +291,5 @@ The operator had not answered the questions above when slice 1 was built, so the
 - **`duration_ms`** now runs from the start of the slot wait to the last byte, so it includes `queue_ms`. It used to start after `acquire()`.
 - **`engine` is always null.** No OpenAI-compatible upstream signal for it was found. Nothing is assumed about any engine.
 - **Session id.** The id comes from the `X-InferWeave-Session-ID` or `X-Session-Id` header, then from the key label `session:<id>` (`llm_config` now carries the non-secret `label`), else null. The gateway-bucket fallback `<project>:<key_id>` is not a session and is never recorded as one.
-- **Join check (Decision 4): unverified.** `session_env` labels the key `session:<--session or --mission or pid…>`. Nothing in this repo calls `herdr-eng session run` except tests, so no launcher is known to pass the dashboard session id. The join holds only when the launcher passes it. Decision 4 stays open.
+- **Join check (Decision 4): unverified.** `session_env` labels the key `session:<--session or pid…>`. Nothing in this repo calls `herdr-eng session run` except tests, so no launcher is known to pass the dashboard session id. The join holds only when the launcher passes it. Decision 4 stays open.
 - **Retention.** `ControlPlaneServer.sweep_once` runs at startup and then every 5 minutes. It drops `token_usage` events older than `raw_retention_days` from memory and deletes them from `fabric_events` (`DurableEventSink.prune_events_before`). No other entity type is pruned from `fabric_events`; the sweep also trims the in-memory agent lifecycle events (`context.metric`, `tool.*`) to the same window, never deleting their durable rows. `rollup_retention_days` is validated but has no effect until rollups exist (slice 2). A bad value stops `control-plane web` at startup.

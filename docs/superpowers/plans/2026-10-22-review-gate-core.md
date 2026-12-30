@@ -1,5 +1,7 @@
 # Review Gate Core Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-22-review-gate-core.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build the foundation of the automated PR review and merge gate: author registry, GitHub App client, per-PR state machine, CI-green trigger, review queue, and a gate service that sets a required GitHub status and merges.
@@ -47,7 +49,7 @@
   - `@dataclass(frozen=True) class PrKey: repo: str; number: int` with `__str__` -> `"<repo>#<number>"` and `PrKey.parse(text) -> PrKey`.
   - `@dataclass(frozen=True) class Finding: path: str; category: str; message: str; severity: str; required_change: str; line: int | None = None`.
   - `@dataclass(frozen=True) class Verdict: verdict: Literal["PASS","FAIL"]; sha: str; findings: tuple[Finding, ...]; reviewer_model: str`.
-  - `@dataclass(frozen=True) class Author: kind: Literal["collab","pi","human","unknown"]; model: str | None = None; host_id: str | None = None; pane_id: str | None = None; session_id: str | None = None; mission_id: str | None = None`.
+  - `@dataclass(frozen=True) class Author: kind: Literal["collab","pi","human","unknown"]; model: str | None = None; host_id: str | None = None; pane_id: str | None = None; session_id: str | None = None`.
   - `@dataclass(frozen=True) class CheckRun: name: str; status: Literal["pass","fail","pending","skipped"]; sha: str`.
 - Produces (`fingerprint.py`): `finding_fingerprint(f: Finding) -> str` (hex sha256 of normalised path, category, message; line excluded; message lower-cased with whitespace collapsed and digits runs replaced by `#`).
 - Produces (`decision.py`): `@dataclass(frozen=True) class MergeDecision: decision: Literal["merge","wait","reject"]; reasons: tuple[str, ...]` and `decide_merge(*, head_sha: str, checks: Sequence[CheckRun], required_checks: Sequence[str], verdict: Verdict | None) -> MergeDecision`.
@@ -90,9 +92,9 @@
 - Test: `tests/review_gate/test_registry.py`
 
 **Interfaces:**
-- Consumes: `ControlPlaneRepo.list_sessions(status=None)` (session dicts carry `session_id`, `host_id`, `mission_id`, `model`, `branch`, `pane_id`, `last_seen`-style activity field; read `herdr_engineering/control_plane/repo.py:808` `upsert_session` for the exact keys); Task 1 `Author`.
+- Consumes: `ControlPlaneRepo.list_sessions(status=None)` (session dicts carry `session_id`, `host_id`, `model`, `branch`, `pane_id`, `last_seen`-style activity field; read `herdr_engineering/control_plane/repo.py:808` `upsert_session` for the exact keys); Task 1 `Author`.
 - Produces: `class AuthorRegistry`: `__init__(self, repo)`; `author_of(self, key: PrKey, head_ref: str) -> Author` (finds sessions whose `branch == head_ref`; several -> most recently active; none -> `Author(kind="unknown")`); `pin(self, key: PrKey, author: Author) -> None` (records event `author_pinned` on stream `pr_gate_author:<key>` so the first resolution survives the session's later death); on later lookups a pinned author wins.
-- The `kind` is `"collab"` when the session's mission or fleet marks it as a collab agent, `"pi"` when it is a pi mission session, else `"human"` only when the PR author login is not a known agent login (Task 7 passes that flag); otherwise `"unknown"`.
+- The `kind` is `"collab"` when the session's fleet marks it as a collab agent, `"pi"` when it is a Pi session, else `"human"` only when the PR author login is not a known agent login (Task 7 passes that flag); otherwise `"unknown"`.
 
 - [ ] **Step 1: Write failing tests:** `test_unknown_when_no_session_matches`; `test_matches_session_by_branch_and_records_model`; `test_two_sessions_same_branch_picks_most_recent`; `test_pinned_author_survives_session_removal`; `test_pin_is_idempotent`.
 - [ ] **Step 2:** Run the file; expect FAIL.

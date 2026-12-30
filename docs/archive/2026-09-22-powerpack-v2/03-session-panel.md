@@ -23,7 +23,7 @@ TIMELINE
 10:47 Browser review — screenshot linked
 10:34 Plan approved
 10:27 Repository analysis
-10:21 SESSION STARTED — mission/repo/branch/worktree/model
+10:21 SESSION STARTED — repo/branch/worktree/model
 
 SUMMARY
 Started with:
@@ -32,15 +32,15 @@ Current:
 Next:
 
 ARTIFACTS / RELATED
-files, screenshots, reports, generated sites, commits/diffs/PRs, browser sessions, plan/review, issue/mission.
+files, screenshots, reports, generated sites, commits/diffs/PRs, browser sessions, plan/review, issue.
 
-Header should include available agent/mission/state/host/repo/branch/worktree/model context.
+Header should include available agent/state/host/repo/branch/worktree/model context.
 
 Reuse HerdR session/event APIs and an existing timeline plugin such as herdr-insight if verified. Extend/adapt rather than replacing existing tracking.
 
 Pi Engineering should emit semantic structured activity events when possible instead of requiring terminal-text inference.
 
-Event schema should cover IDs, timestamp, type/phase/status, concise summary/details, host/repo/worktree/branch, related files/artifacts/commits/browser refs, mission/issue refs, source and correlation ID. Finalize against real HerdR APIs.
+Event schema should cover IDs, timestamp, type/phase/status, concise summary/details, host/repo/worktree/branch, related files/artifacts/commits/browser refs, issue refs, source and correlation ID. Finalize against real HerdR APIs.
 
 PRIVACY: Never store or display hidden reasoning/chain-of-thought. Store observable actions, user-visible statements, tool activity, build/test results, file/git changes and concise status summaries.
 
