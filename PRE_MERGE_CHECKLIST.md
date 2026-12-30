@@ -37,8 +37,6 @@
 - tests/ship/test_ship_command.py::test_ship_help_says_what_wip_and_the_command_do
   - Uses subprocess with sys.executable (Python 3.9 on some hosts, lacks deps)
   - Fails identically on origin/main; deselected in test runs
-- ~5 tests/test_cli.py failures (test_feed_pi_uses_host_url, etc.)
-  - Environment/fixture issues; fail on origin/main
 
 ## Test Command
 ```bash

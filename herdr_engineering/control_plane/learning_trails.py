@@ -539,7 +539,6 @@ class TrailRecords:
             "omitted": {**cut, "agents": agents_omitted},
             "signals": signals,
             "sessions": listing(sessions, cut.get("sessions") or 0), "ambiguous": listing(ambiguous),
-            "inferred_sessions_count": len(trail.get("inferred_sessions") or []),
             "handoffs": listing(handoffs, cut.get("handoffs") or 0), "reviews": listing(reviews, cut.get("reviews") or 0),
             "ci_runs": listing(runs, cut.get("ci_runs") or 0),
             "agents": listing(agents, agents_omitted, agents_source.get("reason") if agents is None else None),

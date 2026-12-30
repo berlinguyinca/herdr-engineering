@@ -4,10 +4,8 @@ Everything is derived from records the server already holds; nothing is scraped 
 all: **a signal is null with a reason unless there is positive evidence, and a wrong attribution is worse than missing data.**
 
 * A session is on the trail (``sessions``) only on evidence: ``session_commits`` links it to this PR by ``commit``,
-  ``branch_window`` or ``pull_request_record``. A session that merely shares the PR record's mission is ``inferred`` (listed in
-  ``inferred_sessions`` as a hint) and never feeds a signal, cost, duration, handoff or review.
-* Handoffs and reviews attach by ``session_id`` of an evidence session, or (reviews) by an explicit reference to this pull request;
-  never by mission alone.
+  ``branch_window`` or ``pull_request_record``.
+* Handoffs and reviews attach by ``session_id`` of an evidence session, or (reviews) by an explicit reference to this pull request.
 * Agents that cannot be told apart on the PR's branch are ``ambiguous`` and named nowhere else. The same owner/name on two forge
   hosts is ``ambiguous`` too, unless the caller names the ``host``.
 * A source that could not be read is ``unavailable`` (or ``truncated``) in ``sources``; the figures that rest on it are ``null``.
@@ -24,7 +22,15 @@ from datetime import UTC, datetime, timedelta
 
 from .project_links import canonical_repository
 from .redact import redact_text
-from .session_commits import (SHARED_BRANCHES, _branch, _entry, _pull_number, _repository_ids, _time, session_commits)
+from .session_commits import (
+    SHARED_BRANCHES,
+    _branch,
+    _entry,
+    _pull_number,
+    _repository_ids,
+    _time,
+    session_commits,
+)
 
 MAX_SESSIONS = 20          # rows shown; signals are computed from every linked row
 MAX_HANDOFFS = 50
@@ -135,7 +141,7 @@ def _closed_at(pr):
 def _session_row(session, rule, inferred):
     return {"session_id": _text(session.get("session_id"), 160), "name": _text(session.get("name") or session.get("title")),
             "role": _text(session.get("agent_role"), 80), "runtime": _text(session.get("runtime"), 40), "model": _text(session.get("model"), 80),
-            "host_id": _text(session.get("host_id"), 80), "status": _text(session.get("status"), 40), "mission_id": _text(session.get("mission_id"), 160),
+            "host_id": _text(session.get("host_id"), 80), "status": _text(session.get("status"), 40),
             "branch": _text(_branch(session.get("branch")), 200), "commit_sha": _text(session.get("commit_sha"), 64),
             "started_at": _iso(session.get("created_at")), "last_seen_at": _iso(session.get("updated_at")), "rule": rule, "inferred": inferred}
 
@@ -257,7 +263,7 @@ def _all_unknown(reason):
 
 def _empty(owner, name, number, state, reason, pr=None):
     return {"pull_request": pr or {"number": number, "repository": f"{owner}/{name}", "status": "unknown"}, "state": state, "reason": reason,
-            "sources": {}, "omitted": {}, "sessions": [], "inferred_sessions": [], "ambiguous": [], "handoffs": [], "reviews": [], "ci_runs": [],
+            "sources": {}, "omitted": {}, "sessions": [], "ambiguous": [], "handoffs": [], "reviews": [], "ci_runs": [],
             "timeline": [], "signals": _all_unknown(reason)}
 
 
@@ -297,7 +303,7 @@ def build(owner, name, number, *, pull_requests, sessions, view, handoffs, revie
                "status": _text(str(pr.get("status") or "unknown").lower(), 40) if pr else "unknown",
                "branch": (_text(_branch(pr.get("branch")), 200)) if pr else None, "base": _text(pr.get("base"), 120) if pr else None,
                "opened_at": _iso(pr.get("created_at")) if pr else None, "updated_at": _iso(pr.get("updated_at")) if pr else None,
-               "closed_at": closed.isoformat() if closed else None, "mission_id": _text(pr.get("mission_id"), 160) if pr else None}
+               "closed_at": closed.isoformat() if closed else None}
 
     # --- agents: only sessions that could belong are examined
     repo_sessions = [s for s in sessions if match(s.get("repository_id"))]
@@ -306,25 +312,19 @@ def build(owner, name, number, *, pull_requests, sessions, view, handoffs, revie
     pulls_here = [p for p in pull_requests if match(p.get("repository"))]
     evidence, ambiguous = _link_sessions(candidates, repo_sessions, pulls_here, view if ci_ok else {"available": False}, number, now)
     evidence_ids = {s["session_id"] for s, _ in evidence if isinstance(s.get("session_id"), str)}
-    mission = pr.get("mission_id") if pr else None
-    inferred = [s for s in sessions if mission and s.get("mission_id") == mission and s.get("session_id") not in evidence_ids]
-    inferred.sort(key=lambda s: _time(s.get("created_at")) or _LAST)
 
     hand_all = _handoff_rows(handoffs, evidence_ids)
     revs_all = _review_rows(reviews, plan_reviews, evidence_ids, match, number, known)
     session_rows = [_session_row(s, rule, False) for s, rule in evidence]
-    omitted = {"sessions": max(0, len(session_rows) - MAX_SESSIONS), "inferred_sessions": max(0, len(inferred) - MAX_SESSIONS),
+    omitted = {"sessions": max(0, len(session_rows) - MAX_SESSIONS),
                "handoffs": max(0, len(hand_all) - MAX_HANDOFFS), "reviews": max(0, len(revs_all) - MAX_REVIEWS), "ci_runs": max(0, len(runs_all) - MAX_RUNS)}
     hand, revs, runs = hand_all[:MAX_HANDOFFS], revs_all[:MAX_REVIEWS], runs_all[:MAX_RUNS]
     shown = session_rows[:MAX_SESSIONS]
-    inferred_rows = [_session_row(s, "mission", True) for s in inferred[:MAX_SESSIONS]]
 
     if session_rows:
         state, reason = "linked", ""
     elif ambiguous:
         state, reason = "ambiguous", "Several agents worked on this pull request's branch at the same time, so none can be named."
-    elif inferred:
-        state, reason = "none", "No agent session is linked by evidence; agents that share this pull request's mission are listed only as hints."
     elif not ci_ok and not pulls_here:
         state, reason = "unknown", "Neither pull-request records nor CI data are available, so no agent can be linked; this is not a finding that none exists."
     else:
@@ -432,5 +432,5 @@ def build(owner, name, number, *, pull_requests, sessions, view, handoffs, revie
     timeline = sorted((e for e in timeline if e["at"]), key=lambda e: _time(e["at"]) or _LAST)
 
     return {"pull_request": pr_view, "state": state, "reason": reason, "sources": sources, "omitted": omitted,
-            "sessions": shown, "inferred_sessions": inferred_rows, "ambiguous": ambiguous[:MAX_SESSIONS], "handoffs": hand, "reviews": revs,
+            "sessions": shown, "ambiguous": ambiguous[:MAX_SESSIONS], "handoffs": hand, "reviews": revs,
             "ci_runs": runs, "timeline": timeline, "signals": signals}

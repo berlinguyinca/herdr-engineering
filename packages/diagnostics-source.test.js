@@ -18,7 +18,7 @@ const close = (server) => new Promise((resolve) => server.close(resolve));
 const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 let origin = 'http://127.0.0.1:0';
 
-const event = (id, at, over = {}) => Object.freeze({ id, missionKey: 'm1', at, eventType: 'status', ...over });
+const event = (id, at, over = {}) => Object.freeze({ id, sessionId: 'm1', at, eventType: 'status', ...over });
 const host = Object.freeze({ host_id: 'h1', state: 'online' });
 // A fake transport, injected the way session-helpers.test.js injects collectTranscript: an async closure the test counts, never a mocking framework.
 const feed = (value) => { const calls = []; return { calls, fn: async () => { calls.push(1); if (value instanceof Error) throw value; return value; } }; };
@@ -62,10 +62,10 @@ test('a truncated page keeps what arrived and admits it is incomplete', async ()
     { ids: ['kept', 'also'], shown: { ok: true, partial: true, unavailable: [] }, eventsPartial: true, hostsPartial: false });
 });
 test('records H02 cannot use are counted, and a filter counts what it excludes', async () => {
-  const mixed = Object.freeze([event('keep', 5), event('late', 50), Object.freeze({ id: 'broken', missionKey: 'm1', at: 'soon', eventType: 'status' }), event('bad', 6, { html: '<b>' })]);
+  const mixed = Object.freeze([event('keep', 5), event('late', 50), Object.freeze({ id: 'broken', sessionId: 'm1', at: 'soon', eventType: 'status' }), event('bad', 6, { html: '<b>' })]);
   const all = (await loadDiagnostics(source({ events: feed(mixed) }))).events;
   assert.deepEqual({ ids: all.timeline.map((e) => e.id), dropped: all.dropped, invalid: all.invalid }, { ids: ['keep', 'late'], dropped: 0, invalid: 2 });
-  const windowed = (await loadDiagnostics(source({ events: feed(mixed) }), { missionKey: 'm1', kinds: ['status'], since: 2, until: 10 })).events;
+  const windowed = (await loadDiagnostics(source({ events: feed(mixed) }), { sessionId: 'm1', kinds: ['status'], since: 2, until: 10 })).events;
   assert.deepEqual({ ids: windowed.timeline.map((e) => e.id), dropped: windowed.dropped, invalid: windowed.invalid }, { ids: ['keep'], dropped: 1, invalid: 2 });
 });
 test('a source with no transport, or no source at all, says unavailable instead of throwing', async () => {
@@ -103,8 +103,6 @@ test('a real /api/v1/events envelope becomes an H02 record; a row without identi
     id: 'event_recorded_0', at: Date.parse('2026-11-14T02:00:00+00:00'), eventType: 'HostRegistered',
     hostId: 'hive', payload: { host_name: 'hive', status: 'healthy', tailnet_ip: null },
   });
-  // No mission_id on the envelope and no session_id: neither is invented.
-  assert.equal('missionKey' in toTimelineRecord(envelope.events[0]), false);
   assert.equal('sessionId' in toTimelineRecord(envelope.events[0]), false);
   for (const unusable of [null, 'row', 7, {}, { event_id: ' ', event_type: 'x', source_timestamp: '2026-11-14T02:00:00+00:00' },
     { event_id: 'e', event_type: ' ', source_timestamp: '2026-11-14T02:00:00+00:00' }, { event_id: 'e', event_type: 'x', source_timestamp: 'yesterday' }]) {

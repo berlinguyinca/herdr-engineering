@@ -26,12 +26,15 @@ from .stream_policy import CORE_TYPES
 # v4 preserves native workspace identity and label on session replay.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
+# NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
+# NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.
 # NO_STATE_CHANGE: the effective inspector limit already keys both policy fingerprints. Equal limits replay identically.
 # NO_STATE_CHANGE: planning reads separate tables and never enters the capsule.
 # NO_STATE_CHANGE: optional inspector mirror writes leave the journal and restored state unchanged.
+# NO_STATE_CHANGE: Trails are read projections. Event serialization accepts absent optional context that replay already reads with get().
 # NO_STATE_CHANGE: cli.py checks for legacy artifact ownership on keyed startup without changing projection state.
 # NO_STATE_CHANGE: cli.py builds only the invoked command's argument parser and groups --help. No reducer or captured value changes.
 # NO_STATE_CHANGE: post-drain publication uses the existing projection writer. Its format and policy stay unchanged.

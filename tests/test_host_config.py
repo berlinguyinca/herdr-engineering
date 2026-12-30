@@ -588,7 +588,7 @@ def test_fabric_agent_revoked_exits_2(monkeypatch, tmp_path, capsys):
     assert "token rejected" in err and "placeholder-host-one" not in err
 
 
-def test_control_plane_only_registers_the_explicit_snapshot_import():
+def test_control_plane_has_no_snapshot_publishers():
     import argparse
 
     from herdr_engineering.cli import _build_parser
@@ -597,4 +597,4 @@ def test_control_plane_only_registers_the_explicit_snapshot_import():
         return next(action.choices for action in parser._actions if isinstance(action, argparse._SubParsersAction))
 
     control = commands(_build_parser("control-plane"))["control-plane"]
-    assert {name for name in commands(control) if "feed" in name.split("-")} == {"feed-pi"}
+    assert not {name for name in commands(control) if "feed" in name.split("-")}

@@ -21,7 +21,7 @@ const ADDED_ON_MAIN_SINCE_H07 = ['/settings', '/agent-ops', '/access'];
 const SECTION_AT = APP.indexOf('const SECTION_TABS = [');
 const sectionBlock = APP.slice(SECTION_AT, APP.indexOf('];', SECTION_AT));
 const hostsRow = sectionBlock.split('\n').find((line) => line.includes("'/hosts', 'Hosts'")) || '';
-const event = (id, at, over = {}) => Object.freeze({ id, missionKey: 'm1', at, eventType: 'error', ...over });
+const event = (id, at, over = {}) => Object.freeze({ id, at, eventType: 'error', ...over });
 const feed = (value) => { const calls = []; return { calls, fn: async () => { calls.push(1); if (value instanceof Error) throw value; return value; } }; };
 // The mount only writes markup, so a plain object is the whole container: no DOM is needed to read what a page shows.
 const mount = async (source) => { const el = { innerHTML: '' }; const returned = await mountDiagnostics(el, { source }); return { html: el.innerHTML, returned }; };

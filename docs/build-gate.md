@@ -147,11 +147,10 @@ shell parser: any quote, `| & ; < > ( ) $ \` ~ * ! # { }`, newline or leading
 already using `build-coordinate`/`sccache`, or run with a `RUSTC_WRAPPER`-style
 variable set, are never wrapped again (`herdr-eng` also refuses to nest a gate).
 
-`--trace-session` / `--trace-mission` (non-secret ids, `[A-Za-z0-9._:-]`, max 64,
-credential-looking values dropped) add `trace: {session, mission?, source:"pi"}`
-to the recorded events and fill `owner_session`/`mission_id` in the registry.
-The extension takes them from `HERDR_SESSION_ID`/`HERDR_MISSION_ID` (existing
-context variables), else a per-process id. argv and env values are never traced.
+`--trace-session` records the agent session ID and source in build events
+and fills `owner_session` in the registry. The extension uses `HERDR_SESSION_ID`
+or a per-process ID. IDs are limited to 64 characters in `[A-Za-z0-9._:-]`.
+Credential-like values are rejected. The registry preserves older records on upgrade.
 
 ## Checking it
 
