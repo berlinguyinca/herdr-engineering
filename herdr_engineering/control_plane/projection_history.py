@@ -13,6 +13,18 @@ PRIVATE_TYPES = frozenset({'lineage', 'review_request', 'inspector', 'host_metri
 ENVELOPE_ONLY = ('host', 'session', 'mission', 'service', 'inspector', 'mission_activity', 'lineage')
 
 
+# These streams remain available to their dedicated readers. Their feed=False
+# writers must stay out of activity even when PostgreSQL serves the feed.
+PRIVATE_FEED_STREAMS = frozenset({"attention", "assistant_audit", "memory_explorer", "pr_trail"})
+PRIVATE_FEED_EVENTS = frozenset({"SummaryReportRequested", "SummaryReportCompleted",
+                                 "SummaryReportFailed", "DeploymentForceRefused", "DeploymentAckRefused"})
+
+
+def private_activity(event):
+    return (str(event.get("entity_type", "")).casefold() in PRIVATE_FEED_STREAMS
+            or event.get("event_type") in PRIVATE_FEED_EVENTS)
+
+
 def hidden_history(kind):
     return kind.casefold() in PRIVATE_TYPES or kind.casefold().startswith('collab')
 
@@ -337,15 +349,16 @@ async def recent_public_events(conn, table, limit):
         return []
     predicate = """entity_type <> '' AND entity_id <> ''
                    AND lower(entity_type)<>ALL($1::text[]) AND lower(entity_type) NOT LIKE 'collab%'
-                   AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))"""
-    args = list(PRIVATE_TYPES), list(ENVELOPE_ONLY)
+                   AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))
+                   AND event_type <> ALL($4::text[])"""
+    args = list(PRIVATE_TYPES | PRIVATE_FEED_STREAMS), list(ENVELOPE_ONLY)
     async with conn.transaction(isolation='repeatable_read', readonly=True):
         rows = list(await conn.fetch(
             f'SELECT * FROM {table} WHERE projection_position IS NOT NULL AND {predicate} '
-            'ORDER BY projection_position DESC LIMIT $3', *args, limit))
+            'ORDER BY projection_position DESC LIMIT $3', *args, limit, list(PRIVATE_FEED_EVENTS)))
         if len(rows) < limit:
             rows.extend(await conn.fetch(
                 f'SELECT * FROM {table} WHERE projection_position IS NULL AND {predicate} '
                 "ORDER BY ingest_timestamp DESC,sequence DESC,event_id DESC,coalesce(actor->>'id','') DESC LIMIT $3",
-                *args, limit-len(rows)))
+                *args, limit-len(rows), list(PRIVATE_FEED_EVENTS)))
     return [public_event(row) for row in rows]

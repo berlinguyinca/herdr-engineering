@@ -79,3 +79,57 @@ def test_in_memory_envelopes_are_not_lifecycle_evidence():
 
 def test_durable_envelopes_are_not_lifecycle_evidence(planning):  # noqa: F811
     assert_normalized_only(planning[-1])
+
+
+def test_private_writes_cannot_reenter_the_global_feed(database):  # noqa: F811
+    from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    sink, conn, run = database
+    repo = ControlPlaneRepo(sink=sink)
+    load_into(repo, PostgresSource(conn=conn, run=run, use_checkpoints=False))
+    repo.record_event(
+        "session", "example", "SessionStarted", {"status": "active"}, require_durable=True
+    )
+    for kind, name in (
+        ("attention", "AttentionAck"),
+        ("assistant_audit", "AssistantAuditAppended"),
+        ("memory_explorer", "MemoryExplorerRead"),
+        ("pr_trail", "ReviewRecorded"),
+        ("session", "SummaryReportRequested"),
+        ("session", "SummaryReportCompleted"),
+        ("session", "SummaryReportFailed"),
+        ("deployment_action", "DeploymentForceRefused"),
+    ):
+        repo.record_event(
+            kind,
+            "private",
+            name,
+            {"note": "restricted"},
+            feed=False,
+            publish=False,
+            require_durable=True,
+        )
+    assert [r["event_type"] for r in repo.recent_events(1)] == ["SessionStarted"]
+    assert [r["event_type"] for r in repo.recent_events(100)] == ["SessionStarted"]
+    assert repo.stream("assistant_audit", "private")[0]["payload"]["note"] == "restricted"
+
+
+def test_summary_internals_stay_off_generic_session_routes(planning):  # noqa: F811
+    read, _, _, repo = planning
+    repo.record_event(
+        "session", "one", "SessionStarted", {"status": "running"}, require_durable=True
+    )
+    repo.record_event(
+        "session",
+        "one",
+        "SummaryReportRequested",
+        {"note": "restricted"},
+        feed=False,
+        publish=False,
+        require_durable=True,
+    )
+    for suffix in ("", "&limit=20"):
+        status, body = read("events?entity_type=session&entity_id=one" + suffix)
+        assert status == 200
+        assert [e["event_type"] for e in body["events"]] == ["SessionStarted"]

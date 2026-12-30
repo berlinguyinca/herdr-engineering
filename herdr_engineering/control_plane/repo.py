@@ -3333,6 +3333,7 @@ class ControlPlaneRepo:
                     for e in stream]
 
     def recent_events(self, limit=50):
+        from .projection_history import private_activity
         if callable(getattr(self._durable_history, 'recent_events', None)):
             return self._durable_history.recent_events(limit)
         out = []
@@ -3350,7 +3351,10 @@ class ControlPlaneRepo:
                 candidates = by_sequence[key].get(seq, [])
                 if not candidates:
                     continue
-                out.append(_copy(candidates.pop()))
+                candidate = candidates.pop()
+                if private_activity(candidate):
+                    continue
+                out.append(_copy(candidate))
                 if len(out) >= limit:
                     break
         return out
