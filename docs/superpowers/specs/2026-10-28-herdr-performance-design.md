@@ -1,5 +1,7 @@
 # HerdR availability, startup, and catalog performance
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/specs/2026-10-28-herdr-performance-design.md).
+
 The user approved all three priorities: coordinated deployment, complete durable
 projection checkpoints with incremental replay, and filtered/paged service catalogs.
 Existing routes, identities, permissions, current/history policies, and legacy API
@@ -31,7 +33,7 @@ this feature. A versioned compressed JSON checkpoint contains core event-derived
 records, delivery/usage/stage state, private identity/summary records, source-ledger
 state, bounded inspector/host-metric state, and complete graph/collaboration replay
 capsules needed by their owners. Locks, callbacks, clients, subscribers, and
-process cursors are recreated. Mission-activity observations retain their existing
+process cursors are recreated. Historical activity observations retain their existing
 transient feed contract; a checkpoint cannot reconstruct payloads never persisted.
 
 Projection format/code compatibility and checksums are verified before restore.
