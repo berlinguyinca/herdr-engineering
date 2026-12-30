@@ -123,7 +123,7 @@ def _identities(record, *, inventory=None):
         raw = record.get(field)
         if not isinstance(raw, str):
             continue
-        if field == "repository_id" or "://" in raw or raw.startswith("//") or "@" in raw:
+        if field != "repository" or "://" in raw or raw.startswith("//") or "@" in raw:
             absolute = canonical_repository(_forge_link(raw, None))
             if absolute:
                 anchors.add(absolute)
@@ -134,8 +134,11 @@ def _identities(record, *, inventory=None):
         value = record.get(field)
         if field.endswith("_url"):
             value = _forge_link(value, host, anchor)
-        elif field == "repository" and anchor and isinstance(value,str) and not value.startswith("/"):
-            value = _forge_link(value, host, anchor)
+        elif field == "repository" and host and isinstance(value,str) and not value.startswith("/"):
+            # Inventory repository is the relative forge path, including
+            # subgroups. Only a transport URL or explicit repo ID sets origin.
+            if "://" not in value and "@" not in value and not value.startswith(host+"/"):
+                value = "https://" + host + "/" + value
         # A previously normalized ID already includes the forge origin.
         # Other fields may legitimately be relative paths starting with the host label.
         if (field == "repository_id" and isinstance(host, str) and host and isinstance(value, str)

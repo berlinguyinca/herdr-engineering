@@ -392,3 +392,15 @@ def test_nested_dotted_namespaces_inherit_forge_from_clone():
     result = annotate_ci(view, repo)
     assert result["repos"][0]["repository_id"] == identity
     assert result["pipelines"]["org/frontend"][0]["related_sessions"] == [{"session_id": "s"}]
+
+
+def test_dotted_nested_repository_uses_explicit_host_without_other_anchor():
+    view = snapshot()
+    view["repos"]=[{"id":17,"forge_host":"gitlab.com","repository":"group.dev/nested/app"}]
+    assert annotate_ci(view,records())["repos"][0]["repository_id"]=="gitlab.com/group.dev/nested/app"
+
+
+def test_scheme_less_clone_still_checks_root_relative_forge_conflict():
+    view = snapshot()
+    view["repos"][0].update(clone_url="github.com/org/frontend.git",forge_url="/another/app")
+    assert annotate_ci(view,records())["repos"][0]["repository_id"] is None
