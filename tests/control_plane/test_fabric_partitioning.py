@@ -134,7 +134,7 @@ def _row(n, entity_type="inspector", **extra):
 def _seed(db, inspector=250, other=60):
     rows = [_row(i) for i in range(inspector)]
     rows += [_row(1000 + i, "service") for i in range(other)]
-    rows += [_row(2000 + i, "mission", source="agent", source_sequence=i + 1, actor={"id": "alice", "kind": "agent"})
+    rows += [_row(2000 + i, "note", source="agent", source_sequence=i + 1, actor={"id": "alice", "kind": "agent"})
              for i in range(10)]
     _put(db, rows)
     return len(rows)
@@ -222,7 +222,7 @@ def test_cutover_catches_up_writes_updates_and_deletes_made_during_the_backfill(
     db.q("DELETE FROM fabric_events WHERE event_id='e1'")
     db.q("DELETE FROM fabric_events WHERE event_id='e249'")      # deleted before it was ever copied
     assert db.run(fp.backfill(db.conn, ON))["done"]
-    _put(db, [_row(5002, "mission")])                             # after the backfill completed
+    _put(db, [_row(5002, "note")])                             # after the backfill completed
     expected = _fingerprint(db)
     result = db.run(fp.cutover(db.conn, ON))
     assert result["phase"] == "partitioned"
@@ -284,7 +284,7 @@ def test_uniqueness_survives_partitioning(db):
     assert db.one("SELECT count(*) FROM fabric_events") == n + 1
     # the v2 sequence rule still holds within a partition
     with pytest.raises(asyncpg.UniqueViolationError):
-        _put(db, [_row(9000, "mission", source="agent", source_sequence=3, actor={"id": "alice"})])
+        _put(db, [_row(9000, "note", source="agent", source_sequence=3, actor={"id": "alice"})])
 
 
 def test_cutover_refuses_inspector_rows_with_v2_envelopes(db):

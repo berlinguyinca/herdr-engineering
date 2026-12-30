@@ -648,9 +648,6 @@ def test_generation_and_attempts_persist_across_a_restart(tmp_path, acknowledged
     assert repo[0].deployment_plans.attempts("hive-gateway", T2) == 1
 
     class Source:
-        def missions(self):
-            return []
-
         def sessions(self):
             return []
 

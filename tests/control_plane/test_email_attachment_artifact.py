@@ -135,7 +135,7 @@ def test_permission_scope_is_the_mail_audience_and_nothing_wider():
     assert w.sees(OWNER, node) and w.sees(READER, node)
     # a bystander key, an operator and a room member who was not on the mail see nothing
     member = {"kind": "member", "id": "user:bob", "authenticated_by": "collab",
-              "access": {"rooms": frozenset({"room-1"}), "room_ws": frozenset(), "room_missions": frozenset()}}
+              "access": {"rooms": frozenset({"room-1"}), "room_ws": frozenset()}}
     assert not w.sees(STRANGER, node) and not w.sees(OPERATOR, node) and not w.sees(member, node)
     assert not w.sees(STRANGER, f"{node}@{out['version_id']}")
 

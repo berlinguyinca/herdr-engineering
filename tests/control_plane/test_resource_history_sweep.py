@@ -48,7 +48,6 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
     from pathlib import Path
 
     import asyncpg
-    import pytest
 
     from herdr_engineering.control_plane.sink import DurableEventSink
     from tests.control_plane._private_pg import private_postgres
@@ -72,7 +71,7 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                       ('resource_usage', now(), '{"occurred_at":"2020-12-31T23:30:00"}'),
                       ('resource_usage', now(), '{"occurred_at":"2020-01-01T00:00:00Z"}'),
                       ('resource_usage', now(), '{}'),
-                      ('mission', '2020-01-01', '{}');
+                      ('note', '2020-01-01', '{}');
                 """)
                 )
                 sink = DurableEventSink(dsn=dsn, run=runner.run)
@@ -93,7 +92,7 @@ def test_resource_history_prune_keeps_recent_and_operational_rows():
                 assert (
                     runner.run(
                         conn.fetchval(
-                            "SELECT count(*) FROM fabric_events WHERE entity_type='mission'"
+                            "SELECT count(*) FROM fabric_events WHERE entity_type='note'"
                         )
                     )
                     == 1

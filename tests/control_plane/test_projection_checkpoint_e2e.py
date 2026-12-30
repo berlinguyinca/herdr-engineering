@@ -273,7 +273,7 @@ def test_postgres_dirty_domain_recovery_matches_forced_full_replay(durable):
     conn, run, recover = durable
     prefix, rows = domain_rows()
     columns = (
-        "event_id,sequence,event_type,entity_type,entity_id,mission_id,session_id,"
+        "event_id,sequence,event_type,entity_type,entity_id,session_id,"
         "payload,schema_version,source_timestamp,ingest_timestamp,source,source_sequence,"
         "actor,visibility_scope,evidence_refs"
     )

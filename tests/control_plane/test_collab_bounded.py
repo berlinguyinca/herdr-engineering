@@ -485,7 +485,7 @@ def test_a_task_of_one_room_or_one_agent_is_invisible_to_every_other_delegate(wo
     plain, _, _ = enroll(w, label="plain")
     assert code(w.s.create_delegation, w.alice, w.room, body(target_agent_id=plain.id)) == 404
     assert code(w.s.delegations_inbox, plain) == 403
-    # a mission or room claim in the body is refused, never trusted
+    # a retired identifier or room claim in the body is refused, never trusted
     assert code(w.s.create_delegation, w.alice, w.room, {**body(target_agent_id=pr1.id), "room_id": w.room2}) == 400
     assert code(w.s.create_delegation, w.alice, w.room, {**body(target_agent_id=pr1.id), "mission_id": "m1"}) == 400
 
@@ -534,7 +534,7 @@ def test_nobody_but_the_service_can_write_or_attach_to_accepted_proposal_nodes(w
     w.s.decide_proposal(w.alice, w.room, pid, {"decision": "accept", "expected_digest": w.s.get_proposal(w.alice, w.room, pid)["digest"]})
     art, tnode = "artifact:hcn-proposal." + pid, "task:hcn-delegation." + tid
     keyed = {"kind": "ingest", "id": "key:zz", "authenticated_by": "api_key"}
-    w.ing.key_scopes["key:zz"] = {"rooms": frozenset({w.room}), "missions": frozenset()}
+    w.ing.key_scopes["key:zz"] = {"rooms": frozenset({w.room})}
     before = w.repo.graph.snapshot()
 
     def send(principal, n, etype, payload, entity):

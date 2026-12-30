@@ -18,7 +18,6 @@ class Event:
         default_factory=lambda: datetime.now(UTC))
     entity_type: str = ""
     entity_id: str = ""
-    mission_id: str | None = None
     session_id: str | None = None
     sequence: int = 0
     event_type: str = ""
@@ -77,7 +76,6 @@ def _is_unique_violation(exc: BaseException) -> bool:
 
 def make_event(entity_type: str, entity_id: str, event_type: str, *,
                payload: dict[str, Any] | None = None,
-               mission_id: str | None = None,
                session_id: str | None = None,
                source: datetime | None = None) -> Event:
     now = source or datetime.now(UTC)
@@ -87,7 +85,6 @@ def make_event(entity_type: str, entity_id: str, event_type: str, *,
         ingest_timestamp=datetime.now(UTC),
         entity_type=entity_type,
         entity_id=entity_id,
-        mission_id=mission_id,
         session_id=session_id,
         event_type=event_type,
         payload=payload or {},
@@ -130,49 +127,23 @@ class EventStore:
         payload = event.payload
         if not isinstance(payload, str):
             payload = json.dumps(payload or {})
-        legacy_args = (
-            event.event_id, event.sequence, event.event_type,
-            event.entity_type, event.entity_id, event.mission_id,
-            event.session_id, payload, event.source_timestamp,
-            event.ingest_timestamp, event.schema_version,
-        )
+        columns = ("event_id", "sequence", "event_type", "entity_type", "entity_id", "session_id",
+                   "payload", "source_timestamp", "ingest_timestamp", "schema_version")
+        args = (event.event_id, event.sequence, event.event_type, event.entity_type, event.entity_id,
+                event.session_id, payload, event.source_timestamp, event.ingest_timestamp, event.schema_version)
+        # Older journals lack the v2 and trace extensions. Only write the columns in use.
         v2 = any(getattr(event, name) is not None for name in V2_COLUMNS) or event.trace_id is not None
         if v2:
-            # v1 events keep the legacy 11-column INSERT so they still work
-            # against a database that has not applied migration 0003.
-            sql = (
-                f"INSERT INTO {self._table} "
-                "(event_id, sequence, event_type, entity_type, entity_id, "
-                " mission_id, session_id, payload, source_timestamp, "
-                " ingest_timestamp, schema_version, "
-                " source, source_sequence, causation_id, correlation_id, "
-                " actor, visibility_scope, evidence_refs, org_id, project_id, "
-                " room_id, workspace_id, task_id, agent_id) "
-                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,"
-                "$16,$17,$18,$19,$20,$21,$22,$23,$24) "
-                "ON CONFLICT DO NOTHING RETURNING event_id")
-            args = legacy_args + (
-                event.source, event.source_sequence, event.causation_id,
-                event.correlation_id,
-                None if event.actor is None else json.dumps(event.actor),
-                event.visibility_scope,
-                None if event.evidence_refs is None
-                else json.dumps(event.evidence_refs),
-                event.org_id, event.project_id, event.room_id,
-                event.workspace_id, event.task_id, event.agent_id)
-        else:
-            sql = (
-                f"INSERT INTO {self._table} "
-                "(event_id, sequence, event_type, entity_type, entity_id, "
-                " mission_id, session_id, payload, source_timestamp, "
-                " ingest_timestamp, schema_version) "
-                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) "
-                "ON CONFLICT DO NOTHING RETURNING event_id")
-            args = legacy_args
-        if v2 and event.trace_id is not None:
-            sql = sql.replace("room_id, workspace_id, task_id, agent_id)", "room_id, workspace_id, task_id, agent_id, trace_id)") \
-                     .replace("$22,$23,$24)", "$22,$23,$24,$25)")
-            args = args + (event.trace_id,)
+            columns += V2_COLUMNS
+            for name in V2_COLUMNS:
+                value = getattr(event, name)
+                args += (json.dumps(value) if value is not None and name in V2_JSON_FIELDS else value,)
+        if event.trace_id is not None:
+            columns += ("trace_id",)
+            args += (event.trace_id,)
+        params = ",".join(f"${idx}" for idx in range(1, len(columns) + 1))
+        sql = (f"INSERT INTO {self._table} ({', '.join(columns)}) VALUES ({params}) "
+               "ON CONFLICT DO NOTHING RETURNING event_id")
         try:
             row = await self._conn.fetchrow(sql, *args)
         except Exception as exc:
@@ -257,7 +228,6 @@ def _row_to_event(row: dict[str, Any]) -> Event:
         ingest_timestamp=row["ingest_timestamp"],
         entity_type=row["entity_type"],
         entity_id=row["entity_id"],
-        mission_id=row.get("mission_id"),
         session_id=row.get("session_id"),
         sequence=row["sequence"],
         event_type=row["event_type"],

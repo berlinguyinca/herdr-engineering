@@ -53,13 +53,13 @@ def err(fn, *a, **kw):
 def fx(w):
     """The HCN cast over a graph that shares the service's clock, wired as the combined server wires it."""
     repo = ControlPlaneRepo(now=w.s.clock)
-    scope = {"rooms": ("*",), "missions": ("*",)}
+    scope = {"rooms": ("*",)}
     ing = IngestService(repo, key_scopes={n: dict(scope) for n in ("key:writer", "key:op", "key:r1", "key:r2", "key:other")})
     ing.reserved_node = w.s.is_external_node
     ing.service_node = w.s.is_hcn_node
 
     def sink(envelope, principal, valid=None):
-        ing.key_scopes[principal["id"]] = {"rooms": frozenset({envelope["room_id"]}), "missions": frozenset()}
+        ing.key_scopes[principal["id"]] = {"rooms": frozenset({envelope["room_id"]})}
         return ing.ingest(envelope, principal, valid=valid)
     w.s.lineage_sink = sink
     w.s.graph_source = lambda: repo.graph
@@ -376,7 +376,8 @@ def test_review_quorum_counts_as_verified_only_when_configured_and_satisfied(fx)
 
 def test_retired_groups_never_inflate_room_totals(fx):
     f = fx
-    node(f.feed, "task:hidden", state="done", scope="mission", room_id=f.room, mission_id="old")
+    with pytest.raises(PermissionError):
+        node(f.feed, "task:hidden", state="done", scope="mission", room_id=f.room, mission_id="old")
     merged_task(f,7)
     for who in (f.alice,f.bob,f.carol):
         out = prog(f,who)
@@ -798,13 +799,13 @@ def hidden_noise(f):
     node(f.feed, "ci:h-private", state="failed", scope="private")
     node(f.feed, "task:h-room2", state="blocked", room_id=f.room2)
     node(f.feed, "ci:h-room2", state="failed", room_id=f.room2)
-    node(f.feed, "attempt:h-mission", state="expired", scope="mission", room_id=f.room, mission_id="m-secret")
-    node(f.feed, "task:h-mission", state="done", scope="mission", room_id=f.room, mission_id="m-secret")
+    node(f.feed, "attempt:h-workspace", state="expired", scope="room", room_id=f.room, workspace_id="unlinked")
+    node(f.feed, "task:h-workspace", state="done", scope="room", room_id=f.room, workspace_id="unlinked")
     node(f.feed, "approach:h", state="selected", scope="private")
     node(f.feed, PR2, state="merged", room_id=f.room2, principal=OPERATOR)
     edge(f.feed, "produced", "task:h-room2", PR2, room_id=f.room2, principal=OPERATOR)
     for i in range(8):
-        node(f.feed, f"task:h-more{i}", state="done", scope="mission", room_id=f.room, mission_id="m-secret")
+        node(f.feed, f"task:h-more{i}", state="done", scope="room", room_id=f.room, workspace_id="unlinked")
 
 
 def test_hidden_nodes_change_no_number_no_item_and_no_count(fx):
@@ -826,7 +827,7 @@ def test_hidden_nodes_change_no_number_no_item_and_no_count(fx):
                 d.pop("as_of", None)
             assert a == b, who                                                        # byte-for-byte the same view
     blob = json.dumps(after)
-    assert "h-private" not in blob and "h-room2" not in blob and "h-mission" not in blob and "m-secret" not in blob
+    assert "h-private" not in blob and "h-room2" not in blob and "h-workspace" not in blob and "unlinked" not in blob
 
 
 def test_revoked_workspace_disappears_on_the_next_read(fx):
@@ -957,7 +958,8 @@ def test_cost_is_self_reported_totalled_and_suppressed_when_few_report(fx):
 def test_retired_groups_stay_suppressed_even_above_the_minimum_size(fx):
     f=fx
     for i in range(8):
-        node(f.feed,f"task:s{i}",state="running",scope="mission",room_id=f.room,mission_id="retired")
+        with pytest.raises(PermissionError):
+            node(f.feed,f"task:s{i}",state="running",scope="mission",room_id=f.room,mission_id="retired")
         assert stats(f,f.bob)["milestones"] == []
         assert prog(f,f.bob)["room"]["tasks"] == 0
 

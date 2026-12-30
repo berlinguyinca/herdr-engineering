@@ -39,7 +39,8 @@ from .stream_policy import CORE_TYPES
 # v9 groups resource usage by recorded session and kind.
 # v10 narrows historical lineage to supported room and workspace scopes.
 # v11 limits public activity to supported event streams.
-PROJECTION_SCHEMA_VERSION = 11
+# v12 restores journal rows using session identity alone.
+PROJECTION_SCHEMA_VERSION = 12
 # NO_STATE_CHANGE: ID validation and the unused report helper do not modify stored streams.
 # NO_STATE_CHANGE: dropped an unused snapshot query column outside inspector event reduction.
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.

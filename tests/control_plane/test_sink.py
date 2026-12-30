@@ -40,7 +40,7 @@ def test_sink_persists_repo_events():
     assert ev[2] == "SessionCreated"
     assert ev[3] == "session"
     assert ev[4] == sid
-    assert ev[6] == sid
+    assert ev[5] == sid
 
 
 def test_sink_is_idempotent_across_restart_like_sequences():

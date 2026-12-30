@@ -194,10 +194,10 @@ def test_valid_session_and_agent_pass_through_and_client_is_not_spoofable():
     repo, key, proxy, seen, _, srvs = _setup()
     try:
         _post_headers(proxy, key, {"model": "qwen", "messages": []},
-                      {"X-InferWeave-Session-ID": "mission-9", "X-InferWeave-Agent-ID": "implementer",
+                      {"X-InferWeave-Session-ID": "session-9", "X-InferWeave-Agent-ID": "implementer",
                        "X-InferWeave-Client-ID": "someone-else"})
         h = seen[0]["headers"]
-        assert h["x-inferweave-session-id"] == "mission-9"
+        assert h["x-inferweave-session-id"] == "session-9"
         assert h["x-inferweave-agent-id"] == "implementer"
         assert h["x-inferweave-client-id"] == "herdr:proj-a"
     finally:

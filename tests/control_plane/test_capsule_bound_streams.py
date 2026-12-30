@@ -38,14 +38,14 @@ def observation(host, n):
 def sched_event(host, n):
     return {"event_id": f"so-{host}-{n}", "schema_version": 1, "source_timestamp": _iso(NOW),
             "ingest_timestamp": _iso(NOW), "entity_type": "scheduler_observation", "entity_id": host,
-            "mission_id": None, "session_id": None, "sequence": n, "event_type": "SchedulerHostObserved",
+            "session_id": None, "sequence": n, "event_type": "SchedulerHostObserved",
             "payload": observation(host, n)}
 
 
 def token_event(n, age_days):
     stamp = _iso(NOW - age_days * DAY)
     return {"event_id": f"tu-{n}", "schema_version": 1, "source_timestamp": stamp, "ingest_timestamp": stamp,
-            "entity_type": "token_usage", "entity_id": "proj", "mission_id": None, "session_id": None,
+            "entity_type": "token_usage", "entity_id": "proj", "session_id": None,
             "sequence": n, "event_type": "token_usage.recorded",
             "payload": {"request_id": f"req-{n}", "model": "m", "input_tokens": 1, "output_tokens": 1,
                         "occurred_at": stamp}}

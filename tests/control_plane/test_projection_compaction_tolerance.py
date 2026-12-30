@@ -68,14 +68,14 @@ def test_compaction_plus_appended_tail_equals_full_replay(durable):  # noqa: F81
 
 
 @pytest.mark.parametrize("statement", [
-    "DELETE FROM fabric_events WHERE entity_type='mission'",
+    "DELETE FROM fabric_events WHERE entity_type='note'",
     "UPDATE fabric_events SET actor='{\"id\":\"x\"}' WHERE event_id='s0-1'",
     "TRUNCATE fabric_events",
 ])
 def test_other_structural_mutations_still_reject(durable, statement):  # noqa: F811
     conn, run, recover = durable
     run(seed(conn))
-    run(put(conn, "m-1", 0, "mission-1", "MissionCreated", 1100, entity_type="mission"))
+    run(put(conn, "m-1", 0, "note-1", "NoteCreated", 1100, entity_type="note"))
     recover(publish=True)
     run(conn.execute(statement))
     _, source, _ = recover()

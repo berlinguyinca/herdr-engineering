@@ -319,7 +319,7 @@ class ControlPlaneRepo:
             raise RuntimeError("durable deployment persistence requires an acknowledged sink")
         stamp = self._stamp()
         row = {"event_id": new_id("event"), "schema_version": 1, "source_timestamp": stamp,
-               "ingest_timestamp": stamp, "mission_id": None, "session_id": None, **ev}
+               "ingest_timestamp": stamp, "session_id": None, **ev}
         # Callers hold a store lock (the force requests, the escalation ledger): a hung
         # database must fail this write (fail closed), not pin the permit and inbox threads.
         # A write that lands after the timeout only ever errs towards "not done".
@@ -347,7 +347,7 @@ class ControlPlaneRepo:
         stamp = self._stamp()
         self._sink.record({"event_id": new_id("event"), "schema_version": 1,
                            "source_timestamp": stamp, "ingest_timestamp": stamp,
-                           "mission_id": None, "session_id": None, **ev})
+                           "session_id": None, **ev})
 
     def _persist_source_state(self, state):
         """Mirror per-source state to the durable sink when it supports it."""
@@ -2115,7 +2115,7 @@ class ControlPlaneRepo:
                     fields = ((*_REPORT_FIELDS, 'report_id', 'summary', 'attempt', 'source', 'runners',
                                'index_complete', 'skipped_steps') if kind in ('ci_report', 'ci_logtests')
                               else (*_PIPELINE_FIELDS, 'event', 'ref', 'url', 'coverage', 'stale',
-                                    'project_id', 'language', 'mission_id', 'mission_key', 'session_id'))
+                                    'project_id', 'language', 'session_id'))
                     payloads = [{key: row[key] for key in fields if key in row} for row in payloads]
                 return copy.deepcopy(payloads)
             pipelines = rows("ci_observation")
@@ -2735,7 +2735,7 @@ class ControlPlaneRepo:
             self._event_order.append((kind, identity, stream[-1]["sequence"]))
 
     def record_event(self, entity_type, entity_id, event_type, payload=None,
-                     mission_id=None, session_id=None, require_durable=False, publish=True,
+                     session_id=None, require_durable=False, publish=True,
                      envelope=None, feed=True, journal=True):
         """Record one event. ``journal=False`` keeps it out of the durable sink (and the durable feed counts) but leaves
         the in-memory stream and the listeners as they are: a no-op write that is not worth a journal row. ``envelope`` (a normalised v2 envelope) makes it the
@@ -2760,7 +2760,7 @@ class ControlPlaneRepo:
                 "source_timestamp": self._stamp(),
                 "ingest_timestamp": self._stamp(),
                 "entity_type": entity_type, "entity_id": entity_id,
-                "mission_id": mission_id, "session_id": session_id,
+                "session_id": session_id,
                 "sequence": seq, "event_type": event_type,
                 "payload": payload or {},
             }
@@ -2771,7 +2771,6 @@ class ControlPlaneRepo:
                 ev["schema_version"] = env["schema_version"]
                 ev["source_timestamp"] = env["occurred_at"] or env["received_at"]
                 ev["ingest_timestamp"] = env["received_at"]
-                ev["mission_id"] = mission_id or env.get("mission_id")
                 meta = {"content_sha256": env["content_hash"]}
                 if env.get("agent_ops"):
                     meta["agent_ops"] = dict(env["agent_ops"])

@@ -50,7 +50,7 @@ def sequences(stream):
 
 def test_counter_matches_the_old_scan_on_a_live_repo():
     repo = ControlPlaneRepo()
-    for stream in (("mission", "m1"), ("session", "s1"), ("service", "sv1"), ("note", "n1")):
+    for stream in (("task", "t1"), ("session", "s1"), ("service", "sv1"), ("note", "n1")):
         for index in range(4):
             expected = legacy_sequence(repo, stream[0], stream[1])
             assert (
@@ -70,12 +70,12 @@ def test_growing_stream_uses_a_counter_without_adding_keys_for_singletons():
 
 def test_restored_repo_seeds_counters_from_the_max_sequence_per_stream():
     source = ControlPlaneRepo()
-    for stream in (("mission", "m1"), ("session", "s1")):
+    for stream in (("task", "t1"), ("session", "s1")):
         for index in range(5):
             source.record_event(stream[0], stream[1], "Recorded", {"index": index})
     restored = ControlPlaneRepo()
     restored.import_state(source.export_state())
-    for stream in (("mission", "m1"), ("session", "s1")):
+    for stream in (("task", "t1"), ("session", "s1")):
         assert sequences(restored.stream(stream[0], stream[1])) == [0, 1, 2, 3, 4]
         for index in range(3):
             expected = legacy_sequence(restored, stream[0], stream[1])

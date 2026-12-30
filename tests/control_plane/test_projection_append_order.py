@@ -10,7 +10,7 @@ from herdr_engineering.control_plane.projection_checkpoint import (
 )
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
-STRUCTURED = {name: [] for name in ('missions', 'sessions', 'services', 'hosts')}
+STRUCTURED = {name: [] for name in ('sessions', 'services', 'hosts')}
 
 
 def event(identity, sequence, received, payload, kind='HostHeartbeat', entity_type='host'):

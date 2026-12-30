@@ -22,7 +22,6 @@
       "state": "queued"
     }
   ],
-  "mission_id": null,
   "predecessor_id": "handoff_b73b1f9032ac4c698bb3bf317abb91ac",
   "provenance": {},
   "redaction": {

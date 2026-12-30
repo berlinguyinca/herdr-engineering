@@ -64,7 +64,7 @@ def test_load_into_populates_repo():
 
 def test_load_into_idempotent_and_events_ordered():
     rows = [_row(event_id=f"e{i}", sequence=i, event_type=f"E{i}",
-                 entity_type="session", entity_id="s1", mission_id=None,
+                 entity_type="session", entity_id="s1",
                  session_id="s1", payload={},
                  source_timestamp=f"2026-01-01T00:00:0{i}+00:00",
                  ingest_timestamp=f"2026-01-01T00:00:0{i}+00:00",

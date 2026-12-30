@@ -51,8 +51,8 @@ def cx(fab):
     w.s.replay_history = "full"                             # the test clock and the ingest clock differ
     w.s.steering = normalize_steering(ON)
     w.ing.service_node = w.s.is_hcn_node                   # as ControlPlaneServer wires it
-    w.ing.key_scopes["key:writer"] = {"rooms": ("*",), "missions": ("*",)}
-    w.ing.key_scopes["key:other"] = {"rooms": ("*",), "missions": ("*",)}
+    w.ing.key_scopes["key:writer"] = {"rooms": ("*",)}
+    w.ing.key_scopes["key:other"] = {"rooms": ("*",)}
     w.feed = Feed(w.ing)
     w.lk1 = link(w, ws="ws-1", grants=["status"])
     w.lk2 = link(w, ws="ws-2", grants=["tabs"])

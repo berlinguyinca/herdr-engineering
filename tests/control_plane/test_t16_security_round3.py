@@ -457,8 +457,8 @@ def test_a_healthy_service_answers_the_same_401_for_the_same_bad_tokens():
         assert code(c.authenticate, header, None) == 401
 
 
-# ======================================================================== minor 5: strip_before on a shared mission
-def test_a_mission_event_written_from_another_room_is_shown_to_the_reader_after_their_join(fab):
+# ======================================================================== minor 5: strip_before on cross-room history
+def test_an_event_written_from_another_room_is_shown_to_the_reader_after_their_join(fab):
     g = fab.repo.graph
     g._first_ts["m-ev-after"] = (500.0, "room-r1-the-reader-is-not-in")
     g._first_ts["m-ev-before"] = (50.0, "room-r1-the-reader-is-not-in")

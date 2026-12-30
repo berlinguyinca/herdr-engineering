@@ -39,7 +39,7 @@ def get(server, **query):
 def start(db, kind, checkpoint):
     shapes = {
         'host': ('HostHeartbeat', {'host_name': 'host', 'tailnet_ip': '100.64.0.1', 'cpu': 1, 'mem': 2}),
-        'session': ('SessionUpdated', {'host_id': 'h', 'mission_id': None, 'agent_role': 'pi',
+        'session': ('SessionUpdated', {'host_id': 'h', 'agent_role': 'pi',
                                        'model': 'model', 'status': 'stopped'}),
         'service': ('ServiceUpdated', _snapshot()),
     }

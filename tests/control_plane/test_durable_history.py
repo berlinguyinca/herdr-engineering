@@ -49,7 +49,7 @@ def digest(value):
 def test_equivalent_snapshots_all_survive_pages_and_legacy_stream(db, kind):
     event_type, payload = {
         "host": ("HostHeartbeat", dict(host_name="node", tailnet_ip="100.64.0.1", cpu=1, mem=2)),
-        "session": ("SessionUpdated", dict(host_id="h", mission_id=None, agent_role="pi", model="m", status="active")),
+        "session": ("SessionUpdated", dict(host_id="h", agent_role="pi", model="m", status="active")),
         "service": ("ServiceUpdated", _snapshot()),
     }[kind]
     rows = [_row(kind, "h|'quoted", event_type, payload, n) for n in range(123)]

@@ -82,7 +82,7 @@ def _forge(dsn, real_max):
     for i in range(real_max + 2):                       # sequences 0 .. real_max + 1 on the collab/log stream
         repo.record_event("collab", "log", "member_added", {**body, **(shape if i == real_max + 1 else {})})
     repo.record_event("collab", "elsewhere", "member_added", body)       # a foreign stream
-    repo.record_event("mission", "m1", "mission.created", {"n": 1})      # an unrelated row that must not move
+    repo.record_event("note", "n1", "note.created", {"n": 1})      # an unrelated row that must not move
 
 
 def test_collab_repair_apply_on_real_postgres_moves_forged_rows_and_nothing_else(pg):

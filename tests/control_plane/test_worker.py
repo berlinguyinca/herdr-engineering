@@ -14,7 +14,7 @@ class _Svc:
             "last_seen": datetime.now(UTC) - timedelta(seconds=999),
         }]
 
-    async def list(self, host_id=None, mission_id=None):
+    async def list(self, host_id=None):
         return self.services
 
     async def update_health(self, service_id, health):

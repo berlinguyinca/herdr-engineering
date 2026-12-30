@@ -103,7 +103,7 @@ async def seed(conn, rows, *, big=0):
                         json.dumps({"service_name": "App", "host_id": "h", "port": 8000, "status": "healthy",
                                     "description": f"Version {n}"}), None, None, None, stamp, stamp))
         records.append((f"sess-{n}", base + 100 + n, "SessionUpdated", "session", "sess-one",
-                        json.dumps({"host_id": "h", "mission_id": "m1", "agent_role": "dev", "model": "x",
+                        json.dumps({"host_id": "h", "agent_role": "dev", "model": "x",
                                     "status": "active"}), None, None, None, stamp, stamp))
     records.append(("pref-global", base + 200, "inspector.preferences", "inspector", "s0",
                     json.dumps({"scope": "global", "prefs": {"max_events_per_session": 20}, "_received_at": T0 + 5}),
@@ -131,7 +131,7 @@ def reference_replay(conn, run):
     async def read():
         async with ProjectionStore(conn).snapshot() as point:
             structured = {name: [dict(r) for r in await conn.fetch(f"SELECT * FROM {name}")]
-                          for name in ("missions", "sessions", "services", "hosts")}
+                          for name in ("sessions", "services", "hosts")}
             raw = await _rows(conn, "SELECT * FROM fabric_events ORDER BY (projection_position IS NOT NULL),"
                                     "projection_position NULLS FIRST,ingest_timestamp,sequence,event_id")
             return structured, raw, {**point, "raw_rows": len(raw), "public_rows": sum(feed_visible(r) for r in raw)}

@@ -5,7 +5,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from herdr_engineering.control_plane.api import ControlPlaneServer, _COMMIT
+from herdr_engineering.control_plane.api import _COMMIT, ControlPlaneServer
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 
@@ -42,7 +42,7 @@ def test_probe_is_lean_and_gate_compatible():
         st, body = _get(srv, "/api/v1/health?probe=1", key="vk")
         assert st == 200 and isinstance(body["capabilities"], list)
         # The heavy payload is deliberately absent from the probe.
-        for heavy in ("performance", "inspector", "events", "missions", "sessions",
+        for heavy in ("performance", "inspector", "events", "sessions",
                       "hosts", "services", "by_route", "recent_requests"):
             assert heavy not in body, heavy
     finally:

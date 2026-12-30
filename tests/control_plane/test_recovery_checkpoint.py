@@ -143,9 +143,9 @@ def test_pointer_publication_is_atomic_and_failure_preserves_previous_generation
         load_checkpoint_events,
     )
 
-    _insert(db, [_row("mission", "m", "MissionStarted", {"title": "original"}, 0)])
+    _insert(db, [_row("note", "n", "NoteCreated", {"title": "original"}, 0)])
     first = _build(db)
-    _insert(db, [_row("session", "s", "SessionStarted", {"mission_id": "m", "status": "stopped"}, 1)])
+    _insert(db, [_row("session", "s", "SessionStarted", {"status": "stopped"}, 1)])
 
     async def exercise():
         conn, reader = await asyncpg.connect(db.dsn), await asyncpg.connect(db.dsn)
@@ -266,7 +266,7 @@ def test_operator_builder_uses_private_config_and_prints_only_metrics(db, monkey
     from herdr_engineering import fleet_config
     from herdr_engineering.control_plane import recovery_checkpoint
 
-    _insert(db, [_row("mission", "m", "MissionStarted", {"title": "private title"}, 0)])
+    _insert(db, [_row("note", "n", "NoteCreated", {"title": "private title"}, 0)])
     monkeypatch.setattr(fleet_config, "load_fleet_config", lambda path: SimpleNamespace(
         section=lambda name: {"pg_dsn": db.dsn}))
     assert recovery_checkpoint.main(["--fleet-config", "/private/config.yaml"]) == 0
@@ -294,7 +294,7 @@ def test_operator_builder_does_not_print_exception_secrets(monkeypatch, capsys):
 def test_commit_during_build_is_uncovered_tail(db):
     from herdr_engineering.control_plane.recovery_checkpoint import build_checkpoint
 
-    _insert(db, [_row("mission", "m", "MissionStarted", {"title": "first"}, 10)])
+    _insert(db, [_row("note", "n", "NoteCreated", {"title": "first"}, 10)])
 
     async def exercise():
         builder, writer = await asyncpg.connect(db.dsn), await asyncpg.connect(db.dsn)
@@ -308,7 +308,7 @@ def test_commit_during_build_is_uncovered_tail(db):
                     await writer.execute("""
                         INSERT INTO fabric_events (event_id, entity_type, entity_id, event_type,
                             sequence, source_timestamp, ingest_timestamp, payload)
-                        VALUES ('during-build', 'mission', 'm', 'MissionStarted', 5,
+                        VALUES ('during-build', 'note', 'n', 'NoteCreated', 5,
                                 '2026-10-26T00:00:05Z', '2026-10-26T00:00:05Z', '{"title":"late"}')
                     """)
                 return await builder.execute(sql, *args)
@@ -332,7 +332,7 @@ def test_existing_reader_keeps_old_generation_during_successful_publication(db):
         load_checkpoint_events,
     )
 
-    _insert(db, [_row("mission", "m", "MissionStarted", {"title": "first"}, 0)])
+    _insert(db, [_row("note", "n", "NoteCreated", {"title": "first"}, 0)])
     first = _build(db)
 
     async def exercise():
@@ -344,7 +344,7 @@ def test_existing_reader_keeps_old_generation_during_successful_publication(db):
                 await writer.execute("""
                     INSERT INTO fabric_events (event_id, entity_type, entity_id, event_type,
                         sequence, source_timestamp, ingest_timestamp, payload)
-                    VALUES ('after-reader', 'mission', 'm', 'MissionStarted', 1, now(), now(), '{"title":"second"}')
+                    VALUES ('after-reader', 'note', 'n', 'NoteCreated', 1, now(), now(), '{"title":"second"}')
                 """)
                 second = await build_checkpoint(writer)
                 after, same_metrics = await load_checkpoint_events(reader)

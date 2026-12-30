@@ -78,7 +78,6 @@ def _dict_to_event(ev: dict) -> Event:
         ingest_timestamp=_parse_dt(ev.get("ingest_timestamp")),
         entity_type=ev.get("entity_type", ""),
         entity_id=ev.get("entity_id", ""),
-        mission_id=ev.get("mission_id"),
         session_id=ev.get("session_id"),
         sequence=ev.get("sequence", 0),
         event_type=ev.get("event_type", ""),

@@ -40,7 +40,7 @@ def test_batches_are_bounded_and_preserve_domain_history():
         try:
             await conn.execute("""
             INSERT INTO fabric_events(event_id,sequence,event_type,entity_type,source_timestamp)
-            VALUES ('e1',1,'MissionCreated','mission',now()-interval '90 days');
+            VALUES ('e1',1,'NoteCreated','note',now()-interval '90 days');
             INSERT INTO inspector_rollup(day,session_id,agent_id,model_id,tool_name,event_kind,input_tokens)
             VALUES (current_date-90,'s','a','model','tool','usage',13);
             INSERT INTO resource_usage(occurred_at,kind) SELECT now() - n*interval '1 day','sample'

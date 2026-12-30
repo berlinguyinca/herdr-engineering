@@ -222,10 +222,10 @@ def test_durable_replay_decodes_payloads_and_preserves_idempotency(tmp_path):
         def events(self):
             return [json.loads(line) for line in (tmp_path / 'events').read_text().splitlines()]
 
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
     journal = Journal()
     repo = ControlPlaneRepo(now=lambda: NOW, sink=journal)

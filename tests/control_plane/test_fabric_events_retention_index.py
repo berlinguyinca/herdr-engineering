@@ -73,7 +73,7 @@ def test_retention_delete_uses_the_index_on_200k_rows():
                 INSERT INTO fabric_events (event_id, sequence, event_type, entity_type,
                                            entity_id, source_timestamp)
                 SELECT 'ev_' || g, g, 'x.recorded',
-                       (ARRAY['token_usage','session','host','mission','service'])[1 + g % 5],
+                       (ARRAY['token_usage','session','host','note','service'])[1 + g % 5],
                        'e' || (g % 500),
                        now() - interval '14 days 5 minutes' + (g * interval '6 seconds')
                 FROM generate_series(1, 200000) g

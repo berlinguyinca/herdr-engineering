@@ -1,10 +1,11 @@
 import asyncio
+import hashlib
 from pathlib import Path
 
 from herdr_engineering.control_plane import db
 
 REQUIRED_TABLES = {
-    "hosts", "host_samples", "missions", "mission_events", "mission_stage_runs",
+    "hosts", "host_samples",
     "plans", "plan_revisions", "sessions", "session_events", "agents", "agent_runs",
     "services", "service_events", "artifacts", "artifact_bindings",
     "artifact_materializations", "token_usage", "resource_usage", "test_runs",
@@ -18,6 +19,8 @@ _MIGRATION = Path(__file__).parents[2] / "deploy" / "control-plane" / "migration
 
 def test_phase1_schema_contains_all_spec_tables():
     sql = _MIGRATION.read_text()
+    # Pin the complete immutable baseline, including historical tables.
+    assert hashlib.sha256(_MIGRATION.read_bytes()).hexdigest() == "c0fe28ae8d78e3493000b3259deb75ff4117f0de74f2d102146b92f04c9d257d"
     for table in REQUIRED_TABLES:
         assert f"CREATE TABLE {table}" in sql, f"missing table {table}"
 
@@ -25,7 +28,7 @@ def test_phase1_schema_contains_all_spec_tables():
 def test_phase1_schema_indexes_heavily_queried_fields():
     sql = _MIGRATION.read_text()
     assert "CREATE INDEX" in sql
-    for col in ("mission_id", "session_id", "host_id", "event_type"):
+    for col in ("session_id", "host_id", "event_type"):
         assert col in sql
 
 

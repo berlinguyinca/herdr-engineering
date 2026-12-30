@@ -69,10 +69,10 @@ def test_durable_event_replay_decodes_database_json_payloads(tmp_path):
         def events(self):
             return [json.loads(line) for line in (tmp_path / 'events.jsonl').read_text().splitlines()]
 
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
     journal = EventJournal()
     repo = ControlPlaneRepo(sink=journal)
@@ -154,7 +154,7 @@ def test_actual_durable_sink_preserves_passed_summary_through_sql_serialization(
         def __init__(self):
             self.connection = sqlite3.connect(tmp_path / 'events.sqlite')
             self.connection.row_factory = sqlite3.Row
-            self.connection.execute('CREATE TABLE fabric_events (event_id TEXT PRIMARY KEY, sequence INTEGER, event_type TEXT, entity_type TEXT, entity_id TEXT, mission_id TEXT, session_id TEXT, payload TEXT, source_timestamp TEXT, ingest_timestamp TEXT, schema_version INTEGER)')
+            self.connection.execute('CREATE TABLE fabric_events (event_id TEXT PRIMARY KEY, sequence INTEGER, event_type TEXT, entity_type TEXT, entity_id TEXT, session_id TEXT, payload TEXT, source_timestamp TEXT, ingest_timestamp TEXT, schema_version INTEGER)')
 
         async def fetchrow(self, sql, *args):
             parameters = {str(index): value.isoformat() if isinstance(value, datetime) else value
@@ -166,10 +166,10 @@ def test_actual_durable_sink_preserves_passed_summary_through_sql_serialization(
         def events(self):
             return [dict(row) for row in self.connection.execute('SELECT * FROM fabric_events')]
 
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
     database = SQLiteEventDatabase()
     sink = DurableEventSink(conn=database, run=asyncio.run)
@@ -254,10 +254,10 @@ def disk_event_journal(tmp_path):
         def events(self):
             return [json.loads(line) for line in (tmp_path / 'journal.jsonl').read_text().splitlines()]
 
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
     return DiskEventJournal()
 

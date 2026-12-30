@@ -254,7 +254,7 @@ def test_as_of_replay_cannot_resurrect_a_retracted_node():
     gate = install_gate(repo.graph, acl)
     owner = {"kind": "agent", "id": "key:aaaaaaaaaaaa", "authenticated_by": "api_key"}
     member = {"kind": "member", "id": "user:alice", "authenticated_by": "collab",
-              "access": {"rooms": frozenset({"r1"}), "room_ws": frozenset(), "room_missions": frozenset()}}
+              "access": {"rooms": frozenset({"r1"}), "room_ws": frozenset()}}
     acl.grant("art_1", "api-key:aaaaaaaaaaaa1111:agent", {"read", "edit", "admin"})
     acl.grant("art_1", "user:alice", {"read"})
     v = {"version_id": "ver_1", "artifact_id": "art_1", "version_number": 1, "output_manifest": []}

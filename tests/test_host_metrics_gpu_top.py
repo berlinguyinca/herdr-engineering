@@ -64,11 +64,11 @@ def _ps_only(fixture):
 
 
 def test_owner_comes_from_agent_lookup(monkeypatch):
-    s = HostSampler(agent_lookup=lambda pid: "pi:mission-1" if pid == 42 else None)
+    s = HostSampler(agent_lookup=lambda pid: "pi:session-1" if pid == 42 else None)
     monkeypatch.setattr(s, "_run", _ps_only("ps_output.txt"))
     out = s.sample()
     top = {e["pid"]: e for e in out["top"]["cpu"]}
-    assert top[42]["owner"] == "pi:mission-1"
+    assert top[42]["owner"] == "pi:session-1"
     assert top[1]["owner"] is None
     assert out["agents_running"] == 0  # ps worked, no agent binary running
 
