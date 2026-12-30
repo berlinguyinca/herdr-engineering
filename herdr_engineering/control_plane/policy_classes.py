@@ -28,6 +28,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+import string
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -957,6 +958,18 @@ def _effective_scope(policy: PolicyClass) -> dict[str, tuple[tuple[str, ...], ..
     return grants
 
 
+def _already_covered(existing: tuple[str, ...], entry: str) -> bool:
+    if _glob_hits(existing, entry):
+        return True
+    # At the path length boundary only single-character suffixes fit.
+    # Otherwise a wildcard includes more two-character targets than the
+    # entire class can enumerate, and only an identical glob covers it.
+    if len(entry) == 255 and entry.endswith("/*"):
+        allowed = string.ascii_letters + string.digits + "_-"  # "." is not a valid segment
+        return all(entry[:-1] + suffix in existing for suffix in allowed)
+    return False
+
+
 def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ...]]:
     """Per-field additions from ``value`` (a mapping of field -> entries, or a list applied to every field)."""
     if isinstance(value, Mapping):
@@ -988,7 +1001,7 @@ def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ..
                 raise PolicyClassError(
                     "adding the first contextual restriction would narrow the policy"
                 )
-        added = tuple(entry for entry in added if not _glob_hits(existing, entry))
+        added = tuple(entry for entry in added if not _already_covered(existing, entry))
         if len(existing) + len(added) > MAX_ENTRIES:
             raise PolicyClassError(f"scope.{name} may hold at most {MAX_ENTRIES} entries")
         out[name] = added

@@ -1960,3 +1960,29 @@ def test_first_effective_grant_can_reconcile_conflicting_contexts():
             at=T0,
             reason="still impossible",
         )
+
+
+def test_maximum_length_wildcard_must_cover_a_new_concrete_target():
+    import string
+
+    prefix = "/".join(["a" * 63] * 3 + ["b" * 61]) + "/"
+    assert len(prefix) == 254
+    names = tuple(prefix + c for c in string.ascii_letters + string.digits + "_-")
+    with pytest.raises(pc.PolicyClassError, match="add scope"):
+        pc.widen(
+            make(scope=pc.Scope(repos=names)),
+            "scope",
+            {"repos": [prefix + "*"]},
+            actor="operator",
+            at=T0,
+            reason="already complete",
+        )
+    wider = pc.widen(
+        make(scope=pc.Scope(repos=names[:-1])),
+        "scope",
+        {"repos": [prefix + "*"]},
+        actor="operator",
+        at=T0,
+        reason="one valid name missing",
+    )
+    assert wider.scope.covers("repo", names[-1])
