@@ -936,15 +936,19 @@ def parse_policy_classes(raw: Any, *, now: float | None = None) -> tuple[PolicyC
 
 # ---------------------------------------------------------------------------------------------------- views
 def class_view(
-    policy: PolicyClass, *, spend: float = 0.0, at: float | None = None, cap: float | None = None
+    policy: PolicyClass,
+    *,
+    spend: float | None = None,
+    at: float | None = None,
+    cap: float | None = None,
 ) -> dict:
     """The shape the API and the digest serve. ``remaining`` is ``None`` for anything not in force: a suspended or
     revoked class has no budget to speak of."""
     effective = policy.ceiling.cap if cap is None else min(policy.ceiling.cap, _amount(cap, "cap"))
     active = at is not None and policy.in_force(at)
-    spend = _amount(spend, "recorded spend")
+    spend = None if spend is None else _amount(spend, "recorded spend")
     remaining = None
-    if active and spend >= policy.ceiling.spent_before:
+    if active and spend is not None and spend >= policy.ceiling.spent_before:
         exact = max(0, Fraction(str(effective)) - Fraction(str(spend)))
         remaining = float(exact)
         if Fraction(str(remaining)) > exact:
@@ -1055,7 +1059,11 @@ def propose_from_approval(
         if (
             row.get("target") == target
             and row.get("project") == project
-            and row.get("milestone") == milestone
+            and (
+                row.get("milestone") in (None, target.name)
+                if target.kind == "milestone"
+                else row.get("milestone") == milestone
+            )
             and row.get("action_type") == action_type
             and row.get("currency", "USD") == approval.get("currency", "USD")
             and row.get("cost") is not None

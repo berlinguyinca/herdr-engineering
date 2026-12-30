@@ -1546,3 +1546,16 @@ def test_allowed_digest_rows_require_consistent_scope(kind):
         pc.audit_digest([{**row, kind: "other"}])
     row.pop(kind)
     assert pc.audit_digest([row])["classes"][0]["project"] == "one"
+
+
+def test_unknown_spend_has_no_verified_headroom():
+    assert pc.class_view(cls(), at=T0)["remaining"] is None
+    assert pc.class_view(cls(), at=T0, spend=0)["remaining"] == 25
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_proposal_prices_equivalent_milestone_context(explicit):
+    target = pc.Target("milestone", "one")
+    current = approval(target=target, milestone="one" if explicit else None)
+    prior = approval(target=target, milestone=None if explicit else "one", cost=9)
+    assert pc.propose_from_approval(current, history=[prior], now=T0).ceiling.cap == 9
