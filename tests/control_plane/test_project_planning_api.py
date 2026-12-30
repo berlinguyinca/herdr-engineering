@@ -1,0 +1,139 @@
+"""Authenticated console reads using real PostgreSQL and a live loopback server."""
+
+import json
+import secrets
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import asyncpg
+import pytest
+
+from herdr_engineering.control_plane.api import ControlPlaneServer
+from herdr_engineering.control_plane.bridge import PostgresSource, load_into
+from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from herdr_engineering.control_plane.sink import DurableEventSink
+from herdr_engineering.control_plane.usage_spend import usage_prices_config
+from tests.control_plane.test_inspector_write_modes import database as private_db
+
+database = private_db
+
+
+@pytest.fixture
+def planning(database):
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    dsn = f"postgresql://t@/postgres?host={socket}"
+    source = PostgresSource(dsn=dsn)
+    writer = source._run(asyncpg.connect(dsn))
+    repo = ControlPlaneRepo(sink=DurableEventSink(conn=writer, run=source._run, dsn=dsn))
+    load_into(repo, source)
+    key = secrets.token_hex(32)
+    prices = usage_prices_config({"prices": [{"model": "metered", "input": 1, "output": 2}]})
+    server = ControlPlaneServer(repo, api_key=key, host="127.0.0.1", port=0, usage_prices=prices)
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    server.wait_until_ready()
+
+    def read(path, signed=True):
+        req = Request(
+            f"http://127.0.0.1:{server.port}/api/v1/{path}",
+            headers={"X-API-Key": key} if signed else {},
+        )
+        try:
+            with urlopen(req, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as exc:
+            return exc.code, json.load(exc)
+
+    try:
+        yield read, conn, run, repo
+    finally:
+        server.shutdown()
+        thread.join(timeout=4)
+        source._run(writer.close())
+        source.close()
+
+
+def test_seeded_portfolio_and_scope_cannot_be_selected_by_client(planning):
+    read, conn, run, _ = planning
+    assert read("projects", False)[0] == 401
+    status, body = read("projects")
+    assert status == 200
+    assert {p["project_id"] for p in body["projects"]} == {
+        "herdr-platform",
+        "pi-engineering",
+        "agar",
+        "inferweave",
+    }
+    assert read("projects?tenant_id=other")[0] == 400
+    assert read("projects/missing")[0] == 404
+    assert read("projects/herdr-platform")[1]["milestones"]
+
+
+def test_week_and_month_include_linked_sessions_exclusively(planning):
+    read, conn, run, repo = planning
+    run(
+        conn.execute("""INSERT INTO console_project(tenant_id,project_id,name) VALUES ('other','herdr-platform','private');
+     INSERT INTO console_milestone(tenant_id,project_id,milestone_id,title,due_at) VALUES
+        ('dev-fleet','herdr-platform','one','Release','2026-09-01T00:00:00Z'),
+        ('dev-fleet','herdr-platform','two','Later','2026-09-08T00:00:00Z'),
+        ('other','herdr-platform','one','Secret','2026-09-02T00:00:00Z');
+     INSERT INTO console_session_link(tenant_id,project_id,milestone_id,session_id)
+        VALUES ('dev-fleet','herdr-platform','one','s1')""")
+    )
+    repo.upsert_session("s1", host_id="host", pane_id="p1", status="blocked")
+    for group in ("week", "month"):
+        status, body = read("timeline?start=2026-09-01&end=2026-09-08&granularity=" + group)
+        assert status == 200
+        assert [r["milestone_id"] for r in body["entries"]] == ["one"]
+        assert body["entries"][0]["at_risk"]
+    status, detail = read("projects/herdr-platform")
+    assert status == 200
+    assert detail["status"] == "blocked"
+    first = next(m for m in detail["milestones"] if m["milestone_id"] == "one")
+    assert first["sessions"][0]["session_id"] == "s1"
+    assert first["sessions"][0]["pane_id"] == "p1"
+    assert "Secret" not in json.dumps(detail)
+    assert read("timeline?start=invalid")[0] == 400
+    assert read("timeline?granularity=day")[0] == 400
+
+
+def test_spend_uses_linked_sessions_and_real_provider_pricing(planning):
+    read, conn, run, repo = planning
+    run(
+        conn.execute("""UPDATE console_project SET budget_usd=1.00 WHERE project_id='agar';
+        INSERT INTO console_session_link(tenant_id,project_id,milestone_id,session_id)
+        VALUES ('dev-fleet','agar','enrollment','s1')""")
+    )
+    repo.upsert_session("s1", host_id="h", status="working", pane_id="p1")
+    repo.record_token_usage("agar", "metered", 1000000, 500000, session_id="s1")
+    repo.record_token_usage("other", "metered", 2000000, 0, session_id="s1")
+    status, detail = read("projects/agar")
+    assert status == 200
+    assert detail["spend"] == 2 and detail["over_budget"] is True
+    assert read("projects/pi-engineering")[1]["spend"] is None
+
+
+def test_closed_database_does_not_report_an_empty_portfolio(planning):
+    read, conn, run, repo = planning
+    run(conn.execute("ALTER TABLE console_milestone RENAME TO offline"))
+    assert read("projects")[0] == 503
+
+
+def test_summary_and_detail_use_the_same_cached_cut(planning):
+    read, conn, run, _ = planning
+    status, first = read("projects")
+    assert status == 200
+    run(conn.execute("UPDATE console_project SET name='Changed' WHERE project_id='agar'"))
+    second = read("projects/agar")[1]
+    assert second["name"] == "AGAR fleet"
+    assert second["as_of"] == first["as_of"]
+
+
+def test_no_raw_storage_details_on_unavailable_usage(planning):
+    read, conn, run, _ = planning
+    run(conn.execute("ALTER TABLE llm_usage_hourly RENAME TO unavailable"))
+    status, body = read("projects")
+    assert status == 503
+    assert "llm_usage_hourly" not in str(body)
