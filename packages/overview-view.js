@@ -536,7 +536,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     if(!zone && !start)return;
     const next=sanitizeWeekPreferences({timeZone:zone?zone.value:data.timeZone,weekStart:start?start.value:data.weekStart});
     applyWeekPrefs(next);saveWeekPreferences(weekStore,next);
-    delete data.weeklyHistory;loadWeekly();draw();
+    delete data.weeklyHistory;loadWeekly(true);draw();
   });
   container.addEventListener('click',event=>{
     // G5: in-memory only (per page); keys come from our own markup and are validated by weekCardModel.
@@ -559,26 +559,40 @@ export function mountOverview(container, client, { freshness = () => null, workC
   });
   // Refresh on a terminal transition or preference change. Use existing session
   // polls to retry failed history reads without adding a background timer.
-  let weeklyAbort=new AbortController(), weeklySeq=0, retryHistoryAt=Infinity;
-  function loadWeekly() {
-    if(!states.sessions?.loaded && !data.sessions || !workCenter || typeof client.weeklyEvents!=='function')return;
-    weeklyAbort.abort();weeklyAbort=new AbortController();
-    const signal=weeklyAbort.signal, seq=++weeklySeq;
+  let weeklyAbort=null, weeklyPending=false, retryHistoryAt=Infinity;
+  async function loadWeekly(windowChanged=false) {
+    if(disposed || !states.sessions?.loaded || !workCenter || typeof client.weeklyEvents!=='function')return;
+    if(weeklyAbort && !windowChanged){weeklyPending=true;return;}
+    weeklyAbort?.abort();
+    const controller=new AbortController();
+    weeklyAbort=controller;
+    weeklyPending=false;
     retryHistoryAt=Infinity;
     states.weekly={loaded:false,error:states.weekly?.error || false};
-    let window_;
-    try { const win=weekWindow({now:Date.now(),timeZone:userTimeZone(data),weekStartsOn:WEEK_STARTS[userWeekStart(data)]}); window_={since:new Date(win.start).toISOString(),until:new Date(win.end).toISOString()}; } catch { window_=null; }
-    Promise.resolve(window_ && client.weeklyEvents({...window_,limit:500,signal})).then(body=>{
-      if(disposed || seq!==weeklySeq || !window_)return;
+    const timeout=setTimeout(()=>controller.abort(),15000);
+    try {
+      const win=weekWindow({now:Date.now(),timeZone:userTimeZone(data),weekStartsOn:WEEK_STARTS[userWeekStart(data)]});
+      const body=await client.weeklyEvents({since:new Date(win.start).toISOString(),until:new Date(win.end).toISOString(),limit:500,signal:controller.signal});
+      if(disposed || weeklyAbort!==controller)return;
+      if(controller.signal.aborted)throw new Error('Weekly history timed out');
       if(!Array.isArray(body?.events) || !body.coverage || typeof body.coverage!=='object')throw new Error('Invalid response');
       data.weeklyHistory={events:body.events,coverage:body.coverage};
-      states.weekly={loaded:true,error:false};draw();
-    }).catch(error=>{
-      if(disposed || signal.aborted || seq!==weeklySeq)return;
+      states.weekly={loaded:true,error:false};
+    } catch(error) {
+      if(disposed || weeklyAbort!==controller)return;
       retryHistoryAt=Date.now()+30000;
-      states.weekly={loaded:false,error:`Could not read weekly history: ${requestErrorDetail(error)}`};draw();
-    });
+      states.weekly={loaded:false,error:`Could not read weekly history: ${requestErrorDetail(error)}`};
+    } finally {
+      clearTimeout(timeout);
+      if(weeklyAbort===controller){
+        weeklyAbort=null;
+        if(!disposed){
+          draw();
+          if(weeklyPending && !states.weekly.error)void loadWeekly();
+        }
+      }
+    }
   }
   document.addEventListener('visibilitychange',visibility);visibility();
-  return {refresh,dispose(){disposed=true;weeklyAbort.abort();clearInterval(clock);polling.dispose();document.removeEventListener('visibilitychange',visibility);}};
+  return {refresh,dispose(){disposed=true;weeklyAbort?.abort();clearInterval(clock);polling.dispose();document.removeEventListener('visibilitychange',visibility);}};
 }

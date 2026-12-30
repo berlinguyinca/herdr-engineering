@@ -249,3 +249,16 @@ test('failed weekly history recovers on a later session refresh and then stays i
  await page.clock.runFor(40000);
  assert.equal(calls,2);
 }));
+
+test('a stalled weekly read times out and recovers through session refresh',async()=>withPage(async(page,base)=>{
+ let calls=0;
+ await boot(page,base,'/overview',withFlag((p,url)=>p===WEEKLY
+  ? (++calls===1 ? {__hang:true} : weeklyBody())
+  : rawHandler(p,url)));
+ await until(()=>calls===1,'first history read');
+ await page.clock.runFor(16000);
+ await until(async()=>/weekly history could not be read/i.test(await page.locator(card).innerText()),'bounded weekly read',2000);
+ await page.clock.runFor(40000);
+ await until(async()=>/history from/.test(await page.locator(card).innerText()),'history restored');
+ assert.equal(calls,2);
+}));
