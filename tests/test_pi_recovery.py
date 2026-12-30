@@ -421,7 +421,8 @@ def test_native_receipt_without_top_level_ok_is_valid():
     assert transport.command(TARGET, "w1:p1", "continue")["type"] == "agent_prompted"
 
 
-def test_model_picker_refreshes_in_place_once_then_continues(tmp_path):
+@pytest.mark.parametrize("after_reload", [{}, {"failure": None}, {"models": []}])
+def test_model_picker_refreshes_in_place_once_then_continues(tmp_path, after_reload):
     wire, store, plan = setup(tmp_path)
     original = wire.command
     refreshed = False
@@ -435,7 +436,7 @@ def test_model_picker_refreshes_in_place_once_then_continues(tmp_path):
         if args[-1] == "/reload":
             wire.events.append((wire.clock.now(), "/reload"))
             refreshed = True
-            wire.state.update(reloadAck=True, instanceId="reloaded-instance")
+            wire.state.update(reloadAck=True, instanceId="reloaded-instance", **after_reload)
         else:
             original(*args)
             if args[-1].startswith("/model ") and not refreshed:
@@ -444,6 +445,9 @@ def test_model_picker_refreshes_in_place_once_then_continues(tmp_path):
     wire.keys = keys
     wire.command = command
     report = apply(wire, store, plan)
+    if after_reload:
+        assert [e[1] for e in wire.events] == ["/model metabolomics/working", "esc", "/reload"]
+        return
     assert report["sessions"][0]["status"] == "accepted"
     assert [e[1] for e in wire.events][:4] == [
         "/model metabolomics/working",
@@ -587,7 +591,10 @@ def test_upgrade_never_overrides_completed_or_paused_evidence(tmp_path):
     assert plan["sessions"][0]["reason"] == "current UI reports an operator pause"
 
 
-@pytest.mark.parametrize("async_reply", [False, True, "gap", "transport_gap", "pause_after_reload"])
+@pytest.mark.parametrize(
+    "async_reply",
+    [False, True, "gap", "transport_gap", "pause_after_reload", "pending_after_reload"],
+)
 def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkeypatch, async_reply):
     from herdr_engineering import pi_recovery
 
@@ -652,11 +659,14 @@ def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkey
         return receipt
 
     wire.maintenance = maintenance
-    if async_reply == "pause_after_reload":
+    if async_reply in ("pause_after_reload", "pending_after_reload"):
 
         def probe(target, model):
             if wire.state["runtime"]["commit"] == revision:
-                wire.state["operatorPausedUI"] = True
+                if async_reply == "pause_after_reload":
+                    wire.state["operatorPausedUI"] = True
+                else:
+                    wire.state["runtime"]["pending"] = True
             return True
 
         wire.probe = probe
@@ -666,8 +676,8 @@ def test_opted_in_upgrade_is_fenced_before_interactive_recovery(tmp_path, monkey
     )
     assert plan["sessions"][0]["status"] == "eligible"
     report = apply(wire, store, plan)
-    if async_reply == "pause_after_reload":
-        assert wire.state["operatorPausedUI"]
+    if async_reply in ("pause_after_reload", "pending_after_reload"):
+        assert wire.state.get("operatorPausedUI") or wire.state["runtime"]["pending"]
         assert not wire.events
         return
     assert report["sessions"][0]["status"] == "accepted"
@@ -1088,3 +1098,9 @@ def test_runtime_contract_change_after_probe_stops_model_switch(tmp_path):
     wire.change_on_probe = {"sessionControl": False}
     apply(wire, store, plan)
     assert not wire.events
+
+
+def test_malformed_runtime_is_excluded_at_planning(tmp_path):
+    wire, store, _ = setup(tmp_path)
+    wire.state.update(runtime=["bad"], sessionControl=False)
+    assert create_plan(store, [TARGET], transport=wire)["sessions"][0]["status"] == "excluded"

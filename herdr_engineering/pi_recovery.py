@@ -294,12 +294,14 @@ def exclusion(item, *, allow_upgrade=False):
         return "agent is active, blocked or unknown"
     if item.get("currentTool") or item.get("promptReady") is not True or item.get("busyUI") is True:
         return "session is not at a verified settled prompt"
-    if item.get("runtime", {}).get("interactiveIdle") is False:
+    if item.get("sessionControl") is not True or not isinstance(item.get("runtime"), dict):
+        return "unsupported session control contract"
+    if item["runtime"].get("pending") is not False:
+        return "runtime activation not settled"
+    if item["runtime"].get("interactiveIdle") is False:
         return "runtime reports active interactive work"
     if any(item.get(k) is None for k in IDENTITY):
         return "missing identity proof"
-    if item.get("sessionControl") is not True:
-        return "unsupported session control contract"
     if item.get("failure") != "inference":
         return "no current inference-outage failure evidence"
     if type(item.get("requiredContext")) is not int or item["requiredContext"] <= 0:
@@ -328,6 +330,17 @@ def compatible(item):
 
 def proof(item):
     return {k: item[k] for k in IDENTITY}
+
+
+def _confirm_recovery(plan, current, model):
+    if exclusion(current) or not any(m["id"] == model["id"] for m in compatible(current)):
+        raise ValueError("recovery eligibility changed after model probe")
+    revision = plan.get("desiredRevision")
+    if revision and (
+        current["runtime"].get("commit") != revision
+        or current["runtime"].get("interactiveIdle") is not True
+    ):
+        raise ValueError("upgraded runtime identity/readiness not verified")
 
 
 def _fresh(transport, target, item, *, settled=True):
@@ -670,15 +683,7 @@ def apply_recovery(
                     ):
                         raise ValueError("upgraded runtime/model no longer eligible")
                 current = _fresh(transport, target, entry)
-                if (
-                    exclusion(current)
-                    or not any(m["id"] == model["id"] for m in compatible(current))
-                    or (
-                        plan.get("desiredRevision")
-                        and current["runtime"].get("commit") != plan["desiredRevision"]
-                    )
-                ):
-                    raise ValueError("recovery eligibility changed after model probe")
+                _confirm_recovery(plan, current, model)
                 transport.command(target, entry["paneId"], "/model metabolomics/" + model["id"])
                 sleep(0.5)
                 current = _fresh(transport, target, entry, settled=False)
@@ -686,6 +691,8 @@ def apply_recovery(
                     current = refresh_interactive(
                         transport, target, entry, current, lambda: store.write(plan), sleep
                     )
+                    current = _fresh(transport, target, entry)
+                    _confirm_recovery(plan, current, model)
                     transport.command(target, entry["paneId"], "/model metabolomics/" + model["id"])
                     sleep(0.5)
                     current = _fresh(transport, target, entry, settled=False)
@@ -695,15 +702,10 @@ def apply_recovery(
                     raise ValueError("exact model acknowledgement unavailable; inspect pane")
                 if current.get("model") != model["id"] or current.get("provider") != "metabolomics":
                     raise ValueError("model/provider switch not verified in native transcript")
-                if exclusion(current):
-                    raise ValueError("session eligibility changed during model switch")
+                _confirm_recovery(plan, current, model)
                 current = _fresh(transport, target, entry)
-                if (
-                    exclusion(current)
-                    or current.get("model") != model["id"]
-                    or current.get("provider") != "metabolomics"
-                    or not any(m["id"] == model["id"] for m in compatible(current))
-                ):
+                _confirm_recovery(plan, current, model)
+                if current.get("model") != model["id"] or current.get("provider") != "metabolomics":
                     raise ValueError("session eligibility changed during model switch")
                 transport.command(target, entry["paneId"], CONTINUE)
                 _fresh(transport, target, entry, settled=False)
