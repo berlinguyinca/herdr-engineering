@@ -43,3 +43,10 @@ test('scheduling view labels mac manual-only and stale telemetry explicitly', ()
   assert.match(html, /Preview placement/);
 });
 
+
+test('cluster controls are separate from native host policy and explain zero capacity', () => {
+  const html = renderSchedulingView({ hosts: [] });
+  assert.match(html, /data-cluster-capacity/);
+  assert.match(html, /Slurm reservations/);
+  assert.match(html, /zero/i);
+});

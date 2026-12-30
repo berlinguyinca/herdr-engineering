@@ -38,4 +38,4 @@ ci_event:
 - Missing/stale provider data must display as unavailable/stale rather than inferred success.
 - Pileated-only fields are optional capabilities; valid Woodpecker behavior remains supported unchanged.
 - Control actions such as retry/cancel require upstream authorization and explicit capability advertisement.
-- Correlate CI to Git revision first, then mission/worktree when reliable correlation exists.
+- Correlate CI to Git revision first, then the exact session and worktree when the producer identifies them.

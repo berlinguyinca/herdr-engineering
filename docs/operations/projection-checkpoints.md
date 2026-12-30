@@ -253,7 +253,7 @@ budgets): `token_usage` and `resource_usage` streams, whose checkpointed rows ar
 kept verbatim and rebuilt into the usage projections on every restore. Inserts
 are appended and retention deletes removed by `(event_id, actor)`, so the result
 equals a complete replay. `service` and `session` keep their append path above.
-Everything else is refolded from its full stream: `host`, `mission`, `artifact`
+Everything else is refolded from its full stream: `host`, `artifact` and historical catalog records
 (ordered reducers over partial fields), `inspector` mutations that are not appends,
 `host_metrics`, CI kinds (`ci_report`, `ci_observation`, `ci_telemetry`,
 `ci_logtests`; `_trim_ci_history` evicts across streams, so appending is not
@@ -306,8 +306,7 @@ Complete retained history remains in PostgreSQL and backs the history APIs and
 explicit full exports. Checkpoint publication prunes checkpoint/change metadata,
 not raw events. Existing archive/retention jobs retain their separate policies.
 Private inspector, host-metric, identity, deployment and collaboration data stays
-outside the public activity feed and raw public history endpoints. Mission
-activity that the existing ingestion path treats as transient remains transient.
+outside the public activity feed and raw public history endpoints. Earlier private snapshots remain excluded from public history.
 
 The service catalog opts in with `view=catalog`; the legacy full-list endpoint
 keeps its response shape. Catalog cursors bind a bounded snapshot to its query.

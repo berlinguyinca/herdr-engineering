@@ -10,7 +10,7 @@ restarts. Canonical fleet configuration is mounted read-only, matches the
 protected candidate snapshot, and immutable image/config provenance is verified.
 Earlier pending/paused/rollback statements below describe historical checkpoints.
 
-Live APIs expose 72 missions, 413 sessions, 6,286 services, five hosts, and two
+Live APIs expose 72 historical catalog entries, 413 sessions, 6,286 services, five hosts, and two
 artifacts. All 46 duplicated initial name allocations were repaired through the
 normal version-checked rename API. Stable session IDs and event history were
 preserved. Replaying the actual durable identity records confirms version-two
@@ -27,7 +27,7 @@ The broad Python run passed 7,318 tests and found one accounting-order assumptio
 its corrected exact-multiset assertion and the complete proxy suite then passed.
 The broad Python command itself is not described as a clean pass.
 
-Twenty on-host reads per endpoint measured p95: health 3.54 ms, missions 1.83 ms,
+Twenty on-host reads per endpoint measured p95: health 3.54 ms, retired catalog 1.83 ms,
 sessions 10.49 ms, hosts 1.72 ms. The complete 6,286-service response remains the
 warm latency outlier at 1,202.89 ms p95; its UI uses loading/progress and preserves
 the full catalog. No worker requests were rejected during measurement.
@@ -45,7 +45,7 @@ the legacy one-minute readiness default is shorter than the measured replay.
 The deployer now defaults to 300 probes at two-second intervals (about ten
 minutes), retaining environment overrides. A delayed-readiness regression failed
 with the former 30-probe default and passed with the new budget. Only that default
-was also updated in the canonical and mission-UI legacy entry points; private
+was also updated in the canonical and legacy dashboard entry points; private
 backups preserve every original byte and all other local edits remain intact.
 This deployment-tool change does not require another application restart.
 The verified release subsequently became healthy again with 413 sessions and
@@ -74,8 +74,7 @@ Keep the original canonical checkout and all source branches recoverable.
 - Integration branch: `integration/herdr-complete-20261026`.
 - Recovery checkpoint: `8bc7c7e` preserves the first integration attempt, including
   artifact, scheduler, handoff, and publication additions.
-- Current upstream includes Pi snapshots, workspace mission namespaces, mission
-  delivery, analytics, architecture, graph, collaboration, and host telemetry.
+- Current upstream includes Pi snapshots, workspace identity and delivery, analytics, architecture, graph, collaboration, and host telemetry.
 - UI polish adds themes, skeletons, freshness, reduced motion, and responsive views.
 - CI polish adds the command center, diagnostics, and bulk controls.
 
@@ -88,7 +87,7 @@ removed newer router, API, repository, graph, analytics, and collaboration behav
 Those replacements must be reconciled against current upstream with additive ports.
 
 The structured entity tables are not the complete durable state. Event replay
-reconstructs missions, sessions, delivery, usage analytics, graph, host metrics,
+reconstructs sessions, delivery, usage analytics, graph, host metrics,
 and other projections. Disabling replay made startup faster by omitting product
 state. Full-history replay is required until complete projection checkpoints and
 durable history reads are implemented and verified.
@@ -103,7 +102,7 @@ be verified through actual authentication, without exposing credentials.
 1. Preserve all upstream routes, identities, permissions, and replay projections.
 2. Wire artifact, scheduler, handoff, publication, and client additions end to end.
 3. Preserve themes, skeletons, freshness, keyboard focus, reduced motion, mobile
-   layouts, and current CI/mission/agent inspection.
+   layouts, and current CI and agent inspection.
 4. Bound request work, retain actionable error causes, and expose request IDs,
    accurate latency/error metrics, and retry behavior.
 5. Verify restart replay against delivery, graph, usage, stage, namespace,
@@ -131,9 +130,9 @@ be verified through actual authentication, without exposing credentials.
 ## Full-history benchmark
 
 The read-only replay against the actual durable database completed in 212.754
-seconds with a 14,644.2 MiB peak RSS. It recovered 70 missions, 389 sessions,
+seconds with a 14,644.2 MiB peak RSS. It recovered 70 historical catalog entries, 389 sessions,
 3,976 services, four hosts, two artifacts, and all 1,788,611 visible events.
-Service and mission projections therefore cannot be omitted merely because the
+Service and historical catalog projections therefore cannot be omitted merely because the
 corresponding structured tables are empty. Cold-start cost remains a release
 concern and the deployment readiness deadline must accommodate measured replay.
 
@@ -148,7 +147,7 @@ concern and the deployment readiness deadline must accommodate measured replay.
   uploads, ACLs and bytes survived an HTTP-server restart.
 - Real Postgres testing found a heartbeat renaming bug and missing structured
   binding rows for artifact contexts; these are addressed through observed data,
-  without fabricated mission/session identities.
+  without fabricated session identities.
 
 The active goal remains incomplete until every acceptance gate is verified.
 
@@ -200,7 +199,7 @@ applies. Production has not been changed by this resumed work yet.
   appended events retain existing rows and shared enter motion. Eighteen
   history/analytics/motion tests passed. CI selection and adjacent checks passed
   46 tests; Attention comparison/error checks passed two.
-- Before rollout, live release `3f53537a6c67` returned 72 missions, 46 sessions,
+- Before rollout, live release `3f53537a6c67` returned 72 historical catalog entries, 46 sessions,
   264 services, and three hosts. Three-read median latency was 3.03 ms, 3.61 ms,
   24.59 ms, and 2.79 ms respectively. These are baseline measurements, not gains
   attributable to the pending integration. Retained event-only entities still
@@ -242,14 +241,14 @@ healthy previous release; the follow-up is on `fix/herdr-identity-replay-2026102
 - Event-history reads now support bounded cursor pages without changing the
   legacy unpaginated API contract. Cursor boundaries survive appends and reject
   pruning or changed anchors explicitly; duplicate sequence numbers do not
-  omit events. Mission and session histories load independently of detail data.
+  omit events. Session histories load independently of detail data.
 - Older history remains selected during live updates, with explicit navigation
   back to the newest events. Slow reads expose an indeterminate progress bar;
   errors retain the displayed history, request identity, and retry controls.
 - History pagination, durable handoff transitions, and request diagnostics:
   44 tests passed (`/tmp/herdr-history-handoff-metrics-final.log`).
 - History browser checks: three passed
-  (`/tmp/herdr-history-ui-final.log`); existing mission/session detail integration
+  (`/tmp/herdr-history-ui-final.log`); existing session detail integration
   checks also passed five tests.
 - The full JavaScript run found nine failures among 983 tests; UI gates found
   four among 268. Repairs and focused rechecks are in progress. Analytics
