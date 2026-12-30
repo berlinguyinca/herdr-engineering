@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lineageModel, commitSteps } from '../agents-lineage.js';
 
-const entry = (id, mission, created, updated, tab = 'current') => ({ id, host: 'h', role: id, tab, mission: mission ? { key: mission, title: mission } : null,
-  record: { created_at: created, updated_at: updated, mission_id: mission } });
+const entry = (id, workspace, created, updated, tab = 'current') => ({ id, host: 'h', role: id, tab, workspace,
+  record: { created_at: created, updated_at: updated } });
 
-test('agents are laid out one lane per mission, newest activity first', () => {
+test('agents are laid out one lane per session, newest activity first', () => {
   const m = lineageModel([entry('a', 'm1', '2026-10-28T10:00:00Z', '2026-10-28T10:30:00Z'), entry('b', 'm2', '2026-10-28T11:00:00Z', '2026-10-28T11:30:00Z'),
     entry('c', 'm1', '2026-10-28T10:40:00Z', '2026-10-28T10:50:00Z')], [], [], Date.parse('2026-10-28T12:00:00Z'));
-  assert.deepEqual(m.lanes.map(l => l.key), ['m2', 'm1']);
-  assert.equal(m.lanes[1].agents.length, 2);
+  assert.deepEqual(m.lanes.map(l => l.key), ['b', 'c', 'a']);
+  assert.equal(m.lanes[1].agents.length, 1);
   assert.equal(m.handoffs.length, 0);
 });
 
@@ -20,7 +20,7 @@ test('a handoff is drawn only when both ends are shown, and node ids resolve to 
   assert.deepEqual(m.handoffs.map(h => [h.from, h.to]), [['a', 'b']]);
 });
 
-test('more than eight missions are capped and counted', () => {
+test('more than eight sessions are capped and counted', () => {
   const es = Array.from({ length: 11 }, (_, i) => entry(`s${i}`, `m${i}`, '2026-10-28T10:00:00Z', `2026-10-28T10:${10 + i}:00Z`));
   const m = lineageModel(es, [], [], Date.parse('2026-10-28T12:00:00Z'));
   assert.equal(m.lanes.length, 8); assert.equal(m.hidden, 3);
@@ -74,4 +74,24 @@ test('commit lines say when they are loading or failed, and untimed lines sit be
  assert.match(steps.at(-2).text,/No commit link recorded: nothing in the window/);
  const many=commitSteps({state:'linked',commits:[{sha:'a'.repeat(40),run_number:1,state:'success',at:'2026-10-29T12:10:00Z'}],omitted:10,pull_requests:[]});
  assert.match(many.map(x=>x.text).join('|'),/10 more commits not listed/);
+});
+
+test('the handoff count includes only visible connections', () => {
+  const entries = Array.from({length: 9}, (_, i) => entry('s'+i,'w','2026-10-28T10:00:00Z',`2026-10-28T10:${10+i}:00Z`));
+  const m = lineageModel(entries,[{from:'s1',to:'s0'},{from:'s8',to:'s1'}]);
+  assert.deepEqual(m.handoffs.map(h => [h.from,h.to]), [['s8','s1']]);
+});
+
+test('a handoff uses the exact session identifier, including leading spaces',()=>{
+ const items=['a',' a','b'].map(id=>entry(id,'w','2026-10-28T10:00:00Z','2026-10-28T10:10:00Z'));
+ const links=lineageModel(items,[{from:'source',to:'b'}],[{id:'source',session_id:' a'}]);
+ assert.equal(links.handoffs[0].from,' a');
+});
+
+test('the story and chart resolve the same exact agent even if a node ID names another agent',()=>{
+ const tree={nodes:[{id:'a',session_id:' a'}],edges:[{from:'a',to:'b'}]};
+ assert.equal(agentStory({session_id:' a'},tree).hasHandoff,true);
+ assert.equal(agentStory({session_id:'a'},tree).hasHandoff,false);
+ tree.nodes.push({id:'a',session_id:'a'});
+ assert.equal(agentStory({session_id:' a'},tree).hasHandoff,false);
 });

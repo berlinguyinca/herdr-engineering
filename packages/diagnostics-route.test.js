@@ -27,7 +27,7 @@ const feed = (value) => { const calls = []; return { calls, fn: async () => { ca
 const mount = async (source) => { const el = { innerHTML: '' }; const returned = await mountDiagnostics(el, { source }); return { html: el.innerHTML, returned }; };
 
 // The sidebar is in EVERY dashboard screenshot the ui-gates compare (docs/operations/ui-gates.md): the five
-// captured surfaces are full-page captures of #/missions and #/personal-assistant, so one new sidebar row
+// captured surfaces are full-page captures of #/herd and #/personal-assistant, so one new sidebar row
 // re-baselines all of them at desktop light and dark, and the row count is already tight enough that a
 // content change on Missions overflows a phone (pipeline 1243). Diagnostics describes hosts, so it is a tab
 // of the Hosts section instead: one click from every Hosts page, highlighted in the sidebar with them, and
@@ -158,4 +158,12 @@ test('the page built from recorded control-plane answers names the hosts, their 
     assert.doesNotMatch(html, /data-diag-empty|data-diag-rejected|data-diag-unavailable|data-tl-unavailable/);
     assert.doesNotMatch(html, /<button\b|<form\b|<input\b|<a\b|onclick=|setInterval|setTimeout|addEventListener/);
   } finally { await new Promise((resolve) => server.close(resolve)); }
+});
+
+test('agent section exposes only active session, handoff and communication tabs', () => {
+  const row = sectionBlock.split('\n').find(line => line.includes("'/herd', 'Agents'"));
+  assert.deepEqual([...row.matchAll(/\['(\/[^']+)'/g)].map(match => match[1]),
+    ['/herd', '/handoffs', '/communications']);
+  const details = [...APP.matchAll(/^  '(\/[^']+\/:id\/(?:tests|reviews))':/gm)];
+  assert.deepEqual(details, []);
 });

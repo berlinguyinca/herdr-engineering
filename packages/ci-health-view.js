@@ -26,13 +26,13 @@ export function ciHealthUnavailable(history={},missingClient=false) {
   return `CI history unavailable: ${reason.replace(/[.]+$/,'')}.`;
 }
 
-// Persist user preferences per route context; repository/mission/session never become global filters.
-export function mountCiHealth(host,client,{onSelectRun=()=>{},onSelectStep=()=>{},onContext=()=>{},repository='',mission='',session='',search}={}) {
+// Persist user preferences per route context; repository/session never become global filters.
+export function mountCiHealth(host,client,{onSelectRun=()=>{},onSelectStep=()=>{},onContext=()=>{},repository='',session='',search}={}) {
   const doc=host.ownerDocument;
-  let context={repository,mission,session},commandProject=null,state,expanded,selection=null,selected=null,selectedKey='';
+  let context={repository,session},commandProject=null,state,expanded,selection=null,selected=null,selectedKey='';
   let history=null,model=null,orderSignature='',error='',disposed=false,timer=null,pending=null,generation=0;
   const listeners=new AbortController();
-  const storageKey=()=>`herdr.ci-health.v1:${JSON.stringify([context.repository || '',context.mission || '',context.session || ''])}`;
+  const storageKey=()=>`herdr.ci-health.v1:${JSON.stringify([context.repository || '','',context.session || ''])}`;
   function load() {
     let saved;try {saved=JSON.parse(doc.defaultView.localStorage.getItem(storageKey()) || 'null');} catch {saved=null;}
     state=ciHealthPreferences(saved);expanded=new Set(state.expanded);
@@ -89,12 +89,12 @@ export function mountCiHealth(host,client,{onSelectRun=()=>{},onSelectStep=()=>{
     return t.innerHTML;
   }
   function contextCoverageUnknown() {
-    return rows(history?.pipelines).some(record=>(context.mission && !['mission_key','mission_id','related_missions'].some(key=>Object.hasOwn(record,key))) || (context.session && !['session_id','related_sessions'].some(key=>Object.hasOwn(record,key))));
+    return rows(history?.pipelines).some(record=>(context.session && !['session_id','related_sessions'].some(key=>Object.hasOwn(record,key))));
   }
   function scopedHistory() {
     const projected=ciHealthProjectHistory(history||{},commandProject);
-    if(!context.mission && !context.session)return projected;
-    return {...projected,...(contextCoverageUnknown()?{coverage:{},status:'partial'}:{}),pipelines:rows(projected.pipelines).filter(record=>(!context.mission || (record.mission_key || record.mission_id)===context.mission || rows(record.related_missions).some(row=>(row.mission_key || row.mission_id)===context.mission)) && (!context.session || record.session_id===context.session || rows(record.related_sessions).some(row=>row.session_id===context.session)))};
+    if(!context.session)return projected;
+    return {...projected,...(contextCoverageUnknown()?{coverage:{},status:'partial'}:{}),pipelines:rows(projected.pipelines).filter(record=>(!context.session || record.session_id===context.session || rows(record.related_sessions).some(row=>row.session_id===context.session)))};
   }
   function selectedSteps() {
     if(!selected || !Array.isArray(selected.tasks))return '';
@@ -125,7 +125,7 @@ export function mountCiHealth(host,client,{onSelectRun=()=>{},onSelectStep=()=>{
     orderSignature=nextOrderSignature;
     const unavailable=history?.available===false;
     const hideHistory=unavailable&&!rows(history?.repos).length;
-    patchText(el('[data-health-status]'),error || (!history?'':unavailable?ciHealthUnavailable(history,history.missingClient):`${history.stale?'Stale history · ':''}${history.refreshing?'Refreshing history · ':''}${model.partial?'Partial history: coverage is incomplete. ':''}${state.mode==='runs'?'Last 24 matching runs per project; no date cutoff. ':'UTC timestamps. '}${contextCoverageUnknown()?'Context associations are unavailable for some runs; counts and coverage for this route are incomplete. ':context.mission || context.session?'Counts are limited to the current route context. ':''}Only completed success and failure outcomes contribute to pass/fail totals.`));
+    patchText(el('[data-health-status]'),error || (!history?'':unavailable?ciHealthUnavailable(history,history.missingClient):`${history.stale?'Stale history · ':''}${history.refreshing?'Refreshing history · ':''}${model.partial?'Partial history: coverage is incomplete. ':''}${state.mode==='runs'?'Last 24 matching runs per project; no date cutoff. ':'UTC timestamps. '}${contextCoverageUnknown()?'Context associations are unavailable for some runs; counts and coverage for this route are incomplete. ':context.session?'Counts are limited to the current route context. ':''}Only completed success and failure outcomes contribute to pass/fail totals.`));
     // The heatmap is rebuilt with innerHTML; a cell whose outcome symbol changed (same project and
     // bucket) flashes. A mode, scope or filter change re-keys the buckets, so it never flashes.
     const cellsBefore=nextOrderSignature===shownCells?snapshotText(el('[data-health-map]'),CELL,cellKey):null;
@@ -208,7 +208,7 @@ export function mountCiHealth(host,client,{onSelectRun=()=>{},onSelectStep=()=>{
       state=ciHealthPreferences(updated);syncControls();save();draw();
     },
     selectedRun(record){if(disposed)return;selected=record;selectedKey=record?runKey(record):'';draw();},
-    setContext(next={}){if(disposed)return;rememberDisclosures();save();context={repository:next.repository || '',mission:next.mission || '',session:next.session || ''};load();for(const name of ['search','branch'])if(typeof next[name]==='string')state[name]=bounded(next[name]);selected=null;selectedKey='';syncControls();draw(false);},
+    setContext(next={}){if(disposed)return;rememberDisclosures();save();context={repository:next.repository || '',session:next.session || ''};load();for(const name of ['search','branch'])if(typeof next[name]==='string')state[name]=bounded(next[name]);selected=null;selectedKey='';syncControls();draw(false);},
     dispose(){disposed=true;generation++;clearTimeout(timer);pending?.abort();pending=null;listeners.abort();},
   };
 }

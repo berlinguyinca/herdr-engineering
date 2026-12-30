@@ -4,28 +4,17 @@ import { overviewCards, sanitizeOverviewPreferences } from "./overview-view.js";
 import { usageStrip } from "./analytics-view.js";
 import { sessionEntries } from "./sessions-view.js";
 
-test("old layout settings cannot restore mission counters", () => {
-  for (const enabled of [false, true]) {
-    assert.ok(!overviewCards(enabled).includes("missions"));
-    assert.ok(
-      !sanitizeOverviewPreferences({ order: ["missions"] }).order.includes(
-        "missions",
-      ),
-    );
+test("old layout settings cannot restore removed counters", () => {
+  for (const enabled of [false,true]) {
+    const known = overviewCards(enabled);
+    assert.ok(!known.includes("obsolete"));
+    assert.ok(!sanitizeOverviewPreferences({order:["obsolete"]}).order.includes("obsolete"));
   }
-  assert.doesNotMatch(
-    usageStrip({ missions: { total: 7, completion_rate: 88 } }),
-    /mission|88%/i,
-  );
+  assert.doesNotMatch(usageStrip({unknown:{total:7,completion_rate:88}}), /88%/);
 });
-test("workspace association is distinct from historical Pi records", () => {
-  const session = { session_id: "s", mission_key: "herdr-ws:w1" };
-  const [row] = sessionEntries(
-    [session],
-    [{ mission_id: "herdr-ws:w1", title: "Desktop" }],
-  );
-  assert.equal(row.workspace, "Desktop");
-  assert.equal(row.mission, null);
+test("workspace labels require reported identity", () => {
+  const [row] = sessionEntries([{session_id:"s",workspace_id:"w1",workspace_name:"Desktop"}]);
+  assert.equal(row.workspace,"Desktop");
 });
 
 import { renderVersionRow } from "./artifact-history.js";
@@ -41,7 +30,7 @@ test("native revision counters never become Git links", () => {
   assert.equal(params.get("repository"), "org/repo");
   assert.equal(params.get("search"), sha);
 });
-test("versions link recorded provenance without inventing a mission", () => {
+test("versions link recorded provenance using the recorded session", () => {
   const html = renderVersionRow({
     version_id: "v1",
     session_id: "a/b",
@@ -53,16 +42,14 @@ test("versions link recorded provenance without inventing a mission", () => {
   assert.match(html, /&lt;job&gt;/);
   assert.match(html, /proj/);
   assert.match(html, /aaaaaaa/);
-  assert.doesNotMatch(html, /mission/i);
+
 });
 
 import { compactSessionRow } from "./sessions-view.js";
-test("workspace does not obscure a verified historical link", () => {
-  const [entry] = sessionEntries(
-    [{ session_id: "s", workspace_id: "w2", mission_key: "pi:old" }],
-    [{ mission_key: "pi:old", title: "Earlier work" }],
-  );
-  const html = compactSessionRow(entry);
-  assert.match(html, /Workspace: w2/);
-  assert.match(html, /Earlier work/);
+test("workspace labels retain direct session and usage links", () => {
+  const [entry] = sessionEntries([{session_id:"s", workspace_id:"w2"}]);
+  const html=compactSessionRow(entry);
+  assert.match(html,/Workspace: w2/);
+  assert.ok(html.includes("#/herd/session/s"));
+  assert.ok(html.includes("#/llm/session/s"));
 });

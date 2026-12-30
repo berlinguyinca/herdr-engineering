@@ -173,8 +173,7 @@ class AttentionMixin:
                 self._throttle("attn-mark:" + pr.key, cfg["acks_per_10min"], 600.0, "acknowledgement")
             reader = self._room_reader(access, room_id, pr.id,
                                        keep=(*cfg["evidence_writers"], f"collab:room:{room_id}"))
-            contexts = frozenset({("room", room_id, None), *(("mission", m, r) for r, m in access["room_missions"]
-                                                             if r == room_id)})
+            contexts = frozenset({("room", room_id, None)})
             since = None
             if self.replay_history == "since_join":
                 joined = ((room.get("members") or {}).get(pr.id) or {}).get("joined_at")
@@ -194,8 +193,7 @@ class AttentionMixin:
             if hit is not None:
                 self._snap_cache.move_to_end(key)
                 return hit
-        mission_ctxs = sorted((c for c in contexts if c[0] == "mission"), key=repr)
-        snap = ins.take_snapshot(graph, reader, contexts, since, max_pages=cfg["max_pages"], mission_ctxs=mission_ctxs)
+        snap = ins.take_snapshot(graph, reader, contexts, since, max_pages=cfg["max_pages"])
         with self._lock:
             self._snap_cache[key] = snap
             while len(self._snap_cache) > cfg["cache_entries"]:

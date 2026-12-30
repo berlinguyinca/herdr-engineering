@@ -1,3 +1,4 @@
+import { skeleton } from "./motion.js";
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 import { describeServices } from './service-catalog.js';
 
@@ -22,7 +23,7 @@ export function renderSettings(capabilities) {
 }
 
 export async function mountSettings(container, client, { signal, freshness = () => null } = {}) {
-  container.innerHTML = '<herdr-spinner label="Reading services"></herdr-spinner>';
+  container.innerHTML = skeleton("Reading services",{rows:6,height:64});
   let capabilities = null;
   try {
     const health = await client.health({ probe: true, signal });

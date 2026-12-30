@@ -24,15 +24,31 @@ test('search combines project, model, host and role without exposing process com
   assert.equal(selectSessions(entries,{search:'secretcommand'}).length,0);
   assert.equal(selectSessions(entries,{host:'bender'}).length,0);
 });
-test('mission context uses exact association and preserves namespace across colliding IDs', () => {
-  const missions=[{mission_id:'MSN-1',source:'pi',title:'Pi mission',host_id:'beast'},
-    {mission_id:'MSN-1',source:'herdr',title:'HerdR mission',host_id:'bender'}];
-  assert.equal(sessionEntries([{session_id:'s',mission_id:'MSN-1',host_id:'beast'}],missions)[0].mission,null);
-  assert.equal(sessionEntries([{session_id:'s',mission_id:'MSN-1'}],missions)[0].mission,null);
-  const explicit=[...missions,{mission_id:'MSN-2',source:'pi',sessions:['s'],title:'Explicit membership'}];
-  assert.equal(sessionEntries([{session_id:'s',mission_id:'MSN-2'}],explicit)[0].mission.key,'pi:MSN-2');
-  assert.equal(sessionEntries([{session_id:'s',mission_id:'MSN-3'}],explicit)[0].mission,null);
-  assert.equal(sessionEntries([{session_id:'s',mission_key:'pi:MSN-1'}],missions)[0].mission.key,'pi:MSN-1');
+test('the workspace label comes from workspace_name, then workspace_id, and nothing else', () => {
+  const entries = sessionEntries([
+    {session_id:'named',workspace_name:'Desktop',workspace_id:'w1'},
+    {session_id:'id-only',workspace_id:'w2'},
+    {session_id:'none',status:'active'},
+    {session_id:'title-only',title:'Desktop',workspace_name:' ',workspace_id:'',mission_key:'herdr-ws:Desktop'},
+  ], now);
+  assert.equal(entries.find(e=>e.id==='named').workspace,'Desktop');
+  assert.equal(entries.find(e=>e.id==='id-only').workspace,'w2');
+  assert.equal(entries.find(e=>e.id==='none').workspace,'');
+  assert.equal(entries.find(e=>e.id==='title-only').workspace,'');
+});
+test('a workspace row offers session detail and LLM usage links', () => {
+  const [entry]=sessionEntries([{session_id:'s',workspace_id:'w1'}],now);
+  const html=compactSessionRow(entry,now);
+  assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m=>m[1]),['#/herd/session/s','#/llm/session/s']);
+  assert.match(html,/Workspace: w1/);
+});
+test('unrecognized association metadata cannot change the published session row', () => {
+  const session={session_id:'s',status:'active'};
+  const [entry]=sessionEntries([{...session,mission_key:'pi:old',mission_id:'old'}],now);
+  assert.equal(compactSessionRow(entry,now),compactSessionRow(sessionEntries([session],now)[0],now));
+  const html=compactSessionRow(entry,now);
+  assert.doesNotMatch(html,/not resolved/i);
+  assert.match(html,/#\/herd\/session\/s/);
 });
 test('rows escape markup and encode exact IDs without putting commands in the catalog', () => {
   const [entry]=sessionEntries([{session_id:'pi:s/a?#"',agent_role:'<img onerror=x>',summary:'<script>bad</script>',cmdline:'TOKEN=secret',host_id:'host"',status:'active'}]);
@@ -44,9 +60,10 @@ test('rows escape markup and encode exact IDs without putting commands in the ca
 });
 test('malformed inputs are tolerated, but invalid records cannot create broken detail links', () => {
   assert.deepEqual(sessionEntries(null,null),[]);
-  const entries=sessionEntries([null,5,[],{}, {session_id:3}, {session_id:'valid',agent_role:{x:1},cwd:['bad'],status:{state:'active'}}],{});
+  const entries=sessionEntries([null,5,[],{}, {session_id:3}, {session_id:'valid',agent_role:{x:1},cwd:['bad'],status:{state:'active'}}]);
   assert.equal(entries.length,1);
   assert.equal(entries[0].project,'Project not reported');
+  assert.equal(entries[0].workspace,'');
   assert.match(sessionReport(entries[0].record,now),/Status unknown/);
   assert.doesNotMatch(compactSessionRow(entries[0],now),/\[object Object\]/);
 });

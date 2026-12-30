@@ -595,7 +595,7 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     recovery.add_argument("--session", default="default", help="explicit native HerdR server session")
     recovery.set_defaults(func=_cmd_fleet_recover)
 
-    pr = fsub.add_parser("rollout", help="durable Pi runtime update and mission recovery")
+    pr = fsub.add_parser("rollout", help="verified Pi session rollout")
     rsub = pr.add_subparsers(dest="rollout_command", required=True)
     for action in ("plan", "apply", "run", "status", "latest"):
         rp = rsub.add_parser(action)
@@ -2986,7 +2986,11 @@ def _cmd_journal_ingest(args) -> int:
 
     from .contracts import ActivityEvent
     from .journal import SessionJournal
-    ev = ActivityEvent(**_json.loads(args.event_json))
+    try:
+        ev = ActivityEvent(**_json.loads(args.event_json))
+    except (TypeError, ValueError):
+        _print_json({"code": "invalid_event", "message": "Expected a supported activity event with valid fields."})
+        return 1
     new = SessionJournal().ingest(ev)
     _print_json({"ok": True, "newly_recorded": new})
     return 0
@@ -5498,6 +5502,7 @@ def _cmd_cp_web(args) -> int:
                              review_quorum=_review_quorum_config(cp),
                              single_operator=cp.get("single_operator") is True,
                              watcher_stop_owner=cp.get("watcher_stop_owner"),
+                             policy_class_owner=cp.get("policy_class_owner"),
                              history_retention_enabled=cp.get("history_retention_enabled") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, native_usage=native_usage, evolution=evolution, learning=learning, attention=attention,
                              ci_fix=ci_fix, missions=missions, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
@@ -5813,7 +5818,7 @@ STARTUP_ONLY_COLLAB_KEYS = frozenset(COLLAB_CONFIG_KEYS) - frozenset(HOT_COLLAB_
 
 
 # control_plane keys read ONCE at startup: editing them needs a restart (unlike HOT_COLLAB_SWITCHES)
-RESTART_REQUIRED_KEYS = ("review_quorum", "lineage_key_scopes", "api_keys", "ci_actions", "pg_dsn", "architecture", "gc",
+RESTART_REQUIRED_KEYS = ("policy_class_owner", "review_quorum", "lineage_key_scopes", "api_keys", "ci_actions", "pg_dsn", "architecture", "gc",
                          "history_retention_enabled", "checkpoint_publisher")
 
 

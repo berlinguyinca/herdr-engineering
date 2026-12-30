@@ -47,15 +47,15 @@ test('empty or malformed data produces honest empty charts and escaped labels',(
   assert.doesNotMatch(empty,/NaN|Infinity/);
 });
 
-test('chart selection spans outcomes but respects canonical repository and mission context exactly',()=>{
+test('chart selection spans outcomes but respects canonical repository and session context exactly',()=>{
   const entries=integrationEntries({pipelines:{'org/app':[
-    {repository_id:'github.com/org/app',run_number:1,state:'success',branch:'main',mission_key:'pi:one'},
-    {repository_id:'github.com/org/app',run_number:2,state:'running',branch:'main',mission_key:'pi:one'},
-    {repository_id:'codeberg.org/org/app',run_number:3,state:'failure',branch:'main',mission_key:'pi:one'},
-    {repository_id:'github.com/org/app',run_number:4,state:'success',branch:'other',mission_key:'pi:one'},
-    {repository_id:'github.com/org/app',run_number:5,state:'failure',branch:'main',mission_key:'pi:two'},
+    {repository_id:'github.com/org/app',run_number:1,state:'success',branch:'main',session_id:'pi:one'},
+    {repository_id:'github.com/org/app',run_number:2,state:'running',branch:'main',session_id:'pi:one'},
+    {repository_id:'codeberg.org/org/app',run_number:3,state:'failure',branch:'main',session_id:'pi:one'},
+    {repository_id:'github.com/org/app',run_number:4,state:'success',branch:'other',session_id:'pi:one'},
+    {repository_id:'github.com/org/app',run_number:5,state:'failure',branch:'main',session_id:'pi:two'},
   ]}});
-  const selected=selectIntegrations(entries,{tab:'all',repository:'github.com/org/app',search:'main',mission:'pi:one'});
+  const selected=selectIntegrations(entries,{tab:'all',repository:'github.com/org/app',search:'main',session:'pi:one'});
   assert.deepEqual(selected.map(e=>e.record.run_number),[1,2]);
   assert.equal(ciChartModel(selected).total,2);
   assert.equal(selectIntegrations(entries,{tab:'all',repository:'github.com/ORG/app'}).length,0);
@@ -124,11 +124,11 @@ test('performance deduplicates a recent run URL with retained provider identity'
 
 test('successful performance respects all shared filters across outcome tabs',()=>{
   const now=Date.now(),recent=new Date(now-86400000).toISOString(),old=new Date(now-30*86400000).toISOString();
-  const base={state:'success',provider_repo_id:7,project_id:'alpha',language:'Go',mission_key:'pi:one',session_id:'session:one',branch:'main',created_at:recent,started_at:now-60000,finished_at:now};
+  const base={state:'success',provider_repo_id:7,project_id:'alpha',language:'Go',session_id:'session:one',branch:'main',created_at:recent,started_at:now-60000,finished_at:now};
   const entries=integrationEntries({pipelines:{'org/app':[
-    {...base,run_number:1}, {...base,run_number:2,created_at:old}, {...base,run_number:3,branch:'other'}, {...base,run_number:4,mission_key:'pi:other'}, {...base,run_number:5,session_id:'session:other'}, {...base,run_number:6,provider_repo_id:8}, {...base,run_number:7,state:'failed'},
+    {...base,run_number:1}, {...base,run_number:2,created_at:old}, {...base,run_number:3,branch:'other'}, {...base,run_number:4,project_id:'other'}, {...base,run_number:5,session_id:'session:other'}, {...base,run_number:6,provider_repo_id:8}, {...base,run_number:7,state:'failed'},
   ]}});
-  const selected=selectIntegrations(entries,{tab:'all',repository:'7',branch:'main',days:7,mission:'pi:one',session:'session:one',search:'alpha'});
+  const selected=selectIntegrations(entries,{tab:'all',repository:'7',branch:'main',days:7,session:'session:one',search:'alpha'});
   assert.deepEqual(selected.map(e=>e.record.run_number),[1,7]);
   assert.equal(ciChartModel(selected).performance.measured,1);
 });
@@ -197,9 +197,9 @@ test('cache groups apply exact identity, branch and search filters, and disclose
   assert.equal(ciChartModel([],{data,filters:{repository:'ORG/app'}}).performance.cacheGroups.length,0);
   assert.equal(ciChartModel([],{data,filters:{branch:'main'}}).performance.cacheGroups.length,0);
   assert.equal(ciChartModel([],{data,filters:{search:'other'}}).performance.cacheGroups.length,1);
-  for(const filters of [{mission:'pi:one'},{session:'session-one'}]){
+  for(const filters of [{session:'session-one'}]){
     const m=ciChartModel([],{data,filters});assert.equal(m.performance.cacheGroups.length,0);assert.equal(m.performance.alerts.length,0);
-    assert.match(renderCiCharts(m),/cannot be scoped to a mission or session/);
+    assert.match(renderCiCharts(m),/cannot be scoped to a session/);
   }
 });
 

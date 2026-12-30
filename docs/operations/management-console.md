@@ -7,21 +7,43 @@ app both expose it. A spoken message sent to a terminal can start real work.
 
 ## Voice commands available in the inspected app
 
-The reviewed [Talk.swift](https://github.com/berlinguyinca/herdr-ios/blob/045cd5d/HerdrKit/Sources/HerdrKit/Talk.swift)
-revision `045cd5d` dispatches a message or an answer to a pane after a two-second
-countdown. Speaking during the countdown restarts it. The words **cancel**,
-**wait** or **stop** can cancel the pending send. Saying **stop** in this
-context does not halt the fleet. The session answer carries the question
-screen. Verify the target session before confirming.
+These instructions match HerdR iOS revision `71c1ade`. The
+[voice directory](https://github.com/berlinguyinca/herdr-ios/blob/71c1ade/HerdrKit/Sources/HerdrKit/VoiceDirectory.swift)
+can read agent status and switch sessions. The
+[Talk loop](https://github.com/berlinguyinca/herdr-ios/blob/71c1ade/HerdrKit/Sources/HerdrKit/Talk.swift)
+handles messages and answers. Check the selected agent and host before dictating.
 
-The following phrases have no dedicated management effect in that revision.
-There is no management confirmation prompt for them. Avoid dictating them
-into a live pane as a substitute for an operator action.
+**Check status.** Say **Workbench agent status** or **Workbench list agents**.
+The app reports the number of top-level agents, flags stale status, and reads
+up to six current entries. This local read needs no confirmation. To change
+sessions, say **Workbench switch to** followed by the agent name. Add **on**
+and the computer name if needed. An ambiguous or stale match leaves you in place.
+
+**Review a decision.** When Talk offers another agent's pending question, say
+**Workbench review decision** or **stay here**. Switching requires the same
+agent to still be waiting. It sends no answer. For an answerable question,
+say the option number or words, or dictate the requested text. After readback,
+say **confirm answer** within 15 seconds. If the question changes or the app
+requires on-screen input, answer on screen.
+
+**Send a message.** By default, after 1.8 seconds of silence an ordinary
+message enters a two-second countdown. Further speech can restart dictation.
+A short addition can trigger readback. To require review, enable **Read messages
+back before sending in Talk** in
+[Voice settings](https://github.com/berlinguyinca/herdr-ios/blob/71c1ade/App/VoiceSettings.swift).
+Say **confirm message** within 15 seconds of readback. With **Add a word to each confirmation**
+enabled, append the spoken check word to either confirmation. Use the exact
+phrase shown. A confirmed message or answer has a final two-second countdown.
+Speaking during this final countdown cancels the reviewed send. Say **cancel**
+to discard a review. Saying **stop** in Talk does not halt the fleet.
+
+The six management operations below have no dedicated voice confirmation
+in this revision. Unprefixed speech may be sent to a terminal as a message.
 
 | Intended flow | Dedicated voice action | What to use now |
 | --- | --- | --- |
 | Inbox batch | Unavailable | Inspect the attention list for individual session questions. |
-| Fleet status | Unavailable | Inspect connected hosts and sessions in the native app. |
+| Fleet status | Unavailable | Say **Workbench agent status** for an agent summary. Inspect the Health board separately. |
 | Watcher report | Unavailable | Read the affected service's latest health check and logs. |
 | Emergency STOP | Unavailable | Use the owning service's documented pause controls and verify each target stopped. |
 | Approve as class | Unavailable | Review the individual request. A single approval creates no standing authority. |
@@ -69,6 +91,39 @@ See [watcher admission and Emergency STOP](watcher-admission.md) for operator ac
    out-of-class actions, escalations and spending above a ceiling. Immediate
    notification is limited to enabled security and emergency overrides.
 
+## Policy class operations
+
+On a server with migration 0071, authenticated operators can inspect
+`GET /api/v1/policy-classes`. Each class has a lifecycle `version`.
+Only the configured owner can approve or change authority. The optional
+`sections.control_plane.values.policy_class_owner` setting must identify a
+configured operator by principal ID. With no owner configured, approval
+and lifecycle changes are disabled.
+
+To propose a class, POST a JSON object to the list endpoint. Supply
+`name`, `action_types`, `scope`, `spend_ceiling`, `currency` and
+`window_seconds`. Specify the project and milestone if they constrain the
+grant. A proposal starts no work. Review the resulting proposal including
+every target and the expiry interval.
+
+Use `POST /api/v1/policy-classes/{name}/{operation}` for the following
+changes. Always send the version just reviewed. A 409 response means
+the version changed, so read the class again before deciding.
+
+| Operation | Additional fields | Effect |
+| --- | --- | --- |
+| `approve` | `confirmed` set to true | Starts the window for a proposed class |
+| `suspend` | None | Removes authority until resumed |
+| `resume` | `confirmed` set to true | Restores the remaining time within the original window |
+| `widen` | `confirmed` set to true, `field`, `value` and `reason` | Expands one field of an active class |
+| `revoke` | None | Ends authority permanently |
+
+For narrower authority, revoke the old class first, then propose and review
+a smaller replacement under a new name. Expired classes also require a new
+proposal. A null spend balance means no verified ledger was supplied.
+These endpoints record authority. Only an executor that checks the current
+grant and reserves the charge at dispatch can use it.
+
 ## Failure playbook
 
 | Condition | Signal | One recovery step |
@@ -81,3 +136,7 @@ See [watcher admission and Emergency STOP](watcher-admission.md) for operator ac
 Any change to approval classes, watcher permissions, inbox item types or voice
 confirmation must update this guide in the same pull request. Record the app
 revision and the observed confirmation behavior before marking a voice action available.
+
+
+Changing or removing `policy_class_owner` requires a control-plane restart.
+The previous owner retains authority until the running server restarts.

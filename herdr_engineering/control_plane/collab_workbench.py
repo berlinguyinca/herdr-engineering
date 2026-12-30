@@ -55,7 +55,7 @@ DEFAULT_ACTIONS = ("pause", "resume", "stop_after_step", "redirect", "approve", 
 FORK_ACTIONS = frozenset({"fork", "promote"})
 CONTROL_ACTIONS = frozenset({"pause", "resume", "stop_after_step", "redirect"})
 GATE_ACTIONS = frozenset({"approve", "reject"})
-CONTROL_TARGETS = frozenset({"attempt", "agent", "task", "mission"})   # owned kinds only
+CONTROL_TARGETS = frozenset({"attempt", "agent", "task"})   # owned kinds only
 GATE_TARGETS = frozenset({"gate"})          # never `plan`/`review`: plan decisions belong to Plannotator
 ACK_OUTCOMES = frozenset({"applied", "refused", "unsupported", "stale"})
 TERMINAL_NODE_STATES = frozenset("done failed cancelled superseded merged closed passed completed success error "
@@ -309,13 +309,12 @@ class WorkbenchMixin:
     @staticmethod
     def _room_reader(access: dict, room_id: str, uid: str, keep=()) -> dict:
         """The graph principal NARROWED to one room. A comment or steering request in room A must never be
-        anchored to, nor read through, something that only room B (or a different mission) can see."""
+        anchored to, nor read through, something that only room B can see."""
         # ``keep_writers`` (T16 M7): trusted evidence writers whose values the commons-field contribution cap must
         # never push out of this reader's view (the cap exists to bound spam, not to hide the operator's evidence)
         return {"kind": "member", "id": f"user:{uid}", "authenticated_by": "collab", "keep_writers": frozenset(keep),
                 "access": {"rooms": frozenset({room_id}),
-                           "room_ws": frozenset(x for x in access["room_ws"] if x[0] == room_id),
-                           "room_missions": frozenset(x for x in access["room_missions"] if x[0] == room_id)}}
+                           "room_ws": frozenset(x for x in access["room_ws"] if x[0] == room_id)}}
 
     def _wb_call(self, fn, *args, **kwargs):
         """Run ``fn``; turn WorkbenchError into the service's CollabError."""

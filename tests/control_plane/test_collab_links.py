@@ -1,5 +1,5 @@
 # ruff: noqa: F811  (pytest fixtures are imported by name from the sibling test modules)
-"""Room <-> workspace links, the primary-room rule, mission links and the terminal boundary.
+"""Room <-> workspace links, the primary-room rule, room isolation and the terminal boundary.
 
 Cast as in test_collab_tasks: alice owns room and room2; bob contributor; carol viewer; dave guest;
 mallory is in no room."""
@@ -7,7 +7,11 @@ from __future__ import annotations
 
 import pytest
 
-from herdr_engineering.control_plane.collab import CollabError, CollabService, StaticTokenAuthenticator
+from herdr_engineering.control_plane.collab import (
+    CollabError,
+    CollabService,
+    StaticTokenAuthenticator,
+)
 from tests.control_plane.test_collab import _digest
 from tests.control_plane.test_collab_tasks import USERS, W, code, svc, user  # noqa: F401
 
@@ -96,14 +100,13 @@ def test_every_change_is_audited_including_denials(w):
     w.s.set_workspace_grants(w.alice, w.room, a["link_id"], {"grants": ["status", "tabs"]})
     w.s.set_workspace_primary(w.alice, w.room, a["link_id"], {})
     w.s.set_workspace_primary(w.alice, w.room, a["link_id"], {"primary": False})
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-1"})
-    w.s.unlink_mission(w.alice, w.room, "m-1")
+    w.s.unlink_workspace(w.alice,w.room,a["link_id"])
     code(w.s.link_workspace, w.bob, w.room, {"host": "bender", "workspace_id": "ws-5"})
     pid = next(iter(w.s._projects))
     rows = w.s.audit(w.alice, pid, 0, 500)["events"]
     seen = {(e["action"], e["outcome"]) for e in rows}
     for act in ("workspace.link", "workspace.grants", "workspace.primary", "workspace.demote",
-                "mission.link", "mission.unlink"):
+                "workspace.unlink"):
         assert (act, "allowed") in seen
     assert ("workspace.link", "denied") in seen
 
@@ -163,13 +166,11 @@ def test_agent_terminal_is_the_intersection_of_room_grant_link_grant_and_owner(w
 def test_cross_room_leakage(w):
     a = link(w, ws="secret-ws", grants=["status", "tabs"])
     link(w, room=w.room2, ws="other-ws")
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-secret", "members": ["bob"]})
     w.s.add_member(w.alice, w.room2, {"user_id": "mallory", "role": "contributor"})
     mal = w.mallory
     got = w.s.list_workspace_links(mal, w.room2)["links"]
     assert [k["workspace_id"] for k in got] == ["other-ws"]
     assert code(w.s.list_workspace_links, mal, w.room) == 404
-    assert code(w.s.list_room_missions, mal, w.room) == 404
     assert code(w.s.authorize_workspace, mal, w.room, a["link_id"], "status") == 404
     assert code(w.s.unlink_workspace, mal, w.room, a["link_id"]) == 404
     st = w.s.room_state(mal, w.room2, -1, 0, 0)
@@ -198,37 +199,26 @@ def test_room_state_carries_links_only_for_authorised_members(w):
     assert st["changed"] and "panes" in st["links"][0]["grants"]
 
 
-def test_mission_links_have_scoped_membership(w):
-    assert code(w.s.link_mission, w.bob, w.room, {"mission_id": "m-1"}) == 403
-    assert code(w.s.link_mission, w.alice, w.room, {"mission_id": "bad id"}) == 400
-    assert code(w.s.link_mission, w.alice, w.room, {"mission_id": "m-1", "members": ["dave"]}) == 400   # guest
-    assert code(w.s.link_mission, w.alice, w.room, {"mission_id": "m-1", "members": ["mallory"]}) == 400
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-1", "members": ["bob"]})
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-2"})
-    assert code(w.s.link_mission, w.alice, w.room, {"mission_id": "m-1"}) == 409
-    assert {m["mission_id"] for m in w.s.list_room_missions(w.alice, w.room)["missions"]} == {"m-1", "m-2"}
-    assert [m["mission_id"] for m in w.s.list_room_missions(w.bob, w.room)["missions"]] == ["m-1"]
-    assert w.s.list_room_missions(w.carol, w.room)["missions"] == []
-    assert code(w.s.list_room_missions, w.dave, w.room) == 403
-    # losing room membership ends mission visibility
-    w.s.remove_member(w.alice, w.room, "bob")
-    assert code(w.s.list_room_missions, w.bob, w.room) == 404
-    assert code(w.s.unlink_mission, w.bob, w.room, "m-1") == 404
-    w.s.unlink_mission(w.alice, w.room, "m-1")
-    assert code(w.s.unlink_mission, w.alice, w.room, "m-1") == 404
+def test_only_current_owners_can_change_workspace_disclosure(w):
+    row = link(w, grants=["status"])
+    assert code(w.s.set_workspace_grants,w.bob,w.room,row["link_id"],{"grants":["tabs"]}) == 403
+    assert code(w.s.list_workspace_links,w.dave,w.room) == 403
+    w.s.remove_member(w.alice,w.room,"bob")
+    assert code(w.s.list_workspace_links,w.bob,w.room) == 404
+    assert code(w.s.unlink_workspace,w.bob,w.room,row["link_id"]) == 404
+    w.s.unlink_workspace(w.alice,w.room,row["link_id"])
+    assert code(w.s.unlink_workspace,w.alice,w.room,row["link_id"]) == 404
 
 
 def test_links_survive_hydrate_and_replay_primary(w):
     a = link(w, is_primary=True)
     b = link(w, room=w.room2)
     w.s.set_workspace_primary(w.alice, w.room2, b["link_id"], {"demote_other": True})
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-1", "members": ["bob"]})
     w.s.unlink_workspace(w.alice, w.room, a["link_id"])
     fresh = CollabService(StaticTokenAuthenticator({u: _digest(t) for u, t in USERS.items()}))
     fresh.hydrate(w.s._log)
     assert set(fresh._links) == {b["link_id"]} and fresh._links[b["link_id"]]["is_primary"] is True
     assert fresh._primary == {("bender", "ws-1"): b["link_id"]}
-    assert ("%s" % w.room, "m-1") in fresh._missions
 
 
 def test_http_dispatch_routes_and_conflict_status(w):
@@ -245,7 +235,7 @@ def test_http_dispatch_routes_and_conflict_status(w):
     st, body = d("POST", ["rooms", w.room, "workspaces", out["link_id"], "authorize"], {}, {"action": "terminal"}, tok, None)
     assert st == 403
     st, body = d("POST", ["rooms", w.room, "missions"], {}, {"mission_id": "m-1"}, tok, None)
-    assert st == 201
+    assert st == 404
     st, body = d("POST", ["rooms", w.room, "workspaces", out["link_id"], "unlink"], {}, {}, tok, None)
     assert st == 200
 
@@ -314,7 +304,6 @@ def test_host_proof_is_rechecked_and_ends_when_the_host_changes(w):
 # ---------------------------------------------------------------- review fixes: log growth
 def test_every_mutating_call_is_throttled_per_person_and_per_room(w):
     a = link(w, grants=["status", "tabs"])
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-x"})
     seen = set()
     for i in range(130):
         try:
@@ -323,7 +312,7 @@ def test_every_mutating_call_is_throttled_per_person_and_per_room(w):
             seen.add(e.status)
     assert 429 in seen
     # the other calls draw on the same budget
-    for fn, args in ((w.s.unlink_mission, (w.alice, w.room, "m-x")),
+    for fn, args in ((w.s.link_workspace, (w.alice, w.room, {"host":"bender","workspace_id":"another"})),
                      (w.s.set_workspace_primary, (w.alice, w.room, a["link_id"], {"primary": True})),
                      (w.s.unlink_workspace, (w.alice, w.room, a["link_id"]))):
         assert code(fn, *args) == 429
@@ -335,10 +324,12 @@ def test_every_mutating_call_is_throttled_per_person_and_per_room(w):
 
 def test_one_room_cannot_exceed_its_hourly_change_budget(w):
     w.s._hits["wsroom:" + w.room] = [w.s.clock.t] * 299
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-1"})
-    assert code(w.s.link_mission, w.alice, w.room, {"mission_id": "m-2"}) == 429
+    a = link(w)                                                 # the 300th change of this hour
+    assert code(w.s.set_workspace_grants, w.alice, w.room, a["link_id"], {"grants": ["tabs"]}) == 429
+    assert code(w.s.link_workspace, w.alice, w.room, {"host": "bender", "workspace_id": "ws-2"}) == 429
+    link(w, room=w.room2, ws="ws-2")                            # the same person's other room has its own budget
     w.s.clock.t += 3601
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-2"})
+    link(w, ws="ws-3")
 
 
 # ---------------------------------------------------------------- review fixes: atomic primary
@@ -413,9 +404,19 @@ def test_link_changes_do_not_wake_guests_or_agents_and_agents_see_no_workspace(w
     ag, _ = w.agent("alice", ("read", "post"))
     seqs = {n: w.s.room_state(p, w.room, -1, 0, 0)["seq"] for n, p in (("dave", w.dave), ("agent", ag), ("carol", w.carol))}
     w.s.set_workspace_grants(w.alice, w.room, a["link_id"], {"grants": ["status", "tabs"]})
-    w.s.link_mission(w.alice, w.room, {"mission_id": "m-1"})
     assert w.s.room_state(w.dave, w.room, seqs["dave"], 0, 0)["changed"] is False
     assert w.s.room_state(ag, w.room, seqs["agent"], 0, 0)["changed"] is False
     assert w.s.room_state(w.carol, w.room, seqs["carol"], 0, 0)["changed"] is True
     for act in ("status", "tabs", "panes"):
         assert code(w.s.authorize_workspace, ag, w.room, a["link_id"], act) == 403
+
+
+@pytest.mark.parametrize("method,tail", [("GET",[]),("POST",[]),("POST",["old","unlink"])])
+def test_retired_room_links_are_unavailable_even_to_the_owner(w,method,tail):
+    token = f"Bearer {USERS['alice']}"
+    before = len(w.s._log)
+    status, _ = w.s.dispatch(method,["rooms",w.room,"missions",*tail],{},{"mission_id":"old"},token,None)
+    assert status == 404
+    assert not any(e.get("event_type") in {"mission_linked","mission_unlinked"} for e in w.s._log[before:])
+    assert "missions" not in w.s.room_state(w.alice,w.room,0,0,0)
+    assert "room_missions" not in w.s.graph_access(w.alice)

@@ -1,7 +1,7 @@
 import { DENSITIES, sanitizeDensity } from './density.js';
 
 // herdr-web-components — <herdr-app-shell> sidebar shell (Spec §12-16).
-// routes is a JSON attribute: [{"path":"/missions","label":"Missions","group":"Work","match":["/missions"]}].
+// routes is a JSON attribute: [{"path":"/herd","label":"Agents","group":"Work","match":["/herd"]}].
 // `group` heads a section of the sidebar; `match` lists the other paths that keep the entry active (tabbed sections).
 // The active route is driven by hashchange. The shell owns its template and
 // the shared document density preference. Content projects into the main region.

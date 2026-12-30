@@ -15,41 +15,14 @@ const short = (value, max=160) => {
   return normalized.length>max ? `${normalized.slice(0,max)}…` : normalized;
 };
 const tabs = [['current','Current'],['unconfirmed','Unconfirmed'],['failed','Failed'],['finished','Finished']];
-const missionKey = mission => text(mission.mission_key) || (text(mission.mission_id)
-  ? `${text(mission.source) && mission.source!=='herdr' ? `${mission.source}:` : ''}${mission.mission_id}` : '');
-
-export function hasHistoricalMission(session) {
-  const key = text(session.mission_key || session.mission_id);
-  return Boolean(key) && !key.startsWith('herdr-ws:');
-}
-
-export function associatedMission(session, missions) {
-  const id=text(session.mission_id), key=text(session.mission_key);
-  if (!id && !key) return null;
-  const matches=missions.filter(m=> {
-    if (key) return missionKey(m)===key;
-    if (text(m.mission_id)!==id && missionKey(m)!==id) return false;
-    if (text(session.host_id) && text(m.host_id) && session.host_id!==m.host_id) return false;
-    const members=Array.isArray(m.sessions) ? m.sessions : [];
-    return members.some(s=>(typeof s==='string' ? s : s?.session_id)===session.session_id);
-  });
-  if (matches.length!==1) return null;
-  const mission=matches[0];
-  return {key:missionKey(mission),title:text(mission.title)||text(mission.mission_id)};
-}
-
-export function sessionEntries(sessions, missions=[], now=Date.now()) {
-  const available=records(missions);
+export function sessionEntries(sessions, now=Date.now()) {
   return records(sessions).filter(s=>text(s.session_id)).map(record=> {
     const project=text(record.cwd).split(/[\\/]/).filter(Boolean).at(-1) || 'Project not reported';
-    const association=associatedMission(record,available);
-    const key=text(record.mission_key || record.mission_id);
-    const workspace=text(record.workspace_name) || text(record.workspace_id) || (key.startsWith('herdr-ws:') ? association?.title || key.slice(9) : '');
-    const mission=key.startsWith('herdr-ws:') ? null : association;
+    const workspace=text(record.workspace_name) || text(record.workspace_id);
     const id=record.session_id, host=text(record.host_id), role=text(record.display_name)||text(record.agent_role)||'Agent';
-    return {record,id,host,role,project,workspace,mission,tab:recordVisibility(record,now),
+    return {record,id,host,role,project,workspace,tab:recordVisibility(record,now),
       search:[id,host,role,text(record.agent_handle),text(record.agent_role),project,text(record.cwd),text(record.branch),text(record.model),text(record.summary),
-        workspace,text(record.status),text(record.mission_id),mission?.title].filter(Boolean).join(' ').toLocaleLowerCase()};
+        workspace,text(record.status)].filter(Boolean).join(' ').toLocaleLowerCase()};
   }).sort((a,b)=> {
     const stamp=s=>Number.isFinite(Date.parse(s.record.updated_at)) ? Date.parse(s.record.updated_at) : 0;
     return stamp(b)-stamp(a) || a.project.localeCompare(b.project) || a.id.localeCompare(b.id);
@@ -84,7 +57,6 @@ export function compactSessionRow(entry,now=Date.now(),urls=null) {
     <div class="ss-main"><a class="ss-title" data-session-link href="#/herd/session/${esc(encodeURIComponent(entry.id))}">${esc(short(entry.role,70))} · ${esc(short(entry.project,80))}</a>
       <p class="ss-summary">${short(s.summary)?linkifyFabricText(short(s.summary),urls):esc('Activity not reported.')}</p>
       ${entry.workspace ? `<p class="ss-meta">Workspace: ${esc(short(entry.workspace,130))}</p>` : ''}
-      ${entry.mission ? `<p class="ss-meta">Mission: <a data-mission-link href="#/missions/${esc(encodeURIComponent(entry.mission.key))}">${esc(short(entry.mission.title,130))}</a></p>` : !entry.workspace && text(s.mission_id) ? '<p class="ss-meta">Mission association not resolved; see agent details.</p>' : ''}
       <p class="ss-meta ss-id">${esc(short(entry.id,64))}${text(s.branch) ? ` · Branch ${esc(short(s.branch,70))}` : ''}</p>
     </div>
     <div class="ss-state"><strong data-report>${esc(sessionReport(s,now))}</strong><span>${esc(short(entry.host,90)||'Host not reported')}</span><a class="ss-meta" data-llm-link href="#/llm/session/${esc(encodeURIComponent(entry.id))}">LLM usage</a>${text(s.model) ? `
@@ -96,6 +68,7 @@ export function compactSessionRow(entry,now=Date.now(),urls=null) {
 const styles=`<style>
 .ss-intro{max-width:85ch;line-height:1.6;color:var(--text-secondary)}
 .ss-tabs{margin:12px 0}.ss-tabs strong{margin-left:2px}
+#ss-search::placeholder{color:var(--text-secondary);opacity:1}
 .ss-controls{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}.ss-controls label{display:flex;flex-direction:column;gap:4px;font-size:12px}.ss-controls .ss-search{flex:1;min-width:180px}.ss-controls input,.ss-controls select{padding:7px 9px;border:1px solid var(--border);border-radius:var(--radius-sm);font:inherit;color:var(--text);background:var(--surface);max-width:100%}
 .ss-group{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);margin:8px 0;overflow:hidden}.ss-group h2{font-size:13px;margin:0;padding:9px 12px;overflow-wrap:anywhere}.ss-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,290px);gap:14px;padding:9px 12px;border-top:1px solid var(--border-subtle);overflow-wrap:anywhere}.ss-main{min-width:0}.ss-title{font-size:13px;font-weight:600;line-height:1.4}.ss-summary{font-size:12px;line-height:1.4;margin:3px 0;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}.ss-meta{font-size:12px;color:var(--text-secondary);line-height:1.4;margin:3px 0}.ss-id{display:none}.ss-state{display:flex;flex-direction:column;gap:3px;font-size:12px;line-height:1.4}.ss-state strong{font-weight:500}.ss-pages{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0;font-size:13px}.ss-empty{padding:18px;color:var(--text-secondary)}
 @media(min-width:2200px){section[id^=ss-panel-]:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}.ss-group{margin:0}}
@@ -105,8 +78,8 @@ const styles=`<style>
 export function mountSessionsView(container,client,{tab='current'}={}) {
   const state={tab:tabs.some(([key])=>key===tab)?tab:'current',search:'',host:'',group:'project',page:0};
   const pageSize=20;
-  let disposed=false,sessions=[],missions=[],loaded=false,sessionError='',missionError='',lastSignature='',hostSignature='';
-  let sessionRequest=null,missionRequest=null,handoffs={nodes:[],edges:[]},lineageSig='';
+  let disposed=false,sessions=[],loaded=false,sessionError='',lastSignature='',hostSignature='';
+  let sessionRequest=null,handoffs={nodes:[],edges:[]},lineageSig='';
   // agent summaries can name a loopback service; no single source machine here, so only a fleet-unique match links
   const fabric=typeof client.resolveFabricUrls==='function'?createFabricUrlResolver(client,{onChange:()=>{lastSignature='';draw();}}):null;
   const chip=freshnessSources(()=>container.querySelector('herdr-freshness'));
@@ -121,7 +94,7 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     ${tabs.map(([key])=>`<section id="ss-panel-${key}" role="tabpanel" aria-labelledby="ss-tab-${key}" ${state.tab===key?'':'hidden'}></section>`).join('')}
     <div class="ss-pages"><button type="button" class="hd-btn" id="ss-previous">Previous</button><span id="ss-page"></span><button type="button" class="hd-btn" id="ss-next">Next</button></div>`;
   const el=id=>container.querySelector(`#ss-${id}`);
-  const entries=()=>sessionEntries(sessions,missions);
+  const entries=()=>sessionEntries(sessions);
   // Groups and rows keep their nodes: rows are keyed by agent id and enter/leave through patchList.
   // Only a live update of the same view animates; a tab, filter or page change just shows the rows.
   let lastView='';
@@ -149,14 +122,14 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     if(disposed)return;
     const all=entries(), selected=selectSessions(all,state);
     state.page=Math.min(state.page,Math.max(0,Math.ceil(selected.length/pageSize)-1));
-    el('error').textContent=[sessionError,missionError].filter(Boolean).join(' ');
-    const signature=JSON.stringify([state,sessions,missions,loaded,!!sessionError,all.map(e=>e.tab)]);
+    el('error').textContent=sessionError;
+    const signature=JSON.stringify([state,sessions,handoffs,loaded,!!sessionError,all.map(e=>e.tab)]);
     if(signature===lastSignature)return;
     lastSignature=signature;
     const focused=document.activeElement;
     const focusId=focused?.closest('[data-session-id]')?.dataset.sessionId;
+    const focusedHref=focusId && focused?.closest('a')?.getAttribute('href');
     const focusIndex=[...container.querySelectorAll('[data-session-id]:not([data-leaving])')].findIndex(row=>row.dataset.sessionId===focusId);
-    const focusMission=focused?.hasAttribute('data-mission-link');
     const scroll={x:window.scrollX,y:window.scrollY};
     for(const [key] of tabs) {
       const button=el(`tab-${key}`), active=state.tab===key;
@@ -176,16 +149,26 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
       const live=state.tab==='current'&&loaded?all.filter(e=>e.tab==='current'&&(!state.host||e.host===state.host)):[];
       const model=lineageModel(live,handoffs.edges,handoffs.nodes);
       const sig=JSON.stringify({...model,t0:Math.floor(model.t0/60000),t1:Math.floor(model.t1/60000)});
-      if(sig!==lineageSig){lineageSig=sig;renderLineage(el('lineage'),model);}
+      if(sig!==lineageSig){
+        lineageSig=sig;
+        const chart=el('lineage');
+        const agent=chart.contains(focused) ? focused.dataset.lineageAgent : null;
+        renderLineage(chart,model);
+        if(agent){
+          const link=[...chart.querySelectorAll('[data-lineage-agent]')].find(a=>a.dataset.lineageAgent===agent);
+          (link || el('search')).focus({preventScroll:true});
+        }
+      }
     }
     const noModel=loaded && selected.length>0 && !selected.some(e=>text(e.record.model));
     el('result').textContent=loaded ? `${selected.length} matching ${state.tab} agents${visible.length?` · Showing ${state.page*pageSize+1}–${state.page*pageSize+visible.length}`:''}${noModel?' · None of these agents report which model they use':''}` : '';
     el('page').textContent=`Page ${state.page+1} of ${Math.max(1,Math.ceil(selected.length/pageSize))}`;
     el('previous').disabled=state.page===0;el('next').disabled=(state.page+1)*pageSize>=selected.length;
-    if(focusId){
+    if(focusId && !focused.isConnected){
       const rows=[...container.querySelectorAll('[data-session-id]:not([data-leaving])')];
       const row=rows.find(n=>n.dataset.sessionId===focusId)||rows[Math.min(Math.max(focusIndex,0),rows.length-1)];
-      const target=(focusMission?row?.querySelector('[data-mission-link]'):null)||row?.querySelector('[data-session-link]')||el('search');
+      const previous=focusedHref && [...(row?.querySelectorAll('a') || [])].find(a=>a.getAttribute('href')===focusedHref);
+      const target=previous || row?.querySelector('[data-session-link]')||el('search');
       target.focus({preventScroll:true});window.scrollTo(scroll.x,scroll.y);
     }
   }
@@ -198,49 +181,45 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
   container.addEventListener('click',click);container.addEventListener('keydown',keydown);container.addEventListener('input',controls);container.addEventListener('change',controls);
 
   async function request(kind) {
-    if(disposed||document.hidden||(kind==='sessions'?sessionRequest:missionRequest))return;
+    if(disposed||document.hidden||sessionRequest)return;
     const controller=new AbortController();
-    if(kind==='sessions')sessionRequest=controller;else missionRequest=controller;
+    sessionRequest=controller;
     let timeout;
     try {
-      const method=kind==='sessions'?'listSessions':'listMissions';
-      const data=await Promise.race([client[method](undefined,{signal:controller.signal}),new Promise((_,reject)=>{timeout=setTimeout(()=>{controller.abort();reject(new Error('Request timed out'));},12000);})]);
+      const data=await Promise.race([client.listSessions(undefined,{signal:controller.signal}),new Promise((_,reject)=>{timeout=setTimeout(()=>{controller.abort();reject(new Error('Request timed out'));},12000);})]);
       if(disposed||controller.signal.aborted)return;
       if(!Array.isArray(data?.[kind]))throw new Error('Invalid response');
-      if(kind==='sessions'){sessions=records(data.sessions);loaded=true;sessionError='';fabric?.prefetch(...sessions.map(s=>s?.summary));}else{missions=records(data.missions);missionError='';}
+      sessions=records(data.sessions);loaded=true;sessionError='';fabric?.prefetch(...sessions.map(s=>s?.summary));
       chip.ok(kind);
     } catch (error) {
-      if(!disposed&&!document.hidden){chip.fail(kind,`${kind==='sessions'?'Agents':'Mission context'}: ${error?.message||'request failed'}`);if(kind==='sessions')sessionError=loaded?'Agent updates unavailable. Showing last received records.':'Agents could not be loaded; retrying automatically.';else missionError='Mission context unavailable.';}
+      if(!disposed&&!document.hidden){chip.fail(kind,`Agents: ${error?.message||'request failed'}`);sessionError=loaded?'Agent updates unavailable. Showing last received records.':'Agents could not be loaded; retrying automatically.';}
     } finally {
       clearTimeout(timeout);
-      if(kind==='sessions')sessionRequest=null;else missionRequest=null;
+      sessionRequest=null;
       draw();
     }
   }
   // Handoffs only enrich the lineage chart; a missing or failing endpoint leaves the chart without arrows.
+  let handoffRevision=0;
   async function requestHandoffs(){
     if(disposed||document.hidden||typeof client.getHandoffTree!=='function')return;
-    try{const data=await client.getHandoffTree({signal:AbortSignal.timeout(8000)});if(!disposed&&Array.isArray(data?.edges)){handoffs={nodes:records(data.nodes),edges:records(data.edges)};draw();}}catch{/* chart stays arrow-free */}
+    const revision=++handoffRevision;
+    try{const data=await client.getHandoffTree({signal:AbortSignal.timeout(8000)});if(!disposed&&revision===handoffRevision&&Array.isArray(data?.edges)){handoffs={nodes:records(data.nodes),edges:records(data.edges)};draw();}}catch{/* chart stays arrow-free */}
   }
-  function legacyContext(){
-    if(disposed || document.hidden)return;
-    if(sessions.some(s => hasHistoricalMission(s) || (!s.workspace_id && (s.mission_key || s.mission_id))))return request('missions');
-    missions=[];missionError='';chip.ok('missions');
-  }
-  function refresh(){return Promise.all([request('sessions').then(legacyContext),requestHandoffs()]);}
-  function visibility(){if(document.hidden){sessionRequest?.abort();missionRequest?.abort();}else refresh();}
+  function refresh(){return Promise.all([request('sessions'),requestHandoffs()]);}
+  function visibility(){if(document.hidden){sessionRequest?.abort();}else refresh();}
   document.addEventListener('visibilitychange',visibility);
-  const poll=setInterval(()=>request('sessions'),5000), contextPoll=setInterval(()=>{legacyContext();requestHandoffs();},30000);
+  const poll=setInterval(()=>request('sessions'),5000), contextPoll=setInterval(requestHandoffs,30000);
   const clock=setInterval(()=>{if(disposed||document.hidden)return;draw();const byId=new Map(entries().map(e=>[e.id,e]));container.querySelectorAll('[data-session-id]').forEach(row=>{const entry=byId.get(row.dataset.sessionId);if(entry)row.querySelector('[data-report]').textContent=sessionReport(entry.record);});},1000);
   draw();refresh();
-  return {refresh,dispose(){disposed=true;sessionRequest?.abort();missionRequest?.abort();clearInterval(poll);clearInterval(contextPoll);clearInterval(clock);document.removeEventListener('visibilitychange',visibility);container.removeEventListener('click',click);container.removeEventListener('keydown',keydown);container.removeEventListener('input',controls);container.removeEventListener('change',controls);}};
+  return {refresh,dispose(){disposed=true;sessionRequest?.abort();clearInterval(poll);clearInterval(contextPoll);clearInterval(clock);document.removeEventListener('visibilitychange',visibility);container.removeEventListener('click',click);container.removeEventListener('keydown',keydown);container.removeEventListener('input',controls);container.removeEventListener('change',controls);}};
 }
 
 // A native session revision is a terminal counter. Only commit_sha identifies its Git checkout.
 export function deliveryQuery(record, kind) {
   const query = new URLSearchParams();
   const repository = text(record.repository) || text(record.repository_id).replace(/^github\.com\//i, '');
-  const revision = text(record.commit_sha) || (kind === 'mission' ? text(record.revision) : '');
+  const revision = text(record.commit_sha);
   if (repository) query.set('repository', repository);
   if (revision) query.set('search', revision);
   return query;

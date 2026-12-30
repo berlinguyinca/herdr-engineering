@@ -11,13 +11,12 @@ const ev=(i,type='HostHeartbeat')=>({event_id:`ev-${i}`,event_type:type,sequence
 function api(state){
  return p=>{
   if(p==='/api/v1/activity')return {events:structuredClone(state.events)};
-  if(p==='/api/v1/missions')return {missions:[]};
   return {};
  };
 }
 
 test('a new event prepends without recreating rows and the selection follows its event_id',async()=>withPage(async(page,base)=>{
- const state={events:[ev(3,'MissionStageChanged'),ev(2),ev(1,'MissionStageChanged')]};
+ const state={events:[ev(3,'SessionUpdated'),ev(2),ev(1,'SessionUpdated')]};
  await boot(page,base,'/activity',api(state));
  await until(()=>page.locator('.ac-row').count().then(n=>n===3),'rows');
  await page.locator('.ac-row[data-event-id="ev-2"] > summary').click();
@@ -46,19 +45,19 @@ test('a new event prepends without recreating rows and the selection follows its
 }));
 
 test('the active filter persists across a refresh and applies to new rows',async()=>withPage(async(page,base)=>{
- const state={events:[ev(3,'MissionStageChanged'),ev(2),ev(1,'MissionStageChanged')]};
+ const state={events:[ev(3,'SessionUpdated'),ev(2),ev(1,'SessionUpdated')]};
  await boot(page,base,'/activity',api(state));
  await until(()=>page.locator('.ac-row').count().then(n=>n===3),'rows');
- await page.locator('[data-event-filter="MissionStageChanged"]').click();
+ await page.locator('[data-event-filter="SessionUpdated"]').click();
  assert.equal(await page.locator('.ac-row:visible').count(),2);
- state.events.unshift(ev(5,'MissionStageChanged'),ev(4));
+ state.events.unshift(ev(5,'SessionUpdated'),ev(4));
  await liveRefresh(page);
  const r=await page.evaluate(()=>({
   visible:[...document.querySelectorAll('.ac-row')].filter(x=>!x.hidden).map(x=>x.dataset.eventId),
   pressed:[...document.querySelectorAll('[data-event-filter]')].filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.dataset.eventFilter),
   status:document.querySelector('.ac-filter-status').textContent,
-  count:document.querySelector('[data-event-filter="MissionStageChanged"] strong').textContent}));
- assert.deepEqual(r,{visible:['ev-5','ev-3','ev-1'],pressed:['MissionStageChanged'],status:'Showing 3 MissionStageChanged events',count:'3'});
+  count:document.querySelector('[data-event-filter="SessionUpdated"] strong').textContent}));
+ assert.deepEqual(r,{visible:['ev-5','ev-3','ev-1'],pressed:['SessionUpdated'],status:'Showing 3 SessionUpdated events',count:'3'});
 }));
 
 test('a user scrolled away from the top sees "N new" and the list does not jump',async()=>withPage(async(page,base)=>{

@@ -86,7 +86,7 @@ export function mountPrTrail(container, client, { owner, repo, number, host = ''
     if (disposed || controller) return;
     const request = new AbortController(); controller = request;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)]);
-    if (!loaded) body.innerHTML = skeleton('pull request trail', { rows: 3, height: 64 });
+    if (!loaded) body.innerHTML = skeleton('pull request trail', { rows: 4, height: 64 });
     error.hidden = true; retry.hidden = true;
     try {
       const data = await client.request(path, { signal });
