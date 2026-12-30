@@ -3710,7 +3710,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if "?" in self.path:
                     return self._json({"error": "unsupported board filter"}, 400)
                 from .console_boards import snapshot
-                return self._json(snapshot(server))
+                return self._json(snapshot(server, self._lineage_handoffs()))
             if resource in ("projects", "timeline"):
                 if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
                         or self._role() not in ("viewer", "operator")):

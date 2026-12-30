@@ -5,6 +5,7 @@ from __future__ import annotations
 import heapq
 import math
 from datetime import UTC, datetime
+from itertools import chain
 
 from .project_planning import _stamp
 from .projection_history import DurableHistoryUnavailable
@@ -56,8 +57,19 @@ def _age(stamp, now):
     return max(0, int(seconds)) if math.isfinite(seconds) and seconds >= -5 else None
 
 
-def _session(record, now):
-    updated = _age(record.get("updated_at"), now)
+def _session(record, now, stream):
+    # A command receipt, message or tool event can change updated_at. If
+    # compaction dropped the last report, wait for the next heartbeat.
+    report = next(
+        (
+            event
+            for event in reversed(stream)
+            if event["event_type"] in {"SessionStarted", "SessionUpdated"}
+            and event.get("payload", {}).get("status") == record.get("status")
+        ),
+        None,
+    )
+    updated = _age(report.get("ingest_timestamp"), now) if report else None
     status = (_text(record.get("status")) or "").strip().lower().replace("-", "_").replace(" ", "_")
     state = _STATES.get(status, "unconfirmed")
     if state not in {"dead", "finished", "stopped"} and (
@@ -80,29 +92,54 @@ def _session(record, now):
     }
 
 
-def coordination(repo, registry, now):
+def coordination(repo, registry, now, lineage=()):
     """Use exact session IDs. Only publish the latest handoff's ID and acknowledged state."""
     with repo._event_lock:
         current = list(repo._sessions.values())
         newest = heapq.nlargest(
             LIMIT, current, key=lambda r: (str(r.get("updated_at") or ""), r["session_id"])
         )
-        rows = [_session(repo._present_host_id(dict(s)), now) for s in newest]
+        rows = [
+            _session(
+                repo._present_host_id(dict(s)),
+                now,
+                repo._events.get(("session", s["session_id"]), ()),
+            )
+            for s in newest
+        ]
         by_session = {r["session_id"]: r for r in rows if r["session_id"] is not None}
         latest = {}
-        for row in registry._rows.values():
+        for row in chain(registry._rows.values(), lineage):
+            if not _text(row["handoff_id"]):
+                continue
             for role in ("source", "target"):
                 sid = _text(row[role].get("session_id"))
                 if sid not in by_session:
                     continue
-                order = (row["updated_at"], row["handoff_id"])
+                order = (
+                    _stamp(row["updated_at"]) or datetime.min.replace(tzinfo=UTC),
+                    row["handoff_id"],
+                )
                 if sid in latest and order <= latest[sid]:
                     continue
                 latest[sid] = order
                 state = {"queued": "sent", "in_progress": "running"}.get(row["state"], row["state"])
                 by_session[sid]["handoff"] = {
                     "id": _text(row["handoff_id"]),
-                    "state": state,
+                    "state": state
+                    if state
+                    in {
+                        "sent",
+                        "running",
+                        "claimed",
+                        "accepted",
+                        "failed",
+                        "cancelled",
+                        "completed",
+                        "rejected",
+                        "expired",
+                    }
+                    else "unknown",
                     "role": role,
                 }
     return {
@@ -126,10 +163,11 @@ def _host(record, now):
     }
 
 
-def snapshot(server):
+def snapshot(server, lineage):
     repo = server.repo
     now = repo._now()
-    sessions = coordination(repo, server.handoffs, now)
+    sessions = coordination(repo, server.handoffs, now, lineage[0])
+    sessions["lineage_status"] = lineage[1]
     machines = repo.list_hosts()
     hosts = [_host(h, now) for h in machines[:LIMIT] if _text(h.get("host_id"))]
     health = {"items": hosts, "total": len(machines), "truncated": len(machines) > len(hosts)}

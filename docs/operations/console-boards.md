@@ -26,3 +26,9 @@ Use session, host and handoff events on the existing authenticated
 reconnect. The sections are sampled separately. They do not form an
 atomic cross-service transaction. Watcher health, per-account quotas and
 remediation actions require separate integrations.
+
+Session freshness uses retained session reports. A command receipt cannot
+refresh the reported state. If compaction removed the last report, the state
+stays unconfirmed until another report arrives. The coordination section's
+`lineage_status` indicates whether the caller-visible Pi handoff history is
+available, truncated or unavailable. A missing link is inconclusive.

@@ -102,3 +102,32 @@ def test_stale_host_status_is_explicitly_marked(planning):  # noqa: F811
     repo._now = lambda: 2051222400.0
     host = read("boards")[1]["health"]["items"][0]
     assert host["status"] == "unconfirmed" and host["reported_status"] == "healthy"
+
+
+def test_command_receipt_does_not_refresh_session_on_replay():
+    from herdr_engineering.control_plane.bridge import _reconstruct_from_events
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    now = [1800000000.0]
+    repo = ControlPlaneRepo(now=lambda: now[0])
+    repo.upsert_session("s", status="running")
+    now[0] += 3600
+    repo.record_event(
+        "session", "s", "SessionCommandSettled", {"status": "delivered"}, session_id="s"
+    )
+    repo._sessions = _reconstruct_from_events(repo._events)[1]
+    assert repo._sessions["s"]["messages"] == 1
+    [row] = coordination(repo, HandoffRegistry(repo), now[0])["items"]
+    assert row["state"] == "unconfirmed" and row["report_age_seconds"] == 3600
+
+
+def test_board_includes_authorized_pi_lineage(planning):  # noqa: F811
+    from herdr_engineering.control_plane.ingest import IngestService
+    from tests.control_plane.test_graph import Feed, _AnyKey
+
+    read, _, _, repo = planning
+    repo.upsert_session("a", status="working")
+    feed = Feed(IngestService(repo, key_scopes=_AnyKey()))
+    feed.node("handoff:open", state="acknowledged", attrs={"from_session_id": "session:a"})
+    [row] = read("boards")[1]["coordination"]["items"]
+    assert row["handoff"] == {"id": "handoff:open", "state": "accepted", "role": "source"}
