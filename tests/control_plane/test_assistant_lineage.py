@@ -288,7 +288,7 @@ def _gated(grant_tools=()):
 
 @pytest.mark.parametrize("tool,args", [
     ("delegate", {"task": INJECTION, "target_system": "pi"}),
-    ("request_mission", {"title": INJECTION, "task": INJECTION, "target_system": "pi"}),
+    ("propose_handoff", {"title": INJECTION, "task": INJECTION, "target_system": "pi"}),
 ])
 def test_injected_mail_text_cannot_create_delegation_without_a_grant(tool, args):
     from tests.control_plane.test_assistant_actions import run_tool
@@ -305,12 +305,12 @@ def test_delegate_is_sensitive_and_a_plain_grant_still_needs_approval():
     assert not svc.store.delegations                       # nothing queued until a person approves
 
 
-def test_request_mission_with_a_grant_only_records_an_unapproved_proposal():
+def test_propose_handoff_with_a_grant_only_records_an_unapproved_proposal():
     import json
 
     from tests.control_plane.test_assistant_actions import run_tool
-    svc, r1 = _gated(["request_mission"])
-    out = run_tool(svc, r1, "request_mission", {"title": "t", "task": INJECTION, "target_system": "pi"})
+    svc, r1 = _gated(["propose_handoff"])
+    out = run_tool(svc, r1, "propose_handoff", {"title": "t", "task": INJECTION, "target_system": "pi"})
     (p,) = svc.store.proposals.values()
     assert p.status == "awaiting_approval" and json.loads(out)["proposal"]["execution"] == "not_started"
     assert not svc.store.delegations

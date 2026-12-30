@@ -299,7 +299,7 @@ sections:
       #   enabled: false                 # master kill-switch (also gates the capability flag)
       #   audit:
       #     hmac_key_file: "/etc/herdr/assistant-audit.key"   # PATH only (>= 16 bytes)
-      #   # Hand approved request_mission / propose_branch delegations to the handoff queue:
+      #   # Hand approved propose_handoff / propose_branch delegations to the handoff queue:
       #   delegation_consumer:
       #     enabled: false
       #     source_harness: pi

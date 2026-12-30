@@ -1,7 +1,7 @@
-"""P2-P4 slice tests: mission/repo/trace emitters over the existing GraphProjection.
+"""P2-P4 slice tests: session/repo/trace emitters over the existing GraphProjection.
 
 Verifies the emitters produce lineage events that the existing lineage graph
-applies idempotently, and that the spec's mapping (mission/session/handoff,
+applies idempotently, and that the spec's mapping (session/handoff,
 repository/dependency, request/span/calls/observed_in) lands in the projection.
 """
 import json
@@ -9,66 +9,42 @@ import subprocess
 import sys
 
 from herdr_engineering.control_plane.graph import GraphProjection
-from herdr_engineering.control_plane.graph_mission import MissionGraphEmitter, mission_lineage_events
 from herdr_engineering.control_plane.graph_repo import (
-    RepositoryGraphEmitter, parse_dependencies, repo_lineage_events)
+    RepositoryGraphEmitter,
+    parse_dependencies,
+    repo_lineage_events,
+)
 from herdr_engineering.control_plane.graph_trace import (
-    TraceGraphEmitter, from_inferweave, trace_lineage_events)
+    TraceGraphEmitter,
+    from_inferweave,
+    trace_lineage_events,
+)
+from tests.control_plane.test_graph_history import session_events
 
 
-def build_mission_graph():
-    g = GraphProjection()
-    em = MissionGraphEmitter()
-    events = mission_lineage_events(em, [
-        {"kind": "mission", "id": "m1", "state": "running", "stage": "plan", "progress": 0.4},
-        {"kind": "mission", "id": "m2", "state": "queued"},
-        {"kind": "session", "id": "s1", "mission_id": "m1", "state": "active"},
-    ])
-    events.append(em.handoff("m1", "m2"))
-    MissionGraphEmitter.apply_all(g, events)
-    return g
+class TestSessionSlice:
+    def test_session_projection(self):
+        graph = GraphProjection()
+        for event in session_events(2):
+            graph.apply(event)
+        snap = graph.snapshot()
+        assert snap["nodes"]["session:m0"]["state"] == "running"
+        assert "session:m1" in snap["nodes"]
 
-
-class TestMissionSlice:
-    def test_mission_projection(self):
-        g = build_mission_graph()
-        snap = g.snapshot()
-        assert "mission:m1" in snap["nodes"]
-        assert snap["nodes"]["mission:m1"]["state"] == "running"
-        assert snap["nodes"]["mission:m1"]["attrs"]["stage"] == "plan"
-        assert "mission:m2" in snap["nodes"]
-        assert "session:s1" in snap["nodes"]
-
-    def test_handoff_and_spawn_edges(self):
-        g = build_mission_graph()
-        snap = g.snapshot()
-        triples = {(e.get("edge_type"), e.get("from_id"), e.get("to_id"))
-                   for e in snap["edges"].values()}
-        assert ("handoff", "mission:m1", "mission:m2") in triples
-        assert ("spawn", "mission:m1", "session:s1") in triples
-
-    def test_offline_reconnect_replay(self):
-        """Replaying the same events onto a fresh projection converges."""
-        g1 = build_mission_graph()
-        events = mission_lineage_events(MissionGraphEmitter(), [
-            {"kind": "mission", "id": "m1", "state": "running"},
-            {"kind": "mission", "id": "m2"},
-            {"kind": "session", "id": "s1", "mission_id": "m1"},
-        ])
-        events.append(MissionGraphEmitter().handoff("m1", "m2"))
-        g2 = GraphProjection()
-        MissionGraphEmitter.apply_all(g2, events)
-        assert set(g1.snapshot()["nodes"]) == set(g2.snapshot()["nodes"])
-        assert len(g1.snapshot()["edges"]) == len(g2.snapshot()["edges"])
-
-    def test_blocked_by_edge(self):
-        g = GraphProjection()
-        em = MissionGraphEmitter()
-        MissionGraphEmitter.apply_all(g, em.mission_upsert("m1", state="blocked", blocked_by="m2"))
-        MissionGraphEmitter.apply_all(g, em.mission_upsert("m2", state="running"))
-        triples = {(e.get("edge_type"), e.get("from_id"), e.get("to_id"))
-                   for e in g.snapshot()["edges"].values()}
-        assert ("blocked_by", "mission:m1", "mission:m2") in triples
+    def test_explicit_session_edges_replay_without_inferred_links(self):
+        events = session_events(3, False)
+        for i,kind in enumerate(("handoff","spawn","blocked_by"),4):
+            events.append({**events[0],"source_sequence":i,"event_id":f"pi-{i}","event_type":"edge.add",
+                          "payload":{"edge_type":kind,"from_id":"session:m0","to_id":"session:m1"}})
+        snapshots = []
+        for copies in (1,2):
+            graph = GraphProjection()
+            for event in events * copies:
+                graph.apply(event)
+            snapshots.append(graph.snapshot())
+        assert snapshots[0]["nodes"] == snapshots[1]["nodes"]
+        assert snapshots[0]["edges"] == snapshots[1]["edges"]
+        assert {e["edge_type"] for e in snapshots[0]["edges"].values()} == {"handoff","spawn","blocked_by"}
 
 
 class TestRepoSlice:
@@ -168,10 +144,11 @@ class TestTraceSlice:
 class TestArtifactCli:
     def test_cli_render_command(self):
         """graph-artifact render produces a deterministic file from a snapshot."""
-        snapshot = {"nodes": {"mission:m1": {"node_type": "mission", "state": "running",
+        snapshot = {"nodes": {"session:m1": {"node_type": "session", "state": "running",
                                              "owner": "k", "attrs": {"stage": "plan"}}},
                     "edges": {}}
-        import tempfile, os
+        import os
+        import tempfile
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump({"title": "Test", **snapshot}, f)
             path = f.name
