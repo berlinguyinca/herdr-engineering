@@ -6,7 +6,7 @@ Status: draft for approval. Date: 2026-10-24.
 
 ## Intent
 
-The web UI re-renders too much and too visibly. Five routes (`/hosts`, `/hosts/:id`,
+The web UI re-renders too much and too visibly. Four routes (`/hosts`, `/hosts/:id`,
 `/activity`, `/analytics*`) replace the whole page with a spinner on
 every throttled SSE event (`app.js:114-136`, `app.js:591-603`), losing scroll, open `<details>`,
 filters and selection. The SSE stream also closes after ~15 s idle and replays 100 events on
@@ -55,7 +55,7 @@ under reduced motion). `patchText(el, value)` / `patchAttr` write only on change
 never touches a node the user is interacting with (focused input, open `<details>`, text selection).
 
 **Router rule:** `render()` runs only on a route change. Same-route refresh is `view.refresh()`.
-The five full-render routes get a `mount` returning `{refresh, dispose}` (as Overview does). The
+The four full-render routes get a `mount` returning `{refresh, dispose}` (as Overview does). The
 spinner shows on first load only. Host-detail `?range=` becomes an in-page tab that swaps series.
 
 **Stable keys** (most exist): add `data-host-id` on host cards and fleet-matrix cells; select
@@ -146,7 +146,7 @@ services) as a cheap, generic win.
 ## Order of work (each step shippable and tested)
 
 1. Plumbing: SSE keepalive + replay fix; patcher; freshness chip; missing tokens/dark theme.
-2. Mount the five full-render routes; no spinner after first load; host range tabs in-page.
+2. Mount the four full-render routes; no spinner after first load; host range tabs in-page.
 3. Motion primitives; apply first to Hosts and Overview.
 4. Per-page polish, one PR per area.
 5. Migrate the remaining nine views onto the patcher; delete the duplicated code.

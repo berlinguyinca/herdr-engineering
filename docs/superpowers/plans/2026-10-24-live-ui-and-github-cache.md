@@ -6,7 +6,7 @@
 
 **Goal:** Pages update only the components that changed, with calm, pleasant motion; GitHub issues and projects sync incrementally from a persistent cache scoped to chosen organizations.
 
-**Architecture:** Frontend gets one keyed patcher, a motion layer (with calm mode and dark theme) and mounted views for the five full-render routes. Backend gets an SSE keepalive/replay fix, ETag + `since` deltas, and a Postgres-backed incremental `GitHubMonitor` with an org allowlist.
+**Architecture:** Frontend gets one keyed patcher, a motion layer (with calm mode and dark theme) and mounted views for the four full-render routes. Backend gets an SSE keepalive/replay fix, ETag + `since` deltas, and a Postgres-backed incremental `GitHubMonitor` with an org allowlist.
 
 **Tech Stack:** Vanilla ES modules in `packages/`, `node:test` + Playwright (existing `tests/playwright` fixture style), Python 3 stdlib control plane (`herdr_engineering/`), Postgres via the existing `control_plane.pg_dsn`, `pytest`.
 
@@ -42,7 +42,7 @@
 
 ## PR grouping
 
-PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (five routes). PR-C Tasks 10-12 (motion, themes, calm). PR-D Tasks 13-18 (per-page polish, may split per area). PR-E Task 19 (migrate remaining views). PR-G1 Tasks G0-G4. PR-G2 Tasks G5-G7. PR-G3 Tasks G8-G9 (Projects, UI). PR-C1 Tasks C0-C3 (addressing, completion engine, chips). PR-C2 Tasks C4-C5 (issue refs, room files; C4 needs G2+G4 merged). PR-C3 Tasks C6-C7 (room commands, GitHub write gate).
+PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (four routes). PR-C Tasks 10-12 (motion, themes, calm). PR-D Tasks 13-18 (per-page polish, may split per area). PR-E Task 19 (migrate remaining views). PR-G1 Tasks G0-G4. PR-G2 Tasks G5-G7. PR-G3 Tasks G8-G9 (Projects, UI). PR-C1 Tasks C0-C3 (addressing, completion engine, chips). PR-C2 Tasks C4-C5 (issue refs, room files; C4 needs G2+G4 merged). PR-C3 Tasks C6-C7 (room commands, GitHub write gate).
 
 ---
 
@@ -436,7 +436,7 @@ Spec section: "Collaboration room editor and shared work". Literal text reaches 
 
 ## Self-review
 
-- **Spec coverage:** patcher (1), calm/motion (2, 5, 10-12, 16), SSE (3), bus (4), freshness/tokens/dark (5, 13, 17), router and five routes (6-9), per-page polish (10-15), docs (18), view migration (19), G1 store, G2/G3 incremental + reconciliation, G4 org scoping, G5 budget, G6 detail, G7/G8 ETag + deltas, G9 Projects. Operator decisions: org allowlist (G4, G9), dark (5, 17), calm (2, 5, 16).
+- **Spec coverage:** patcher (1), calm/motion (2, 5, 10-12, 16), SSE (3), bus (4), freshness/tokens/dark (5, 13, 17), router and four routes (6-9), per-page polish (10-15), docs (18), view migration (19), G1 store, G2/G3 incremental + reconciliation, G4 org scoping, G5 budget, G6 detail, G7/G8 ETag + deltas, G9 Projects. Operator decisions: org allowlist (G4, G9), dark (5, 17), calm (2, 5, 16).
 - **Collab track:** addressing (C1), completion (C2), chips (C3), `#` refs (C4, needs G2+G4), files (C5), commands and write gate (C6), status/presence (C7). The board and `/summarize` content are deferred (spec "later, optional").
 - **Gaps accepted:** no webhooks (non-goal). Generic ETag is body-hash (spec ruling).
 - **Type consistency:** `patchList/patchText/patchAttr` (Task 1) are the only patch names used later; `tween/flash/setCalm/isCalm/loadCalm` (Task 2) likewise; store method names in G1 are the ones G2-G6 call.
