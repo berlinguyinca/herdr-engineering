@@ -366,3 +366,23 @@ def test_self_hosted_forge_identity_survives_reannotation():
     result=annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory,{})
     for row in result["cache_groups"]+result["execution_trends"]+result["execution_trends"][0]["samples"]:
         assert row["related_sessions"]==[{"session_id":"s"}]
+
+
+@pytest.mark.parametrize("path,stored",[("app.git.git","app.git"),("app%253Frepo","app%3Frepo")])
+def test_performance_preserves_normalized_session_paths(path,stored):
+    from herdr_engineering.control_plane.ci_performance import annotate_performance
+
+    repo=ControlPlaneRepo(now=lambda:NOW)
+    name = "org/"+path
+    inventory=[{"id":17,"repository":name,"forge_url":"https://git/"+name}]
+    repo.upsert_session("s",repository_id="git/org/"+stored,commit_sha="a"*40)
+    repo.observe_ci_pipeline(dict(repository=name,provider_repo_id=17,run_number=1,
+        branch="main",revision="a"*40,state="success",started_at=NOW-30,finished_at=NOW-5))
+    if "%" not in name:
+        ingest(repo,cache(repo=name))
+    result=annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory,{})
+    assert result["execution_trends"]
+    if "%" not in name:
+        assert result["cache_groups"]
+    for row in result["cache_groups"]+result["execution_trends"]+result["execution_trends"][0]["samples"]:
+        assert row["related_sessions"]==[{"session_id":"s"}]
