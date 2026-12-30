@@ -66,17 +66,14 @@ def account_report(
             tokens = {
                 kind: data.get(kind + "_tokens") for kind in ("input", "output", "cache_read")
             }
+            for direction in ("input", "output"):
+                count = tokens[direction]
+                if type(count) is int and 0 <= count < 2**63:
+                    cell[direction] += count
+                else:
+                    cell["estimated_usd"] = None
             if data.get("schema") == 2 and data.get("usage_known") is not True:
                 cell["estimated_usd"] = None
-                continue
-            if any(
-                type(tokens[k]) is not int or not 0 <= tokens[k] < 2**63
-                for k in ("input", "output")
-            ):
-                cell["estimated_usd"] = None
-                continue
-            cell["input"] += tokens["input"]
-            cell["output"] += tokens["output"]
             model = data.get("model")
             price = usage_spend.price_for(prices, model) if isinstance(model, str) else None
             if price is None or type(tokens["cache_read"]) is not int or tokens["cache_read"] < 0:
@@ -140,7 +137,9 @@ def _sources(scopes: list[dict]) -> tuple[dict, dict]:
     for scope in scopes:
         if not isinstance(scope, dict):
             raise ValueError("Invalid account mapping")
-        identity = tuple(_label(scope.get(k)) for k in ("project", "source", "key_id"))
+        identity = tuple(scope.get(k) for k in ("project", "source", "key_id"))
+        if any(_label(value) != value for value in identity):
+            raise ValueError("Identifiers must match exactly")
         if identity in by_scope or identity[1] not in ("llm-proxy", "llm-gateway"):
             raise ValueError("Duplicate or unsupported source")
         row = _account({**scope, "days": []})

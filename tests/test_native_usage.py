@@ -156,3 +156,21 @@ def test_unknown_counts_do_not_erase_other_accounts_or_imply_free_usage():
     assert account["days"] == [
         {"date": "2026-12-29", "input": 120, "output": 20, "estimated_usd": None}
     ]
+
+
+def test_unknown_counts_preserve_each_known_direction():
+    repo = ControlPlaneRepo(now=NOW.timestamp)
+    for incoming, outgoing in [(3, None), (None, 7)]:
+        repo.record_token_usage(
+            "garden", "sample", incoming, outgoing, key_id="private-id", v2={"usage_known": False}
+        )
+    [report] = account_report(repo, [RULE], PRICES, as_of=NOW)
+    assert report["days"] == [
+        {"date": "2026-12-29", "input": 3, "output": 7, "estimated_usd": None}
+    ]
+
+
+@pytest.mark.parametrize("field", ["project", "key_id", "source"])
+def test_account_identifiers_cannot_be_trimmed_onto_another_scope(field):
+    with pytest.raises(ValueError):
+        account_report(ControlPlaneRepo(), [{**RULE, field: " " + RULE[field]}], PRICES)
