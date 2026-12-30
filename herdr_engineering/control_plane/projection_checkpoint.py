@@ -25,6 +25,7 @@ from .stream_policy import CORE_TYPES
 # docs/operations/projection-schema-version.md. A reducer-file change without a
 # bump or an explicit NO_STATE_CHANGE marker fails the guard test.
 # NO_STATE_CHANGE: board summaries are read-only and use existing session and host records.
+# NO_STATE_CHANGE: isolated inspector cleanup skips additional rows without changing replay or checkpoints.
 # NO_STATE_CHANGE: command receipt output changes only. Stored envelopes and replay are unchanged.
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
 # NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.

@@ -88,7 +88,12 @@ async def run_batch(conn: Connection, cfg: DeleteConfig) -> int:
                     AND j.event_type='inspector.'||d.event_kind
                 JOIN rollup_seen s ON s.actor_id=d.actor_id AND s.event_id=d.event_id
                 WHERE j.entity_type='inspector' AND j.event_type=ANY($1::text[])
-                    AND j.schema_version=1 AND j.mission_id IS NULL AND j.trace_id IS NULL
+                    AND j.schema_version=1 AND j.trace_id IS NULL
+                    AND jsonb_strip_nulls(to_jsonb(j) - ARRAY[
+                        'event_id','sequence','event_type','entity_type','entity_id','session_id',
+                        'payload','source_timestamp','ingest_timestamp','schema_version','actor',
+                        'archived_at','projection_position','recovery_instance'
+                    ]::text[]) = '{{}}'::jsonb
                     AND (j.session_id IS NULL OR j.session_id=d.session_id)
                     AND num_nonnulls({_METADATA})=0
                     AND (j.actor IS NULL OR j.actor=jsonb_build_object('id',d.actor_id))
