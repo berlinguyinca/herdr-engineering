@@ -76,8 +76,9 @@ product's real loading contract.
     lists in the fake backend: with one shared list every id belongs to every assistant and the assertion
     cannot fail. **Proven sensitive**: disabling the `currentThreadAssistantId` reset fails it with
     `.../asst_2/threads/thr_1`.
-  - switching assistant *while* a create is in flight. **Proven sensitive**: without the selection guard it
-    fails with `.../asst_2/threads/thr_asst_1_...`.
+  - Switching assistant while a create is in flight must leave the newly selected chat intact.
+    An earlier version requested a foreign thread when its selection guard was removed.
+    The current view also checks that the binding still belongs to the selected assistant.
   - an assistant with no threads creates exactly one conversation when New thread is pressed while its list
     is still loading. **Proven sensitive**: removing the pending-create reuse fails it with 2. The create
     delay is deliberately longer than the list delay so the auto-create branch is definitely reached.

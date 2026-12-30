@@ -420,3 +420,17 @@ test('a send while creating a thread keeps the message away from the old convers
   assert.equal(sends.length,1);
   assert.match(sends[0].path,/\/threads\/thr_asst_1_\d+\/messages$/);
 }));
+
+test('automatic first conversation clears its pending-send warning and preserves the draft',()=>withPage(async page=>{
+  await page.evaluate(()=>{window.__emptyAssistant=true;window.__createDelay=600;});
+  await page.locator('[data-atab="asst_2"]').click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.method==='POST'&&c.path.endsWith('/asst_2/threads')));
+  const input=page.locator('[data-msg]');
+  await input.fill('Keep for later');
+  await input.press('Enter');
+  assert.match(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
+  await page.waitForFunction(()=>window.__calls.some(c=>c.path.includes('/threads/thr_asst_2_')));
+  assert.equal(await input.inputValue(),'Keep for later');
+  assert.doesNotMatch(await page.locator('#pa-runstatus').innerText(),/Creating a conversation/);
+  assert.equal((await mutations(page)).filter(c=>c.path.endsWith('/messages')).length,0);
+}));
