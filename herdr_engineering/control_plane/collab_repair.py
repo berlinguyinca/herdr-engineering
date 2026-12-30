@@ -17,7 +17,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import logfile_lock
-from .events import V2_COLUMNS
 
 log = logging.getLogger(__name__)
 
@@ -271,10 +270,24 @@ def repair_file(path: str, *, apply: bool = False, confirmed: bool = False, cut_
 
 _PG_COLUMNS = ("ctid::text AS tid, event_id, entity_id, sequence, event_type, payload, source, source_sequence, "
                "actor, source_timestamp, ingest_timestamp, recovery_instance")
-_PG_ARCHIVE_COLUMNS = ", ".join((
-    "event_id", "sequence", "event_type", "entity_type", "entity_id", "mission_id", "session_id",
-    "payload", "source_timestamp", "ingest_timestamp", "schema_version", *V2_COLUMNS, "recovery_instance",
-))
+
+
+async def _archive_columns(conn) -> str:
+    """Copy every live column by name under the repair transaction's table locks."""
+    columns = await conn.fetchval("""
+        SELECT CASE WHEN bool_and(dst.attnum IS NOT NULL AND src.atttypid = dst.atttypid
+                                  AND src.atttypmod = dst.atttypmod AND dst.attgenerated = ''
+                                  AND dst.attidentity <> 'a')
+                    THEN string_agg(quote_ident(src.attname), ', ' ORDER BY src.attnum) END
+        FROM pg_catalog.pg_attribute src
+        LEFT JOIN pg_catalog.pg_attribute dst
+          ON dst.attrelid='fabric_events_quarantine'::regclass
+         AND dst.attname=src.attname AND NOT dst.attisdropped AND dst.attnum>0
+        WHERE src.attrelid='fabric_events'::regclass AND NOT src.attisdropped AND src.attnum>0
+    """)
+    if not columns:
+        raise SchemaTooOldError("quarantine cannot preserve every journal column; update its schema before repair")
+    return columns
 
 
 def _tid(text: str) -> tuple[int, int]:
@@ -317,6 +330,7 @@ async def repair_postgres(conn, *, apply: bool = False, confirmed: bool = False,
         # Archives created before migration0015 have a different physical column
         # order. Upgrade them and archive by name, never with positional moved.*.
         await conn.execute("ALTER TABLE fabric_events_quarantine ADD COLUMN IF NOT EXISTS recovery_instance uuid")
+        columns = await _archive_columns(conn)
         by_reason: dict[str, list[tuple[int, int]]] = {}
         for r, why in bad:
             by_reason.setdefault(why, []).append(_tid(r["tid"]))
@@ -324,7 +338,7 @@ async def repair_postgres(conn, *, apply: bool = False, confirmed: bool = False,
             await conn.execute(
                 "WITH moved AS (DELETE FROM fabric_events WHERE entity_type = 'collab' AND ctid = ANY($1::tid[]) "
                 "RETURNING *), ins AS (INSERT INTO fabric_events_quarantine "
-                f"({_PG_ARCHIVE_COLUMNS}, quarantine_reason, quarantined_at) "
-                f"SELECT {_PG_ARCHIVE_COLUMNS}, $2::text, now() FROM moved "
+                f"({columns}, quarantine_reason, quarantined_at) "
+                f"SELECT {columns}, $2::text, now() FROM moved "
                 "RETURNING 1) SELECT count(*) FROM ins", tids, why)
     return report
