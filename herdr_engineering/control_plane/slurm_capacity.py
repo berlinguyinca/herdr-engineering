@@ -44,10 +44,11 @@ def _total(nodes: dict[str, dict[str, int]]) -> dict[str, int]:
 def observe(text: str) -> dict[str, Any]:
     """Free capacity in one ``sinfo`` answer. A node in several partitions counts once for the cluster.
 
-    Only responding ``idle`` and ``mixed`` nodes in an open partition count. The suffix ``-`` marks a node planned for
-    a queued job, and Slurm may print an idle one as ``planned``: its idle CPUs are real and counted, and ``nodes.planned`` says how many. Lines that cannot be read
-    or contradict themselves add nothing and are counted in ``skipped_rows``. Raises ValueError when the answer
-    confirms neither free nor used capacity, because that is not a zero.
+    Only responding ``idle``, ``mixed`` and ``planned`` nodes in an open partition count. A node planned for a queued
+    job is printed as ``planned`` or with the suffix ``-``. Its idle CPUs are still free, so it counts, and
+    ``nodes.planned`` says how many such nodes there are. Lines that cannot be read or contradict themselves add
+    nothing and are counted in ``skipped_rows``. Raises ValueError when the answer confirms neither free nor used
+    capacity, because that is not a zero.
     """
     known: set[str] = set()
     planned: set[str] = set()
@@ -143,8 +144,11 @@ class CapacityReader:
         }
 
 
+def _held(usage: dict[str, int]) -> dict[str, int]:
+    return {key: int(usage.get(key, 0)) for key in ("jobs", *RESOURCES)}
+
+
 def _reservation(cap: dict[str, Any], held: dict[str, int], now: datetime) -> dict[str, Any]:
-    held = {key: int(held.get(key, 0)) for key in ("jobs", *RESOURCES)}
     return {
         "window": cap["window"],
         "open": reservations.open_at(cap["window"], now),
@@ -157,11 +161,15 @@ def _reservation(cap: dict[str, Any], held: dict[str, int], now: datetime) -> di
 def combine(
     observed: list[dict[str, Any]], saved: dict[str, Any] | None, now: datetime
 ) -> dict[str, Any]:
-    """Observed clusters first, then reserved ones nobody configured for reading. ``saved`` None: storage failed."""
+    """Observed clusters first, then reserved or held ones nobody configured for reading.
+
+    ``unreserved_holds`` are the open holds of a cluster without a reservation: removing a cluster from the policy
+    does not release them, and they still count towards the global job limit. ``saved`` None: storage failed.
+    """
     caps = saved["policy"]["clusters"] if saved else {}
     usage = saved["usage"] if saved else {}
     rows = [dict(row) for row in observed]
-    for alias in sorted(set(caps) - {row["alias"] for row in rows}):
+    for alias in sorted({*caps, *usage} - {row["alias"] for row in rows}):
         rows.append(
             {
                 "alias": alias,
@@ -172,8 +180,9 @@ def combine(
             }
         )
     for row in rows:
-        cap = caps.get(row["alias"])
-        row["reservation"] = _reservation(cap, usage.get(row["alias"], {}), now) if cap else None
+        cap, used = caps.get(row["alias"]), usage.get(row["alias"])
+        row["reservation"] = _reservation(cap, _held(used or {}), now) if cap else None
+        row["unreserved_holds"] = _held(used) if used and not cap else None
     return {
         "as_of": now.isoformat(),
         "reservations": "available" if saved else "unavailable",
