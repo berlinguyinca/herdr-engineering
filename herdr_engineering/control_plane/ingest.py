@@ -32,7 +32,7 @@ from .federation import (
 from .graph import validate_lineage
 from .host_metrics_store import STATE_KEYS, clean_metrics, clean_state
 from .ids import validate_mission_id
-from .project_links import _origin, _qualified, canonical_repository
+from .project_links import _origin, _owner_path, _qualified, canonical_repository
 from .sink import EventAlreadyStored
 
 log = logging.getLogger(__name__)
@@ -70,7 +70,7 @@ def _git_identity(payload):
                 continue
         if _qualified(value, host):
             value = "https://" + value.strip()
-        identities.add(canonical_repository(value, forge_host=payload.get("forge_host")))
+        identities.add(canonical_repository(_owner_path(value,host), forge_host=payload.get("forge_host")))
     if None in identities or len(identities) > 1:
         raise ValueError("repository identity must identify one explicit forge repository")
     commit_sha = payload.get("commit_sha")

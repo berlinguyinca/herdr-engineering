@@ -113,6 +113,13 @@ def _forge_link(value, host, identity=None):
     return value
 
 
+def _owner_path(value, host):
+    """An owner and repository alone cannot include a forge authority."""
+    if host and isinstance(value,str) and re.fullmatch("[^/@:]+/[^/]+", value.strip().rstrip("/")):
+        return "https://" + host + "/" + value.strip()
+    return value
+
+
 def _qualified(value,host):
     return (isinstance(value,str) and host is not None and len([part for part in value.strip().split("/") if part]) >= 3
             and _origin(value.strip().split("/",1)[0])==host)
@@ -173,8 +180,7 @@ def _identities(record, *, inventory=None):
         # Other fields may legitimately be relative paths starting with the host label.
         if _qualified(value,host):
             value = "https://" + value.strip()
-        if host and isinstance(value, str) and re.fullmatch("[^/@:]+/[^/]+", value):
-            value = "https://" + host + "/" + value
+        value = _owner_path(value, host)
         identity = canonical_repository(value, forge_host=host)
         if identity:
             result.add(identity)

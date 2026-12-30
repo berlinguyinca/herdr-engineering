@@ -323,3 +323,13 @@ def test_clone_namespace_trailing_slash_does_not_change_correlation():
     view["repos"][0] = {"id":1,"repository":"git/sub/app/", "clone_url":"https://git/git/sub/app.git"}
     view["pipelines"]["1"][0]["repository"] = "git/sub/app/"
     assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
+
+
+def test_dotted_two_part_owner_uses_advertised_forge_without_clone():
+    repo = ControlPlaneRepo()
+    fields = {"forge_host":"git.example","repository_id":"team.dev/app"}
+    IngestService(repo).ingest(event("session", "s", {**fields, "commit_sha":SHA}))
+    view = ci_view()
+    view["repos"][0] = {"id":1,**fields}
+    view["pipelines"]["1"][0]["repository"] = "team.dev/app"
+    assert annotate_ci(view, repo)["pipelines"]["1"][0]["related_sessions"] == [{"session_id":"s"}]
