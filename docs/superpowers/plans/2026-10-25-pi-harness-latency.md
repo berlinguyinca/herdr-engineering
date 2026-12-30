@@ -23,6 +23,7 @@
 ### Task 1: Herdr snapshot cache and unique-cwd collection
 
 **Files:**
+- The former collector and its tests are listed in the [original file inventory](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-25-pi-harness-latency.md#L23-L25). This task is retired.
 
 **Interfaces:**
 - Add a bounded snapshot cache keyed by absolute snapshot path with `(mtime_ns, size)` validation.

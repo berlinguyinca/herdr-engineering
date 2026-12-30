@@ -188,6 +188,8 @@ PR-A Tasks 1-5 (plumbing). PR-B Tasks 6-9 (four routes). PR-C Tasks 10-12 (motio
 ### Task 11: Motion on Sessions, Session detail
 
 **Files:**
+- Modify `packages/sessions-view.js`, `packages/session-workspace.js` and `packages/herdr-web-components/components.css`.
+- Session coverage lives in `tests/playwright/session-workspace.test.mjs`.
 
 **Interfaces:**
 - Produces: `<progress>` value eases; rows keyed `data-session-id` enter and leave via `patchList`; `[data-freshness]` colour transitions; tab/filter counts tween; session-detail head status updates from the SSE bus (no reload); `#session-stream` appends instead of replacing; new inspector rows append with a transition (keyed by `seq`).
