@@ -29,6 +29,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: decision snapshots and resolutions have their own SQL tables outside journal replay.
 # NO_STATE_CHANGE: opt-in session graph writes affect future events only. Stored graph replay is unchanged.
 # v4 preserves native workspace identity and label on session replay.
+# NO_STATE_CHANGE: the sinfo reader serves placement and capacity views. No cluster reading enters the journal.
 # NO_STATE_CHANGE: publishing in an isolated process uses the identical projection and codec.
 PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
