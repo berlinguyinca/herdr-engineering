@@ -314,3 +314,15 @@ def test_native_host_credentials_cannot_be_embedded_in_longer_aliases(controls):
         call("", lambda keys: dict(RULE, description="prefix" + keys["host"] + "suffix"))[0] == 400
     )
     assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
+
+
+@pytest.mark.parametrize("prefix,length", [("hca_", 32), ("hcn_", 24), ("hcj_", 24), ("hcr_", 32)])
+def test_collaboration_authentication_material_cannot_enter_class_history(prefix, length):
+    from herdr_engineering.control_plane.class_lifecycle import _validate
+
+    with pytest.raises(ValueError):
+        _validate(
+            "propose",
+            dict(RULE, description="reference " + prefix + secrets.token_urlsafe(length)),
+            {},
+        )

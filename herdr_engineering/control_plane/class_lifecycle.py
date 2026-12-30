@@ -164,6 +164,8 @@ def _contains_credential(value, keys, fleet):
         return any(_contains_credential(v, keys, fleet) for v in value)
     if not isinstance(value, str):
         return False
+    if re.search(r"(?:hc[ar]_[A-Za-z0-9_-]{43}|hc[jn]_[A-Za-z0-9_-]{32})", value):
+        return True
     if any(key and key in value for key in keys):
         return True
     if fleet is None:
