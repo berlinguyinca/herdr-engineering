@@ -89,6 +89,19 @@ function indexServerEvents(history) {
   }
   return {byKey, conflict};
 }
+/** Use the same canonical event timestamps for listed rows and headline totals. */
+export function withWeeklyEvidence(items, history) {
+  const {byKey} = indexServerEvents(history);
+  return items.map(item => {
+    const at = kind => byKey.get(`${item.work_id}\u0000${kind}`);
+    const started = at('started');
+    const finished = item.lifecycle === 'finished' && at('finished');
+    if (!started && !finished) return item;
+    return {...item,
+      ...(started ? {started_at: new Date(started.ms).toISOString()} : {}),
+      ...(finished ? {completed_at: new Date(finished.ms).toISOString()} : {})};
+  });
+}
 /** Complete only on the server's say-so, an untruncated answer, and a horizon at or before the window start. */
 function serverCoverage(history, windowStart, conflict) {
   const c = history?.coverage, horizon = parseTime(c?.horizon);

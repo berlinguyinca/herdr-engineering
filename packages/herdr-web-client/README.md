@@ -25,6 +25,5 @@ node --test herdr-web-client/client.test.js
 import { HerdrClient } from './client.js';
 const client = new HerdrClient('/');          // same-origin
 const { sessions } = await client.listSessions();
-const { sessions } = await client.listSessions();
 await client.sendMessage('session_s1', 'steer: use pytest', ['artifact_a1']);
 ```

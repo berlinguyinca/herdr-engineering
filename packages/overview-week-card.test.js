@@ -248,3 +248,18 @@ test('G5: the no-match message also shows when only Unconfirmed rows remain', ()
   assert.match(html, /No listed work matches this filter/);
   assert.match(html, /Old report/);
 });
+
+test('quota pauses require a current report, and paused rows agree with the count', () => {
+  const sessions = [agent('a','Paused',{status:'PAUSED_QUOTA'}),agent('b','Stale',{status:'paused_quota',updated_at:iso(now-86400000)}),agent('c','Waiting',{status:'paused'})];
+  const model = weekCardModel({sessions,weekFilter:'paused'},loaded,now,now);
+  assert.equal(model.week.paused_quota.count,1);
+  assert.deepEqual(group(model,'paused').items.map(i=>i.title),['Paused']);
+});
+
+test('finished rows use the matching stored finish event, never the latest report time', () => {
+  const sessions = ['a','b'].map(id=>agent(id,id,{status:'completed',host_id:'h'}));
+  const weeklyHistory = history([startedEv('h/a',iso(now-2000),{kind:'finished'}),startedEv('another/b',iso(now-2000),{kind:'finished'})]);
+  const model = weekCardModel({sessions,weeklyHistory,weekFilter:'finished'},loaded,now,now);
+  assert.equal(group(model,'completed').items.length,1);
+  assert.equal(group(model,'completed').items[0].completed_at,iso(now-2000));
+});

@@ -11,7 +11,9 @@ function sessionLifecycle(record, now) {
   const outcome = recordOutcome(record);
   if (outcome === 'failed' || outcome === 'finished') return outcome;
   if (recordVisibility(record, now) !== 'current') return 'unconfirmed';
-  return record.status === 'blocked' ? 'blocked' : 'running';
+  const status = text(record.status).toLowerCase().replaceAll('-', '_');
+  if (status === 'paused_quota') return 'paused_quota';
+  return ['blocked','stalled'].includes(status) ? 'blocked' : 'running';
 }
 function paneRef(s) {
   const ref = {host_id: text(s.host_id), herdr_session: text(s.herdr_session), pane_id: text(s.pane_id), terminal_id: text(s.terminal_id), session_id: text(s.session_id)};
@@ -30,10 +32,14 @@ export function workSummaries({sessions = [], now = Date.now()} = {}) {
     const ambiguousId = idHosts.get(id).size > 1;
     const pane = paneRef(s);
     const sref = text(s.host_id) ? `${s.host_id}/${id}` : id;
+    const lifecycle = sessionLifecycle(s, now);
+    const timestamp = stamp(s.last_seen_at ?? s.updated_at);
+    const evidence = [{kind:'session_report', ref:id, timestamp}];
+    if (lifecycle === 'paused_quota') evidence.push({kind:'quota_status',ref:id,timestamp});
     standalone.push(compact({
       work_id: `session:${sref}`, title: text(s.display_name) || text(s.agent_role) || id, source: 'session', source_ref: id,
       session_ids: [id], pane_refs: pane ? [pane] : [], links: ambiguousId ? [] : [link('session', id)].filter(Boolean),
-      lifecycle: sessionLifecycle(s, now), evidence: [{kind: 'session_report', ref: id, timestamp: stamp(s.last_seen_at ?? s.updated_at)}],
+      lifecycle, evidence,
       started_at: stamp(s.started_at ?? s.created_at), updated_at: stamp(s.updated_at),
       unassociated: true, coverage: ambiguousId ? 'partial' : 'unconfirmed',
     }));

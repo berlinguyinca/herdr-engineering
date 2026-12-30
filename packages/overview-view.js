@@ -10,7 +10,7 @@ import { createResourcePoller } from './refresh-bus.js';
 import { requestErrorDetail } from './dashboard-load-state.js';
 import { morph, handOff } from './patch.js';
 import { workSummaries } from './work-summary.js';
-import { weeklyActivity, weekWindow } from './work-week.js';
+import { weeklyActivity, weekWindow, withWeeklyEvidence } from './work-week.js';
 
 const records = value => Array.isArray(value) ? value.filter(v => v && typeof v === 'object' && !Array.isArray(v)) : [];
 const text = value => typeof value === 'string' ? value : '';
@@ -184,7 +184,7 @@ const weekGroup = item => item.lifecycle === 'paused_quota' ? 'paused' : item.li
 export function weekCardModel(data = {}, states = {}, received = Date.now(), now = Date.now()) {
   const timeZone = userTimeZone(data), weekStart = userWeekStart(data);
   const loaded = WEEK_SOURCES.filter(key => states[key]?.loaded), missing = WEEK_SOURCES.filter(key => !states[key]?.loaded);
-  const items = workSummaries({sessions: records(data.sessions), now});
+  const items = withWeeklyEvidence(workSummaries({sessions: records(data.sessions), now}), data.weeklyHistory);
   const week = weeklyActivity({items, now, timeZone, weekStartsOn: WEEK_STARTS[weekStart], historyComplete: false, serverHistory: data.weeklyHistory ?? null});
   const start = Date.parse(week.window.start), end = Date.parse(week.window.end);
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
