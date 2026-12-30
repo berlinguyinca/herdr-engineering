@@ -155,10 +155,26 @@ def test_muse_registry_evidence_requires_an_exact_worker_and_attempt(decisions):
         )
     )
     registry.transition(name, "claimed", actor)
-    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
+    run(
+        router.sync_muse(
+            key,
+            registry,
+            principals={"sender": "sender", "worker": "worker"},
+            allowed=True,
+            authorized_ms=int(time.time() * 1000),
+        )
+    )
     assert run(router.read(key, allowed=True))["state"] == "sent"
     registry.transition(name, "accepted", actor)
-    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
+    run(
+        router.sync_muse(
+            key,
+            registry,
+            principals={"sender": "sender", "worker": "worker"},
+            allowed=True,
+            authorized_ms=int(time.time() * 1000),
+        )
+    )
     assert run(router.read(key, allowed=True))["state"] == "accepted"
 
 
@@ -266,9 +282,15 @@ def test_registry_replay_uses_the_same_event_clock(decisions):  # noqa: F811
     registry.transition(name, "accepted", {**sender, "id": "worker"})
     for view in (registry, PrivateMuseRegistry(snapshot=registry.repo.export_state())):
         assert (
-            run(router.sync_muse(key, view, allowed=True, authorized_ms=int(time.time() * 1000)))[
-                "state"
-            ]
+            run(
+                router.sync_muse(
+                    key,
+                    view,
+                    principals={"sender": "sender", "worker": "worker"},
+                    allowed=True,
+                    authorized_ms=int(time.time() * 1000),
+                )
+            )["state"]
             == "accepted"
         )
     assert run(conn.fetchval("SELECT count(*) FROM console_router_receipt")) == 1
@@ -298,9 +320,15 @@ def test_muse_never_redelivers_existing_registry_entries(decisions):  # noqa: F8
         )
     )
     assert (
-        run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))[
-            "state"
-        ]
+        run(
+            router.sync_muse(
+                key,
+                registry,
+                principals={"sender": "sender", "worker": "worker"},
+                allowed=True,
+                authorized_ms=int(time.time() * 1000),
+            )
+        )["state"]
         == "unknown"
     )
 
@@ -366,7 +394,15 @@ def test_changed_muse_request_invalidates_original_dispatch(decisions):  # noqa:
     actor = {"id": "sender", "authenticated_by": "api_key", "kind": "operator"}
     principals = {"sender": "sender", "worker": "worker"}
     assert run(router.dispatch_muse(key, "new", sent, registry, body, actor, principals))
-    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
+    run(
+        router.sync_muse(
+            key,
+            registry,
+            principals={"sender": "sender", "worker": "worker"},
+            allowed=True,
+            authorized_ms=int(time.time() * 1000),
+        )
+    )
     with pytest.raises(ValueError):
         run(
             router.dispatch_muse(
@@ -399,9 +435,15 @@ def test_bad_late_actor_does_not_commit_earlier_receipts(decisions):  # noqa: F8
     registry.transition(name, "accepted", actor)
     registry.transition(name, "in_progress", {**actor, "id": "other"})
     assert (
-        run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))[
-            "state"
-        ]
+        run(
+            router.sync_muse(
+                key,
+                registry,
+                principals={"sender": "sender", "worker": "worker"},
+                allowed=True,
+                authorized_ms=int(time.time() * 1000),
+            )
+        )["state"]
         == "unknown"
     )
     assert run(conn.fetchval("SELECT count(*) FROM console_router_receipt")) == 0
@@ -434,9 +476,15 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
     assert PrivateMuseRegistry(snapshot=earlier.export_state()).get(name)["state"] == "claimed"
     registry.transition(name, "accepted", actor)
     assert (
-        run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))[
-            "state"
-        ]
+        run(
+            router.sync_muse(
+                key,
+                registry,
+                principals={"sender": "sender", "worker": "worker"},
+                allowed=True,
+                authorized_ms=int(time.time() * 1000),
+            )
+        )["state"]
         == "accepted"
     )
     assert (
@@ -444,6 +492,7 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
             router.sync_muse(
                 key,
                 PrivateMuseRegistry(snapshot=earlier.export_state()),
+                principals={"sender": "sender", "worker": "worker"},
                 allowed=True,
                 authorized_ms=int(time.time() * 1000),
             )
@@ -460,7 +509,15 @@ def test_generic_writer_cannot_restore_rejected_muse_binding(decisions):  # noqa
     router = Router(conn)
     now = int(time.time() * 1000)
     run(router.send(key, "unbound", now - 120000))
-    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
+    run(
+        router.sync_muse(
+            key,
+            registry,
+            principals={"sender": "sender", "worker": "worker"},
+            allowed=True,
+            authorized_ms=int(time.time() * 1000),
+        )
+    )
     with pytest.raises(PermissionError):
         run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))
     with pytest.raises(PermissionError):
@@ -488,7 +545,15 @@ def test_muse_cannot_renew_after_a_later_revocation(decisions):  # noqa: F811
     )
     run(router.refresh(key, allowed=False, as_of_ms=stamp))
     with pytest.raises(ValueError, match="outdated"):
-        run(router.sync_muse(key, registry, allowed=True, authorized_ms=stamp - 1000))
+        run(
+            router.sync_muse(
+                key,
+                registry,
+                principals={"sender": "sender", "worker": "worker"},
+                allowed=True,
+                authorized_ms=stamp - 1000,
+            )
+        )
 
 
 def test_dispatch_source_id_cannot_double_as_a_receipt(decisions):  # noqa: F811
@@ -600,8 +665,67 @@ def test_registry_replay_requires_complete_history(decisions, fault):  # noqa: F
         stream[2]["payload"]["from"] = "failed"
     view = PrivateMuseRegistry(snapshot=saved)
     assert (
-        run(router.sync_muse(key, view, allowed=True, authorized_ms=int(time.time() * 1000)))[
-            "state"
-        ]
+        run(
+            router.sync_muse(
+                key,
+                view,
+                principals={"sender": "sender", "worker": "worker"},
+                allowed=True,
+                authorized_ms=int(time.time() * 1000),
+            )
+        )["state"]
         == "unknown"
     )
+
+
+@pytest.mark.parametrize("fault", ["naive", "missing", "garbage", "absent_map", "rebound"])
+def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, fault):  # noqa: F811
+    _, call, conn, run = decisions
+    key = attempt("muse")
+    router = Router(conn)
+    registry = PrivateMuseRegistry()
+    actor = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    principals = {"sender": "sender", "worker": "key:worker"}
+    stamp = int(time.time() * 1000)
+    assert run(
+        router.dispatch_muse(
+            key,
+            "first",
+            stamp - 120000,
+            registry,
+            {"source_harness": "pi", "target_harness": "codex", "goal": "work"},
+            actor,
+            principals,
+        )
+    )
+    run(router.sync_muse(key, registry, allowed=True, authorized_ms=stamp, principals=principals))
+    assert call("/count")[1]["count"] == 1
+    name = router.handoff_id(key)
+    for state in ("claimed", "accepted"):
+        registry.transition(
+            name,
+            state,
+            {**actor, "id": "worker" if fault in ("absent_map", "rebound") else "key:worker"},
+        )
+    saved = registry.repo.export_state()
+    last = saved["events"]["handoff|" + name][-1]
+    if fault == "missing":
+        del last["source_timestamp"]
+    elif fault in ("naive", "garbage"):
+        last["source_timestamp"] = "2026-01-01T12:00:00" if fault == "naive" else "bad"
+    elif fault == "absent_map":
+        principals = None
+    else:
+        principals = {"sender": "sender", "worker": "worker"}
+    result = run(
+        router.sync_muse(
+            key,
+            PrivateMuseRegistry(snapshot=saved),
+            allowed=True,
+            authorized_ms=int(time.time() * 1000),
+            principals=principals,
+        )
+    )
+    assert result["state"] == "unknown"
+    assert call("/count")[1]["count"] == 0
+    assert not call("/dispatches")[1]["items"]

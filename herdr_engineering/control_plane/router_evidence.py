@@ -96,6 +96,12 @@ class PrivateMuseRegistry(HandoffRegistry):
         super().__init__(repo, now=now)
 
 
+def _registry_binding(fingerprint, sender, recipient):
+    return hashlib.sha256(
+        json.dumps([fingerprint, sender, recipient], separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 class Router:
     """Server-only. Source adapters resolve current scope and authenticate actors on each call."""
 
@@ -132,12 +138,16 @@ class Router:
             raise PermissionError("private registry required")
         name = self.handoff_id(key)
         if (
-            not principals.get(key.sender)
-            or not principals.get(key.recipient)
+            not isinstance(principals, dict)
+            or not isinstance(principals.get(key.sender), str)
+            or not isinstance(principals.get(key.recipient), str)
+            or not principals.get(key.sender).strip()
+            or not principals.get(key.recipient).strip()
             or actor.get("id") != principals[key.sender]
             or actor.get("authenticated_by") != "api_key"
         ):
             raise PermissionError("authenticated sender and bound recipient required")
+        sender, recipient = principals[key.sender], principals[key.recipient]
         body = {
             **request,
             "handoff_id": name,
@@ -181,7 +191,7 @@ class Router:
             await self.conn.execute(
                 "UPDATE console_router_attempt SET registry_fingerprint=$5" + WHERE,
                 *key.key,
-                row["fingerprint"],
+                _registry_binding(row["fingerprint"], sender, recipient),
             )
         return True
 
@@ -210,16 +220,19 @@ class Router:
             with registry.repo._event_lock:
                 row = registry.get(name)
                 stream = list(registry.repo._events.get(("handoff", name), ()))
-            if not self._complete(stream, name, locked["registry_fingerprint"]):
+            if not row or not isinstance(principals, dict):
                 return await self._refresh(key, locked, False, stamp)
-            events = stream[1:]
-            if principals is None:
-                principals = {key.sender: key.sender, key.recipient: key.recipient}
+            principals = dict(principals)
+            if not isinstance(principals.get(key.sender), str) or not isinstance(
+                principals.get(key.recipient), str
+            ):
+                return await self._refresh(key, locked, False, stamp)
+            binding_id = _registry_binding(
+                row.get("fingerprint"), principals[key.sender], principals[key.recipient]
+            )
             if (
-                not row
-                or not binding
-                or not binding["registry_fingerprint"]
-                or row.get("fingerprint") != binding["registry_fingerprint"]
+                not self._complete(stream, name, row.get("fingerprint"))
+                or binding_id != locked["registry_fingerprint"]
                 or row["source"].get("agent_id") != key.sender
                 or row["target"].get("agent_id") != key.recipient
                 or not principals.get(key.sender)
@@ -228,6 +241,7 @@ class Router:
                 or row["created_by"].get("id") != principals[key.sender]
             ):
                 return await self._refresh(key, locked, False, stamp)
+            events = stream[1:]
             # The registry uses a separate display clock while live. Replay uses
             # the durable source timestamp, so use the journal on both paths.
             if len(events) != len(row["history"]) - 1:
@@ -249,13 +263,17 @@ class Router:
                     or durable["payload"].get("actor") != actor
                 ):
                     return await self._refresh(key, locked, False, stamp)
-                occurred = datetime.fromisoformat(durable["source_timestamp"])
-                if occurred.utcoffset() is None:
-                    raise ValueError("expected UTC timestamp")
+                try:
+                    occurred = datetime.fromisoformat(durable.get("source_timestamp"))
+                    if occurred.utcoffset() is None:
+                        raise ValueError("expected timezone")
+                    occurred_ms = int(occurred.timestamp() * 1000)
+                except (ValueError, TypeError, OSError, OverflowError):
+                    return await self._refresh(key, locked, False, stamp)
                 ref = f"registry-{seq}"
                 if ref == binding["source_event"]:
                     ref += "-receipt"
-                observed[ref] = (normalize("muse", state), int(occurred.timestamp() * 1000))
+                observed[ref] = (normalize("muse", state), occurred_ms)
 
             now = await self.conn.fetchval("SELECT clock_timestamp()")
             retained = await self.conn.fetch(
@@ -265,7 +283,7 @@ class Router:
             # A stale registry must never extend the visibility of a newer
             # attempt history. Compare the entire prefix, not only its length.
             if (
-                locked["registry_fingerprint"] != row["fingerprint"]
+                locked["registry_fingerprint"] != binding_id
                 or any(
                     observed.get(r["source_event"]) != (r["state"], r["occurred_ms"])
                     for r in retained
