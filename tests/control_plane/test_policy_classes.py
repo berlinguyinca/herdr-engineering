@@ -1865,3 +1865,17 @@ def test_historical_overrun_accounts_for_unreported_retained_spend():
     row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
     report = pc.audit_digest([{**row, "at": T0 + 7}], classes=[policy], now=T0 + 12)
     assert any("exceeded" in a for a in report["anomalies"])
+
+
+@pytest.mark.parametrize("field", pc.SCOPE_FIELDS)
+def test_widen_rejects_null_fields_even_when_another_field_adds_scope(field):
+    extra = "hosts" if field == "repos" else "repos"
+    with pytest.raises(pc.PolicyClassError, match="null"):
+        pc.widen(
+            cls(),
+            "scope",
+            {field: None, extra: ["fresh"]},
+            actor="operator",
+            at=T0 + 1,
+            reason="invalid change",
+        )

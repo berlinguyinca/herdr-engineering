@@ -938,6 +938,8 @@ def _scope_additions(policy: PolicyClass, value: Any) -> dict[str, tuple[str, ..
         raise PolicyClassError(f"scope.{unknown[0]} is not a scope field")
     out: dict[str, tuple[str, ...]] = {}
     for name, entries in raw.items():
+        if entries is None:
+            raise PolicyClassError(f"scope.{name} cannot be null")
         added = _entries(entries, f"scope.{name}", _GLOB)
         existing = getattr(policy.scope, name)
         if (
