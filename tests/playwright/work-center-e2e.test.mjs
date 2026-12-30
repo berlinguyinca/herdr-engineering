@@ -18,6 +18,7 @@ const SESSIONS=[
  sess('s-evil',{display_name:evil}),
 ];
 const API={
+ '/api/v1/work/weekly-events':{events:[],coverage:{complete:false,truncated:false},next_cursor:null},
  '/api/v1/sessions':{sessions:SESSIONS},
  '/api/v1/sessions/s-1/terminal':{recommended:'local',commands:[{form:'local',label:'Local',command:'herdr attach s-1'}]},
 };
@@ -125,18 +126,20 @@ test('reconnect: the card stays stable across source errors and telemetry reconn
  console.log(`# poll budget: healthy minute=${healthyMinute} outage minute=${outageMinute} ten minutes=${tenMinutes}`);
 }));
 
-test('the Work Command Center adds no polling: per-path request counts over 2 minutes are identical with the flag on and off',async()=>withPage(async(page,base)=>{
- const run=async on=>{
+test('the Work Command Center adds no polling: per-path request counts over 2 minutes are identical with the flag on and off',async()=>{
+ const run=async on=>{let result;await withPage(async(page,base)=>{
   const reads=await boot(page,base,'/overview',withFlag(raw(),on));
   await page.locator('[data-overview="sessions"]').waitFor({timeout:8000});
   await sleep(300);
   await page.clock.runFor(120000);await sleep(300);
-  const copy={...reads};await page.unroute('**/api/v1/**');return copy;
- };
+  result={...reads};
+ });return result;};
  const off=await run(false);
  const on=await run(true);
+ assert.equal(off['/api/v1/work/weekly-events']??0,0);
+ assert.equal(on['/api/v1/work/weekly-events'],1,'healthy history is read once');
  for(const [p,n] of Object.entries(on))assert.ok(n<=(off[p]??0)+1,`${p}: ${n} reads with the flag on vs ${off[p]??0} off`);
-}));
+});
 
 test('week rows preserve session identity, keyboard navigation, safe labels and bounded reflow',async()=>withPage(async(page,base)=>{
  const errors=[];

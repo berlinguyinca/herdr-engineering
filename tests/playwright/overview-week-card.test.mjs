@@ -235,3 +235,17 @@ test('G5: flag off shows no card, chips or details',async()=>withPage(async(page
  assert.equal(await page.locator('[data-week-filter],[data-week-more],[data-week-detail]').count(),0);
  assert.equal(await page.locator(card).count(),0);
 }));
+
+test('failed weekly history recovers on a later session refresh and then stays idle',async()=>withPage(async(page,base)=>{
+ let calls=0;
+ await boot(page,base,'/overview',withFlag((p,url)=>p===WEEKLY
+  ? (++calls===1 ? {__status:503,json:{error:'down'}} : weeklyBody())
+  : rawHandler(p,url)));
+ await until(async()=>/weekly history could not be read/i.test(await page.locator(card).innerText()),'failed initial history');
+ await page.clock.runFor(20000);
+ assert.equal(calls,1);
+ await page.clock.runFor(20000);
+ await until(async()=>/history from/.test(await page.locator(card).innerText()),'recovered history');
+ await page.clock.runFor(40000);
+ assert.equal(calls,2);
+}));
