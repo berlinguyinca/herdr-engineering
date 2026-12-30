@@ -692,6 +692,8 @@ def test_registry_replay_requires_complete_history(decisions, fault):  # noqa: F
         "actor",
         "queued_time",
         "claimed_time",
+        "queued_future",
+        "claimed_past",
     ],
 )
 def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, fault):  # noqa: F811
@@ -730,6 +732,10 @@ def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, faul
         last["source_timestamp"] = "2026-01-01T12:00:00" if fault == "naive" else "bad"
     elif fault in ("queued_time", "claimed_time"):
         saved["events"]["handoff|" + name][int(fault == "claimed_time")]["source_timestamp"] = "bad"
+    elif fault in ("queued_future", "claimed_past"):
+        saved["events"]["handoff|" + name][int(fault == "claimed_past")]["source_timestamp"] = (
+            "2099-01-01T00:00:00Z" if fault == "queued_future" else "1999-01-01T00:00:00Z"
+        )
     elif fault == "actor":
         last["payload"]["actor"] = "incorrect"
     elif fault == "absent_map":
@@ -776,3 +782,20 @@ def test_invalid_muse_registration_never_supersedes_pending_work(decisions):  # 
     assert run(
         router.dispatch_muse(attempt("muse", 2), "next", now, registry, request, actor, principals)
     )
+
+
+def test_muse_registration_collision_preserves_overdue_attempt(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    actor = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    principals = {"sender": "sender", "worker": "worker"}
+    request = {"source_harness": "pi", "target_harness": "codex", "goal": "work"}
+    now = int(time.time() * 1000)
+    router = Router(conn)
+    registry = PrivateMuseRegistry()
+    first, second = attempt("muse"), attempt("muse", 2)
+    run(router.dispatch_muse(first, "first", now - 120000, registry, request, actor, principals))
+    run(router.sync_muse(first, registry, allowed=True, authorized_ms=now, principals=principals))
+    registry.create({**request, "handoff_id": router.handoff_id(second)}, actor)
+    assert not run(router.dispatch_muse(second, "next", now, registry, request, actor, principals))
+    assert call("/count")[1]["count"] == 1
+    assert run(conn.fetchval("SELECT max(attempt) FROM console_router_attempt")) == 1

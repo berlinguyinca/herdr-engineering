@@ -94,6 +94,13 @@ class PrivateMuseRegistry(HandoffRegistry):
         if snapshot is not None:
             repo.import_state(snapshot)
         super().__init__(repo, now=now)
+        self._pending = set()
+
+    def create(self, body, actor):
+        with self.repo._event_lock:
+            if isinstance(body, dict) and body.get("handoff_id") in self._pending:
+                raise ValueError("registration in progress")
+            return super().create(body, actor)
 
 
 def _registry_binding(fingerprint, sender, recipient):
@@ -169,8 +176,6 @@ class Router:
         from .handoffs import handoff_fingerprint
 
         fingerprint = handoff_fingerprint(body)
-        if not await self.send(key, source_event, sent_ms, request_fingerprint=fingerprint):
-            return False
         # Keep the reviewed request with its owner. The local registry needs
         # status identities only, never the actual task body or context.
         status = {
@@ -186,11 +191,25 @@ class Router:
         status["goal"] = "Private dispatch"
         status["provenance"] = {"request_fingerprint": fingerprint}
         with registry.repo._event_lock:
-            if registry.get(name) is not None:
+            if name in registry._pending:
                 return False
-            row, duplicate = registry.create(status, actor)
-            if duplicate:
+            existing = registry.get(name) is not None
+            registry._pending.add(name)
+        try:
+            # Only an identical retry or conflicting replay may resolve an
+            # existing registration. Never supersede an attempt on collision.
+            if not await self.send(
+                key, source_event, sent_ms, request_fingerprint=fingerprint, replay_only=existing
+            ):
                 return False
+            with registry.repo._event_lock:
+                # This caller owns the pending slot through the finally block.
+                row, duplicate = HandoffRegistry.create(registry, status, actor)
+                if duplicate:
+                    return False
+        finally:
+            with registry.repo._event_lock:
+                registry._pending.discard(name)
         async with self._write():
             current = await self._current(key)
             if (
@@ -212,7 +231,11 @@ class Router:
         if not isinstance(registry, PrivateMuseRegistry):
             raise PermissionError("private registry required")
         async with self._write():
-            locked = await self._current(key)
+            locked = await self._head(key)
+            if not locked or locked["attempt"] != key.attempt:
+                return {"state": "unknown"}
+            if json.loads(locked["binding"]) != asdict(key):
+                raise PermissionError("attempt mismatch")
             binding = locked
             now = await self.conn.fetchval("SELECT clock_timestamp()")
             stamp = _time(authorized_ms, now)
@@ -234,6 +257,7 @@ class Router:
             with registry.repo._event_lock:
                 row = registry.get(name)
                 stream = list(registry.repo._events.get(("handoff", name), ()))
+            now = await self.conn.fetchval("SELECT clock_timestamp()")
             if (
                 not isinstance(row, dict)
                 or not isinstance(principals, dict)
@@ -253,7 +277,13 @@ class Router:
                 row.get("fingerprint"), principals[key.sender], principals[key.recipient]
             )
             if (
-                not self._complete(stream, name, row.get("fingerprint"))
+                not self._complete(
+                    stream,
+                    name,
+                    row.get("fingerprint"),
+                    locked["sent_ms"],
+                    int(now.timestamp() * 1000),
+                )
                 or binding_id != locked["registry_fingerprint"]
                 or row["source"].get("agent_id") != key.sender
                 or row["target"].get("agent_id") != key.recipient
@@ -329,7 +359,7 @@ class Router:
             return await self._refresh(key, locked, True, stamp)
 
     @staticmethod
-    def _complete(stream, name, fingerprint):
+    def _complete(stream, name, fingerprint, earliest, latest):
         if not stream:
             return False
         state = "queued"
@@ -345,7 +375,11 @@ class Router:
                 stamp = datetime.fromisoformat(event.get("source_timestamp"))
                 if stamp.utcoffset() is None:
                     return False
-            except (TypeError, ValueError, OverflowError):
+                observed_ms = int(stamp.timestamp() * 1000)
+                if not earliest <= observed_ms <= latest:
+                    return False
+                earliest = observed_ms
+            except (TypeError, ValueError, OverflowError, OSError):
                 return False
             payload = event.get("payload")
             if not isinstance(payload, dict):
@@ -399,7 +433,13 @@ class Router:
             )
 
     async def send(
-        self, key: Attempt, source_event: str, sent_ms: int, *, request_fingerprint=None
+        self,
+        key: Attempt,
+        source_event: str,
+        sent_ms: int,
+        *,
+        request_fingerprint=None,
+        replay_only=False,
     ):
         """Commit before any delivery. Duplicate calls do not authorize another send."""
         if self.conn.is_in_transaction():
@@ -408,6 +448,8 @@ class Router:
         async with self._write():
             head = await self._head(key)
             _time(sent_ms, await self.conn.fetchval("SELECT clock_timestamp()"))
+            if replay_only and (not head or head["attempt"] != key.attempt):
+                return False
             if head:
                 if (
                     head["attempt"] == key.attempt
