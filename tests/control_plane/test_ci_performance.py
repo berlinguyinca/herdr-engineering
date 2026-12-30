@@ -337,3 +337,18 @@ def test_conflicting_samples_withhold_aggregate_links_in_both_orders(conflict):
     for key in ("cache_groups","execution_trends","alerts"):
         assert result[key] and all(not item["related_sessions"] for item in result[key])
     assert sum(bool(s["related_sessions"]) for s in result["execution_trends"][0]["samples"])==4
+
+
+@pytest.mark.parametrize("commit,linked", [("a"*40,True),("b"*40,False)])
+def test_aggregate_commits_use_all_hints_and_normalize_case(commit,linked):
+    from herdr_engineering.control_plane.ci_performance import annotate_performance
+
+    repo=ControlPlaneRepo(now=lambda:NOW)
+    inventory=[{"id":17,"repository":"org/app","forge_url":"https://github.com/org/app"}]
+    repo.upsert_session("s",repository_id="github.com/org/app",commit_sha="a"*40)
+    for n,rev in enumerate(("a"*40,"A"*40),1):
+        repo.observe_ci_pipeline(dict(repository="org/app",provider_repo_id=17,run_number=n,revision=rev,commit_sha=commit))
+        ingest(repo,cache(n,pipeline=str(n)),timing(n))
+    result=annotate_performance(repo.ci_performance(inventory=inventory), repo, inventory,{})
+    for row in result["cache_groups"]+result["execution_trends"]+result["execution_trends"][0]["samples"]:
+        assert bool(row["related_sessions"]) == linked

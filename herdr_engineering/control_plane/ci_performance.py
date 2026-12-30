@@ -145,6 +145,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
     start, baseline_start = now - days * 86400, now - 2 * days * 86400
     window = {'start': _iso(start), 'end': _iso(now)}
     # Retained exact repository/run matches may enrich identity, never branch or time.
+    from .project_links import _commit
     by_run = defaultdict(list)
     for row in pipelines:
         by_run[(row.get('repository'), row.get('run_number'))].append(row)
@@ -155,7 +156,10 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
         row = copy.deepcopy(original)
         candidates = by_run.get((row.get('repository'), row.get('run_number')), [])
         if len(candidates) == 1:
+            row["revision"] = _commit(candidates[0])
             for field in identity_fields:
+                if field == "revision":
+                    continue
                 if field == "repository_identity_conflict" and row.get(field):
                     continue
                 if field in candidates[0]:
@@ -203,8 +207,10 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
                 result[key] = None
         if conflict:
             result["repository_identity_conflict"] = True
-        if conflict or any(row.get("revision") != result["revision"] for row in rows):
-            result.update(revision=None, related_sessions=[])
+        revisions = {_commit(row) for row in rows}
+        result["revision"] = next(iter(revisions)) if len(revisions) == 1 and not conflict else None
+        if result["revision"] is None:
+            result["related_sessions"] = []
         return result
 
     def alert(group, rule, metric, value, baseline, count, baseline_count=0):
