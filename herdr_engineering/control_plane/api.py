@@ -5485,7 +5485,11 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _llm_stats(self, what):
             """LLM page statistics (operator listener only; a bad parameter is a 400)."""
             window = _q(self.path, "window") or "24h"
-            filters = {k: _q(self.path, k) for k in ("project", "model", "session", "mission", "source", "previous")}
+            supported = {"project", "model", "session", "source", "previous"}
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            if query.keys() - supported - {"window", "group", "step", "metric", "class"}:
+                return self._json({"error": "unsupported usage filter"}, 400)
+            filters = {k: _q(self.path, k) for k in supported}
             try:
                 if what == "stats":
                     return self._json(server.repo.llm_stats(
