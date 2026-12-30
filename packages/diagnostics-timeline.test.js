@@ -5,7 +5,7 @@ import { buildTimeline } from './diagnostics-model.js';
 import { groupBySession, stepOf, inputErrorOf, renderSessionTimeline, NO_SESSION } from './diagnostics-timeline.js';
 
 const at = (day) => Date.UTC(2026, 10, day, 9, 30);   // fixed instants: the timeline reads no clock, so neither does this test
-const ev = (id, sessionId, instant, extra = {}) => ({ id, missionKey: 'm1', at: instant, eventType: 'step_failed', sessionId, ...extra });
+const ev = (id, sessionId, instant, extra = {}) => ({ id, at: instant, eventType: 'step_failed', sessionId, ...extra });
 const timeline = (items) => buildTimeline(items).timeline;   // H02 is the order authority; this test only hands its output to the renderer
 const rows = (html) => [...html.matchAll(/data-event="([^"]*)"/g)].map((m) => m[1]), sections = (html) => [...html.matchAll(/data-tl-session="([^"]*)"/g)].map((m) => m[1]);
 
