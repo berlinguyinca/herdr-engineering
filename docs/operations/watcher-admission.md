@@ -46,8 +46,9 @@ Do not accept a client-supplied policy or attempt count.
    A pending escalation prevents further admission.
 
 The operator inbox receives one decision when the target is paused.
-Closing the card does not release the pause. External tracker delivery and
-release of the escalation require separate integration.
+Closing the card does not release the pause. External tracker delivery requires
+separate integration. Migration 0077 records the owner and generation for
+[explicit pause release](management-console.md#releasing-a-single-pause).
 
 ## Supervised actions
 

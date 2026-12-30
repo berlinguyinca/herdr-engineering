@@ -70,3 +70,40 @@ def test_weekly_audit_uses_only_settled_attempts_and_reports_pauses(database):
     assert status["targets"][0]["state"] == "needs_decision"
     assert status["targets"][0]["attempts"] == 2
     assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 1
+
+
+def test_approval_cannot_revive_a_previously_revoked_unfinished_attempt(database):
+    import pytest
+
+    from herdr_engineering.control_plane.decision_inbox import Resolution
+    from herdr_engineering.control_plane.decision_routes import DecisionService
+    from herdr_engineering.control_plane.watcher_reports import watcher_status
+    from tests.control_plane.test_watcher_admission import approved
+
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database, limit=1)
+    first = run(gate.reserve(rule, "held"))
+    assert run(gate.reserve(rule, "extra")).reason == "cap_exhausted"
+    key = run(watcher_status(conn))["targets"][0]["decision_id"]
+    service = DecisionService(None, None)
+
+    async def approve():
+        async with conn.transaction():
+            await service._change(
+                conn,
+                key,
+                "resolve",
+                "operator",
+                Resolution.APPROVE,
+                {"resolution": "approve", "via": "tap"},
+            )
+
+    run(approve())
+    with pytest.raises(ValueError, match="unsettled"):
+        run(gate.resume(key, owner="owner", generation=0))
+    assert not run(gate.current(first.attempt_id, rule))
+    run(gate.finish(first.attempt_id, failure_code="revoked"))
+    run(gate.resume(key, owner="owner", generation=0))
+    assert not run(gate.current(first.attempt_id, rule))
+    assert run(gate.reserve(rule, "extra")).reason == "cap_exhausted"

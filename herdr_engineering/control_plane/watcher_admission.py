@@ -16,8 +16,10 @@ import asyncpg
 
 from . import policy_classes as pc
 from .class_lifecycle import load_class
+from .console_storage import console_query
 from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
 from .decision_routes import DecisionService, _snapshot
+from .project_planning import TENANT
 from .redact import redact_text
 
 
@@ -148,6 +150,34 @@ class WatcherGate:
                 actor,
             )
             return {"generation": generation, "stopped": stopped}
+
+    async def resume(self, decision_id: str, *, owner: str, generation: int) -> None:
+        """Release one reviewed pause without resetting the run or spend ledgers."""
+        identifier(owner)
+        if self.conn.is_in_transaction():
+            raise RuntimeError("watcher mutations must commit before returning")
+        async with self.conn.transaction(isolation="read_committed"):
+            state = await self.state(lock=True)
+            if state["stopped"] or type(generation) is not int or state["generation"] != generation:
+                raise ValueError("STOP state changed")
+            released = await self.conn.fetchval(
+                """UPDATE watcher_escalation e SET resolved_at=clock_timestamp(),
+                    resolved_by=$1,resolved_generation=$2
+                FROM console_decision d JOIN console_resolution r USING(tenant_id,decision_id)
+                WHERE d.tenant_id=$3 AND d.decision_id=$4
+                  AND d.source_ref='watcher:'||e.escalation_id::text
+                  AND r.resolution='approve' AND e.resolved_at IS NULL
+                  AND NOT EXISTS (SELECT FROM watcher_attempt a
+                                  WHERE a.target=e.target AND a.finished_at IS NULL)
+                RETURNING true""",
+                owner,
+                generation,
+                TENANT,
+                decision_id,
+            )
+            if not released:
+                raise ValueError("unapproved, stale or unsettled pause")
+        self._changed()
 
     async def current(self, attempt_id: UUID, rule: Envelope) -> bool:
         """Check the latest trusted envelope, including changes to cap, spend and authorization."""
@@ -341,8 +371,9 @@ def can_view(handler, server):
 
 def route_stop(handler, server, parts):
     """The switch controls only admission consumers. It never sends shell or scheduler commands."""
+    resume = handler.command == "POST" and parts == ["resume"]
     report = handler.command == "GET" and parts in (["weekly"], ["status"])
-    if (not report and parts != ["stop"]) or "?" in handler.path:
+    if (not resume and not report and parts != ["stop"]) or "?" in handler.path:
         return handler._deny(404, "not found")
     if not can_view(handler, server) or (report and handler._role() != "operator"):
         return handler._deny(403, "authenticated viewer required")
@@ -354,7 +385,21 @@ def route_stop(handler, server, parts):
     requested = None
     generation = None
     actor = handler._principal()["id"]
-    if handler.command != "GET":
+    if resume:
+        if handler._role() != "operator" or actor != server.watcher_stop_owner:
+            return handler._deny(403, "configured owner required")
+        body = handler._read_json(limit=1024)
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"decision_id", "generation", "confirmed"}
+            or body["confirmed"] is not True
+            or type(body["generation"]) is not int
+            or body["generation"] < 0
+            or not isinstance(body["decision_id"], str)
+            or not re.fullmatch(r"dci-[0-9a-f]{32}", body["decision_id"])
+        ):
+            return handler._json({"error": "invalid pause confirmation"}, 400)
+    elif handler.command != "GET":
         if handler.command != "POST" or handler._role() != "operator":
             return handler._deny(403, "operator required")
         body = handler._read_json(limit=1024)
@@ -375,13 +420,16 @@ def route_stop(handler, server, parts):
             from .watcher_reports import watcher_digest, watcher_status
 
             return await (watcher_digest(conn) if parts == ["weekly"] else watcher_status(conn))
-        gate = WatcherGate(conn)
+        gate = WatcherGate(conn, notify=server._broadcast)
+        if resume:
+            await gate.resume(body["decision_id"], owner=actor, generation=body["generation"])
+            return {"released": True, "decision_id": body["decision_id"]}
         if requested is None:
             return await gate.state()
         return await gate.set_stop(requested, actor=actor, expected_generation=generation)
 
     try:
-        result = _query(source, operate)
+        result = console_query(source, operate)
     except ValueError:
         return handler._json({"error": "refresh watcher control state"}, 409)
     except Exception:
@@ -405,27 +453,6 @@ def route_stop(handler, server, parts):
     )
 
 
-def _query(source, operate):
-    from .bridge import PostgresSource
-
-    async def pooled():
-        pool = await source._get_pool()
-        async with pool.acquire(timeout=5) as conn:
-            return await operate(conn)
-
-    async def fallback():
-        if source._conn is None or source._conn.is_closed():
-            if not source._dsn:
-                raise RuntimeError("watcher storage unavailable")
-            source._conn = await asyncpg.connect(source._dsn, timeout=5)
-        return await operate(source._conn)
-
-    if isinstance(source, PostgresSource):
-        with source._query_lock:
-            return source._run(fallback())
-    return source.run(pooled())
-
-
 def board_health(server, *, operator):
     async def read(conn):
         if operator:
@@ -435,6 +462,6 @@ def board_health(server, *, operator):
         return await WatcherGate(conn).state()
 
     try:
-        return {"available": True, **_query(server.repo._durable_history, read)}
+        return {"available": True, **console_query(server.repo._durable_history, read)}
     except Exception:
         return {"available": False, "stopped": None}
