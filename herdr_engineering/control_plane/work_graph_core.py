@@ -471,7 +471,14 @@ HANDLED_ENTITY_TYPES = ("collab", "session", "artifact", "team")
 def assertions_for_event(ev: dict, ops: list[dict] | None = None) -> list[dict]:
     """Ops -> assertions with ranks and evidence.  Edge endpoints get ``ensure`` assertions from the same event so no edge
     ever points at a missing entity (the stub carries the edge event as its evidence)."""
-    ops = ops_for_event(ev) if ops is None else ops
+    scope = ev.get("visibility_scope")
+    if scope is not None and (not isinstance(scope,str) or scope not in VIS_ORDER):
+        # Preserve a restriction across rebuilds even when a later valid
+        # report describes the same session. Never project its payload or links.
+        sid = ev.get("entity_id") or _text(ev["payload"].get("session_id"))
+        ops = [ent("agent_session", sid, visibility="unsupported")] if ev["entity_type"] == "session" and sid else []
+    else:
+        ops = ops_for_event(ev) if ops is None else ops
     out: list[dict] = []
     idx = 0
 

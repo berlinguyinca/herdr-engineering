@@ -77,7 +77,8 @@ row after the SQL prefilter. Layout GET removes positions of nodes the viewer ca
 
 The public graph accepts the entity kinds defined in the workspace schema.
 A stored row with a retired kind or visibility is excluded before pagination,
-even when the caller was previously a grantee. The projection ignores events
-carrying unsupported scopes. Historical database rows stay in place. Rebuild
+even when the caller was previously a grantee. For a session event with an
+unsupported scope the graph records only a restriction. A replay cannot expose
+that session via another room grant. No payload or links are imported. Historical database rows stay in place. Rebuild
 and compare the projection in isolation before an operator changes any live
 store. The new projection no longer emits edges from retired parents.

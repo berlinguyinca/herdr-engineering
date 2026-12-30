@@ -263,3 +263,23 @@ def test_retired_ensure_cannot_override_valid_scope_or_expose_retired_owner():
     old["mode"] = "upsert"
     withheld = core.fold_entity(uid, [*assertions, old])
     assert withheld["visibility"] == "private" and not withheld["grantees"]
+
+
+def test_rebuild_cannot_widen_a_session_with_retired_evidence():
+    s = scenario()
+    public = s.session(403,"restricted","session.started",room_id="r",scope="room")
+    old = s.session(404,"restricted","session.stopped",room_id="r",scope="mission")
+    for order in ([public,old],[old,public]):
+        head = build(order).dump()["entities"][wc.urn_for("agent_session","restricted")]
+        assert head["visibility"] == "private" and not head["grantees"]
+
+
+def test_retired_only_ensure_blocks_other_ensure_grants():
+    s = scenario()
+    row = s.session(405,"source","session.started",room_id="r",task_id="target")
+    uid = wc.urn_for("task","target")
+    ensure = next(a for a in core.assertions_for_event(core.normalize_event(row)) if a["subject_id"] == uid)
+    old = copy.deepcopy(ensure)
+    old["body"]["fields"] = {"visibility":"mission","grantees":["key:op"]}
+    head = core.fold_entity(uid,[old,ensure])
+    assert head["visibility"] == "private" and not head["grantees"]

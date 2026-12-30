@@ -11,7 +11,7 @@ Scope and method. This section covers only code that is on `origin/main` today. 
 Statements about topology come from `deploy/control-plane/compose.collab.yaml` and `deploy/control-plane/collab-edge/nginx.conf`,
 also read, not run. Severity is a judgement of likelihood times impact for this deployment (a small lab, a tailnet operator
 plane, one public collaboration edge), not a CVSS score. The spec threats above that need unbuilt features (P07 external
-actions, Pi mission admission, tool-result injection into agents, email idempotency) are out of scope here and stay open.
+actions, Pi launch admission, tool-result injection into agents, email idempotency) are out of scope here and stay open.
 
 Paths below are relative to `herdr_engineering/control_plane/` unless they start with `deploy/`.
 
@@ -51,8 +51,8 @@ Mitigations (read in code):
 - Visibility is enforced twice: SQL (`work_graph_store.py` `vis_sql`) and Python (`work_graph_core.py` `visible`);
   unauthenticated is `FALSE`; a miss, a hidden row and a forbidden row are all the same 404.
 - Artifact nodes defer to the registry's own gate (`artifact_ok`, `api.py` ~452-462); without an ACL they deny.
-- `org` rows are visible to fleet keys, never to signed-in members; room/mission rows need operator or a collab access snapshot
-  that covers the room (`vis_sql`).
+- `org` rows are visible to fleet keys, never to signed-in members; room rows need an operator or a collab access snapshot
+  that covers the room (`vis_sql`). Retired kinds and unsupported scopes are inaccessible even to former grantees.
 - Guests, agents and people with no non-guest membership get 404 (`collab.py` `work_graph_request`, `graph_access is None`).
 - Mutations need `application/json` and a same-origin `Origin` (`api.py` ~2345-2353); `reconcile` and `status` are operator-only
   (`work_graph_service.py`); layouts need `If-Match` (428/412), are size-capped, flat, and filtered to visible node ids
