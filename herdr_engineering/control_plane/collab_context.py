@@ -539,7 +539,7 @@ class ContextMixin:
 
     # -- graph record: WHO was asked about WHAT, never the text
     def _consult_scope(self, r: dict) -> dict | None:
-        """Envelope scope fields that give the thread node the SUBJECT's own visibility label (mission and workspace
+        """Envelope scope fields that give the thread node the SUBJECT's own visibility label (workspace
         included), so exactly the people who can see the subject can see who asked whom. None when the label cannot be
         carried by an envelope (several workspaces, another room, a bare label): then nothing is published."""
         pair = self._uid_reader(r["asker"], r["room_id"])
@@ -547,13 +547,13 @@ class ContextMixin:
         label = info["scope"] if info else None
         if not isinstance(label, tuple) or len(label) != 4 or len(label[3]) > 1:
             return None
-        scope, cid, rid, wss = label
-        fields = {"visibility_scope": scope, "room_id": cid if scope == "room" else rid}
-        if scope == "mission":
-            fields["mission_id"] = cid
+        scope, cid, _, wss = label
+        if scope != "room":
+            return None
+        fields = {"visibility_scope": scope, "room_id": cid}
         if wss:
             fields["workspace_id"] = wss[0]
-        return fields if fields["room_id"] == r["room_id"] and scope in ("room", "mission") else None
+        return fields if fields["room_id"] == r["room_id"] else None
 
     def _consult_publish(self, cid: str) -> bool:
         """Write the consultation thread node, its `consultation` edge and its current state to the lineage graph as

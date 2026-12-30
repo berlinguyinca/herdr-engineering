@@ -5,7 +5,7 @@ Herdr projects them into the durable graph. **Lineage is only ever created by th
 from chat text, pane layout, or timing.
 
 ## Node ids
-Stable, prefixed, opaque: `<kind>:<id>`. Kinds: `room workspace mission plan task agent attempt session tab pane handoff
+Stable, prefixed, opaque: `<kind>:<id>`. Kinds: `room workspace plan task agent attempt session tab pane handoff
 thread message decision approach worktree commit pr ci review finding artifact gate issue`.
 `issue` ids are repo-qualified: `issue:github.com/<owner>/<repo>#<n>`; `pr` likewise (`pr:github.com/o/r#n`).
 `agent:<id>` is the LOGICAL agent and survives session rollover and host migration; `attempt:<id>` is one worker run;
@@ -70,7 +70,7 @@ skipped and counted (`events_rejected`), never fatal.
     admitted_at}` and, for commons, `contributions.<name>`. Attr budgets for commons are PER WRITER under a hard per-object
     cap (1024 keys / 256 KiB) so a writer cannot fill a node and lock others out.
   - **Visibility is per writer and per field.** Every value carries the scope its writer gave it and is visible only
-    through THAT writer (`private` = that writer alone, `mission`/`room` = operators, `org` = any authenticated caller).
+    through THAT writer (`private` = that writer alone, `room` = operators, `org` = any authenticated caller).
     A commons node EXISTS for a reader if any of its writers is visible to them (so pre-creating it as `private` cannot
     hide it from its real emitters); the shell (`id`, `node_type`, `visibility_scope` = the widest scope among the writers
     visible to the reader) is shown, but ONLY the fields of visible writers: a widened node reveals nothing of another
@@ -85,7 +85,7 @@ skipped and counted (`events_rejected`), never fatal.
   - `node.state` on a missing commons node creates it (like an upsert), so hidden and missing commons nodes answer alike.
   - Payload keys starting with `_` are reserved and rejected (400); the admission number/mode are server-set top-level fields
     of the stored row and are never read from the client payload.
-- **OWNED** (every other kind: `agent attempt session mission plan task handoff pane tab thread worktree room workspace review
+- **OWNED** (every other kind: `agent attempt session plan task handoff pane tab thread worktree room workspace review
   message decision approach finding gate`): the creator owns it; only its writers may change it.
 - **Ensure**: a `node.upsert` with no `label`/`state`/`attrs` (and an `edge.add` with no attrs beyond the binding) on an
   existing object you do not own is accepted and acknowledged as a `noop` - persisted for idempotency but applied as nothing
@@ -242,7 +242,7 @@ vector file `tests/control_plane/fixtures/review-quorum-vectors.json` (byte-iden
 Statuses: `satisfied`, `insufficient` (re-review needed), `blocked`, `unknown_head`, `head_unverified`, `unknown_author`, `invalid_target`. Only
 `satisfied` passes. PR ids are matched exactly, then lower-cased.
 Residual: the binding is not a signature (a colluding key can recompute it); two unlisted keys of one person count twice;
-a verdict is bound to the head SHA, not the base; private/mission-scoped edges still count; Herdr ignores blocks from
+a verdict is bound to the head SHA, not the base; restricted edges still count; Herdr ignores blocks from
 unconfigured principals (anti-DoS) while autospec, with no `eligible_reviewers`, honours a block from anyone.
 
 ### Session rollover
@@ -266,21 +266,22 @@ no Herdr code derives an agent state change from a session stop or pane close.
   its own scope and BOTH endpoints are visible, hidden nodes are never expanded, and `truncated`/limits are computed over visible
   items only, so no counts, ids or event ids of hidden items leak. There is deliberately no total-count endpoint.
 
-### Scope semantics (T08: room and mission membership)
-A scope is a LABEL derived from the stored envelope fields of the event that carried it: `private`, `org`, a bare `room` /
-`mission` (no id on the envelope), or a contextual `(room, room_id, -, workspaces)` / `(mission, mission_id, room_id, workspaces)`
-when the envelope names `room_id` (resp. `room_id` AND `mission_id`) - so live ingest and rebuild read the same stored columns.
+### Scope semantics (T08: room membership)
+
+A visibility label comes from the stored event envelope. Use a room identifier
+and, when access depends on a linked workspace, its workspace identifier.
+A historical parent link cannot grant room access.
+
 | label | who can read |
 |---|---|
 | `org` | any authenticated fleet KEY (keyed API). **Never a signed-in person**: the HCN route does not read `org` lineage |
 | `room` + `room_id` | operator keys; a signed-in, approved NON-GUEST member of that room (expired membership does not count) |
-| `mission` + `room_id` + `mission_id` | operator keys; a person on the member list of the T07 `link_mission` link **in that same room** (`room_id`), while still a non-guest member of it. Another room linking the same mission id gains nothing. A mission event without `room_id` is the bare, operator-only scope |
-| either, plus `workspace_id` | as above AND that room holds a link to the workspace granting `status`, `tabs` or `panes` (revoking the grant, or unlinking, hides it). Events of one object that name several workspaces need a link to EACH (at most 8, then the bare label) |
-| bare `room` / `mission` | operator keys only (fail closed; no member can satisfy a label that names nothing) |
+| room, plus `workspace_id` | as above AND that room holds a link to the workspace granting `status`, `tabs` or `panes` (revoking the grant, or unlinking, hides it). Events of one object that name several workspaces need a link to EACH (at most 8, then the bare label) |
+| bare `room` | operator keys only (fail closed; no member can satisfy a label that names nothing) |
 | `private` | only the object's writers (owner + operator-set `co_writers`) |
 | missing/unknown | treated as `private` at ingest; unauthenticated principals see nothing |
 - **Membership is evaluated at read time**, per request, from a snapshot taken under the HCN service lock
-  (`CollabService.graph_access`). Grant, revoke, role change to guest, member removal, mission unlink and link-grant
+  (`CollabService.graph_access`). Grant, revoke, role change to guest, member removal, and link-grant
   changes are effective on the next read. Nothing about membership is stored in the graph, so rebuild == live as long as
   the HCN log and the lineage rows are both replayed (tested for every reader across grant and revoke).
 - **Who is a reader.** Only people (HCN user principals). Agents, guests, unapproved people and people with no non-guest room
@@ -288,45 +289,31 @@ when the envelope names `room_id` (resp. `room_id` AND `mission_id`) - so live i
 - **Front doors.** `GET /api/v1/collab/graph/nodes/{id}`, `.../nodes/{id}/neighborhood` (alias `subgraph`),
   `.../graph/edge` and the listing `.../graph/nodes?node_type=&edge_type=&limit=&room_id=` take the same parameters (the listing REQUIRES `room_id`: it is always one room's view and costs the size of that room's context, via an index kept at apply time in live and rebuild alike; the response carries `truncated_reason`: `limit`, `scan_budget` or `edge_budget`, never a count of hidden nodes) as the keyed `/api/v1/graph/...` routes and use the same `read_graph` router.
   They exist only when the collab service runs in the combined server (not `collab_only`, which by design never sees fabric
-  data): in the isolated process the route is a plain 404. The keyed API still sees `room`/`mission` as operator-only.
-- **Meet rules** (a node/edge keeps the NARROWEST label of any event that defined it, never widening). Labels form a
-  semilattice: `private` < bare `mission` < bare `room` < contextual room `(room, id, workspaces)`; bare `mission` <
-  contextual mission; `org` on top for fleet keys. Two labels of the SAME room/mission union their workspace gates (more
-  gates = narrower), so a later event with no or a different workspace never makes the node vanish for a room that is
-  linked to all of them. Two DIFFERENT contexts (another room, a mission vs a room) meet at the bare label, which only
-  operators read: a producer that re-scopes one node into a second room hides it from both audiences rather than leaking it
-  into either. Commutativity, associativity and idempotence are tested over the whole label universe, together with
-  "the meet is never visible to someone who could not see both inputs" (`org` aside: it is fleet data, not people data).
-  Commons nodes keep per-writer labels (at most 4 per writer) and every field stays gated by its own writer's label.
-- **Key scopes (who may address a room or mission).** Operator YAML, no environment variables:
-  ```yaml
-  control_plane:
-    lineage_key_scopes:            # key string exactly as in api_keys -> what it may address
-      "<ingest key>": {rooms: ["<room id>"], missions: ["<mission id>"]}
-  ```
-  Enforced at ingest before anything is stored or sequenced. A non-operator key may write `room` scope only with a listed
-  `room_id`, and `mission` scope only with a listed `room_id` AND a listed `mission_id`; otherwise it is refused with the
-  usual 403 `lineage_forbidden`. **A key with no entry may write only `org`/`private` scopes (fail closed; this is the new
-  default).** `"*"` in a list is an explicit opt-in for every id and for bare id-less scopes (the old behaviour; for trusted
-  fleet keys only). Operator keys are not restricted, and an entry naming an operator-role key is
-  refused at startup (it would silently do nothing; the error never echoes the key). Entries must name a configured key;
-  malformed entries stop startup. **The lists are a cross-product, not pairs:** a key listed with `rooms: [A, B]` and
-  `missions: [M]` may write mission `M` in room `A` AND in room `B`. Keep the lists narrow (one room and its missions per
-  key, or one key per room) so a mission id is never allowed in a room that did not link it.
-- **Trust.** The room/mission/workspace named on an event is whatever the (authenticated) ingest key put in its envelope, now
+  data): in the isolated process the route is a plain 404. The keyed API still sees `room` as operator-only.
+- **Meet rules.** Repeated reports can only narrow access. Reports from the same
+  room combine their required workspace grants. Conflicting room contexts
+  restrict the record to operators. Private records remain writer-only.
+  Commons nodes retain separate writer labels.
+- **Key scopes.** An operator assigns each non-operator writer the rooms it
+  can address. Without a matching grant a room write returns 403
+  `lineage_forbidden`. Keep the list narrow and avoid wildcard grants.
+  For example, under `control_plane.lineage_key_scopes` a writer entry can
+  specify `rooms: ["<room id>"]`. The key must be configured in `api_keys`.
+
+- **Trust.** The room/workspace named on an event is whatever the (authenticated) ingest key put in its envelope, now
   limited to what the operator listed for that key (above). Residue:
   ingest keys are fleet credentials, and they could already publish `org` lineage that every signed-in key reads. The new
   capability is only that such a key can address content to a specific room's members; it shows attributed (`writer`,
-  `source`) and cannot change what any other writer sees, and a room or mission that does not exist (or is not linked)
+  `source`) and cannot change what any other writer sees, and a room that does not exist (or is not linked)
   matches nobody. Principal ids are API-key digests, so a rotated key loses access to its own private nodes.
 - The open (keyless loopback) listener is still one shared `open-listener` operator principal.
 
 ### Tabs and panes (T08)
 Read-only panel "Tabs" in the room page (`packages/collab-tabs.js`; model `buildTabsPanes`, renderer `renderTabsPanes`).
 It reads `GET /api/v1/collab/graph/nodes?node_type=agent&edge_type=spawn&room_id=<room>` (plus `tab` and `pane` listings), the
-agents this person may see in THIS room (room scope plus the room's linked missions they belong to, with the visible `spawn`
+agents this person may see in THIS room (room scope and the required workspace grants, with the visible `spawn`
 edges between them), so it can only ever show what membership already allows. The listing is bounded (500 nodes, 3000 ids
-examined) and never counts hidden nodes. Pi's lineage emitter defines no `workspace:`/`mission:` root node, which is why the
+examined) and never counts hidden nodes. Pi's lineage emitter defines no `workspace:` root node, which is why the
 panel lists by type instead of walking from a root.
 - An `agent:` node with no visible incoming `spawn` edge from another agent is a **primary agent -> tab**. An agent with one is
   a **subagent -> pane** under the nearest tab ancestor (depth shown). Several parents: the smallest id wins (deterministic).
@@ -355,7 +342,7 @@ answers 404 because it has no graph). The service builds the envelope; the agent
 - Attrs: scalar values only, 16 keys at most; key names are 1-64 of `A-Za-z0-9_.-` (anything else is a 400); text cleaned (control,
   format, private-use, bidi, tag, variation-selector and zero-width characters, ZWJ/ZWNJ and CGJ included, are removed; secrets redacted).
   `external`, `reported_by`, `invited_by`, `presentation`, `workspace_id`, `co_writers`, `supersedes`, `writer`, `agent_id`,
-  `room_id`, `mission_id`, `terminal`, `attach`, `pane_id`, `host` are refused; the server sets `external: true`,
+  `room_id`, `terminal`, `attach`, `pane_id`, `host` are refused; the server sets `external: true`,
   `reported_by` (the owner-written label) and `invited_by` itself.
 - Those namespaces are **reserved**: `IngestService.reserved_node` makes any non-operator, non-external writer of a node (or an
   edge `from_id`) inside an external agent's namespace a 403, so nobody can pre-empt or overwrite its nodes.
@@ -383,16 +370,13 @@ and sequence `n` (1-3), so a retry is a duplicate. The two id prefixes are reser
 authenticated operator key excepted) on a node id or on either endpoint of an edge. `artifact` stays a COMMONS kind for every other id.
 
 ### T08 rollout and rollback
-- Code-only, no migration. Deploy order: server first (new read routes and label handling), then the web files
-  (`collab-tabs.js` is served from the static map in `api.py`). Emitters need no change to keep today's behaviour; to make
-  lineage visible to a room, a producer sets envelope `room_id` (and `visibility_scope: "room"`), or `room_id` + `mission_id` with
-  `visibility_scope: "mission"`, plus `workspace_id` when the workspace link should gate it, **and the operator adds the key to
-  `control_plane.lineage_key_scopes`** (without an entry the key can no longer write room/mission scope: existing deployments
-  that did so get 403 `lineage_forbidden` until listed, or until `"*"` is set to keep the old behaviour). Pi needs
-  `visibility: mission`, a key allowed for its mission and room, and the room id on its envelope (Pi does not send `room_id` today).
-- Rollback: revert the PR. Stored events are untouched (labels are derived at read time), so the graph rebuilds exactly as
-  before: contextual scopes become bare `room`/`mission` again (operator-only), i.e. members lose access, nothing leaks.
-  A web-only rollback just removes the Tabs panel.
+
+Deploy the server before the room UI. Producers must include a permitted
+`room_id` and `visibility_scope: room`. Add `workspace_id` for workspace-gated
+records. Confirm a nonmember receives 404 and that removing a workspace
+grant hides the record on the next read. No data migration is required.
+Older builds may interpret historical grants differently. Review permissions
+before rolling back. Do not rewrite the event log.
 
 ### Known limitations (graph, T02)
 - **Owned-kind squat**: for owned kinds (`agent`, `task`, ...) whoever creates an id first owns it; operators can override.
@@ -407,26 +391,18 @@ authenticated operator key excepted) on a node id or on either endpoint of an ed
 - **Caps at scale** (200k nodes, 1M edges, 25k objects per principal) are enforced but not load-tested at that size; tombstoned
   edge instances are not compacted (bounded by 64 records per triple and the global edge cap).
 - **Membership resolution (T08)** exists only on the HCN-authenticated route and only in the combined server; the keyed
-  `/api/v1/graph` API still treats `room`/`mission` as operator-only. Agents and guests read no graph.
+  `/api/v1/graph` API still treats `room` as operator-only. Agents and guests read no graph.
 - **Node ids are one namespace.** Two keys allowed for different rooms can still collide on an owned id such as `agent:main`
-  (first creator owns it). Emitters should include a room/mission-specific part in agent ids; not enforced.
-- **Pi (pi-t02 `src/runtime/herdr/lineage.ts`, read for this PR)** puts `mission_id` (and task/agent/workspace ids when it has
-  them) on the envelope and uses ONE configured `visibility_scope` for the whole emitter; it never sets `room_id`. Since a mission
-  is bound to the room that linked it, Pi lineage becomes member-readable only with `visibility: mission`, a T07 mission link that
-  lists the people, a key allowed for that room and mission, AND a `room_id` on the envelope, which Pi does not send today
-  (until then it stays operator-only and a key without `"*"` cannot even write it: **unfixed on the Pi side**). It emits `agent`/`attempt`/`session`/`handoff`/`artifact` nodes and agent->agent `spawn` edges
-  (so tabs and panes work from `mission` scope), but no `tab:`/`pane:` surface nodes, so "pane closed" notes stay empty until
-  an emitter adds them (with `attrs.agent_id`). Pi does not put `workspace_id` on agent attrs, so link-grant filtering of
-  tabs/panes does not apply to Pi data (the server-side workspace gate still does when `workspace_id` is on the envelope).
+  (first creator owns it). Emitters should include a room-specific part in agent ids; not enforced.
+- **Pi lineage.** A producer without an explicit room identifier cannot
+  supply room-visible evidence. Agent, attempt, session and handoff IDs
+  alone imply no room or workspace membership.
 - **Breaking: the listing needs `room_id`.** `GET /api/v1/collab/graph/nodes?node_type=...` without `room_id` is now 400
   (it was briefly an all-rooms listing). The keyed `/api/v1/graph/nodes` listing is unchanged. The per-room index is walked in
   admission order (no sort of the whole set), bounded by `SCAN_BUDGET`; a key allowed for a room can still fill that room's
   own budget with its own nodes, which `truncated_reason: scan_budget` reports. Other rooms are unaffected.
-- **Stored pre-T08 mission events** that carry `mission_id` but no `room_id` have no room to bind to, so after a rebuild
-  they are the bare operator-only scope (fail closed; nothing leaks, members lose sight of them). To restore member access,
-  re-emit them with `room_id` (events are idempotent per `event_id`, so emit new event ids; the narrowest scope of an
-  object's events wins, so an object whose OLD events lack `room_id` stays operator-only until an operator re-creates it
-  under a new id or the old events are retired).
+- **Stored events without room identifiers** do not give a person room access.
+  A rebuild still uses the original context and current membership.
 - **Vision delegation (Pi)** emits TWO `handoff` nodes per delegation of a pasted image to a vision model: `handoff:vision-<requestId>-out`
   (`attrs.cause: vision_delegate`, state `acknowledged`) when the text-model session sends the image, and
   `handoff:vision-<requestId>-back` (`attrs.cause: vision_return`, state `committed`, or `failed`) when the findings return. The
@@ -446,7 +422,7 @@ authenticated operator key excepted) on a node id or on either endpoint of an ed
 Read-only workbench for ONE room: a lineage graph, a Gantt timeline, a replay scrubber and a node inspector. It extends the
 T08 room page (`packages/collab-lineage.js`, sub-tab "Lineage" in `collab-view.js`) and the T08 collab read routes. No new
 dashboard, service, event store or table: **no migration**. The projection already derives from `fabric_events`; T09 keeps the
-applied events (`GraphProjection._log_ctx`: one list per room/mission context a scope names, bounded, oldest evicted) in memory next to
+applied events (`GraphProjection._log_ctx`: one list per room context a scope names, bounded, oldest evicted) in memory next to
 the graph, refilled by the same rebuild that refills the graph, so a restart loses nothing. A snapshot table can be added later
 without changing semantics (same argument as T02).
 
@@ -465,7 +441,7 @@ are 400 (`step`/`at` together, negative step, non-ISO `at`, unknown type, limit 
   hidden events exist. Past the end clamps to now (silently). `at` (a timestamp without a zone is UTC) resolves, by server receipt time (never the emitter's
   `occurred_at`), to the number of visible events BEFORE the first one received after that instant: a prefix of admission order.
 - **Replay equals live at that point.** The graph at step k is a projection built from the reader's first k visible events
-  of this room (the room and its linked missions), read through the live projection's gate (which supplies visibility).
+  of this room (the requested room), read through the live projection's gate (which supplies visibility).
   `apply` is commutative and idempotent, so the visible result equals a projection that was fed those events live (tested at
   every step, for several readers, after a rebuild, and by a randomized privacy check). Replay is per room: a flood in room A
   never costs or breaks room B. Steps are exact and self-consistent: every step from 0 to the head is replayable, the head's
@@ -497,7 +473,7 @@ are 400 (`step`/`at` together, negative step, non-ISO `at`, unknown type, limit 
   (`visible_events`, the head `step`) are in the reader's own units and cannot be used to infer hidden volume. Page tokens
   (`next_cursor`) are opaque, masked, bound to the reader and room and tamper-checked (HMAC), so paging reveals nothing
   either. A replay applies at most `REPLAY_MAX_EVENTS` = 25,000 of the READER'S visible events (a hidden event costs
-  nothing; over it is a generic 400, "now" is never capped). Each room/mission context keeps at most
+  nothing; over it is a generic 400, "now" is never capped). Each room context keeps at most
   `LOG_MAX_PER_CONTEXT` = 100,000 events (the oldest tenth is evicted beyond that: the history floor); after an eviction the
   window is flagged trimmed and replay covers what is retained. Visibility is evaluated 128 events per hold of the live lock,
   so a viewer never stalls ingest for a whole scan. A head response (graph, timeline, ledger) is computed against one state:
@@ -523,7 +499,7 @@ Graph (layered SVG viewport, no library; pan, zoom, fit, focus-lineage, only the
 zoom), table view of the same data (always available, at most 1000 rows per table), Gantt (SVG +
 table), replay (range slider with spoken `aria-valuetext`, step buttons, Live), filters (search, node type, link type, state),
 inspector (read-only: a Summary of measured facts, then fields, attributes as text, links in/out, state history, provenance).
-The Summary shows the mission status, blockers, next action, linked artifact versions and digests, the PR / CI / review within two links, the
+The Summary shows the task status, blockers, next action, linked artifact versions and digests, the PR / CI / review within two links, the
 upstream and downstream counts and, for a session or a handoff record, the handoff from/to, checkpoint sha and cause. Each is taken from a node,
 an edge or an attribute of the response (`attrs.next_action`, `attrs.blockers`, `blocked_by` edges, `attrs.version_number`, `attrs.content_digests`,
 the handoff edge's `attrs.handoff_id` / `cause` and the handoff node's `attrs.checkpoint_sha`); a field the response does not carry reads
@@ -572,8 +548,8 @@ API. Neither feature exists in `collab_only` mode (no graph there): the routes a
   `GET .../comments/{id}/history`.
 - **Scope.** Room-scoped. Writing needs a signed-in, non-guest, approved member with the `post` right; reading needs the `read`
   right and graph access (`CollabService.graph_access`, T08). Agents, guests, viewers-for-writing and non-members get 403/404.
-  The anchor is checked with the graph principal NARROWED to that one room (`rooms`, `room_ws`, `room_missions` of this room only),
-  so a node visible only through room B (or another mission) cannot be commented on from room A. Hidden and missing anchors are
+  The anchor is checked with the graph principal NARROWED to that one room (`rooms` and `room_ws` of this room only),
+  so a node visible only through room B cannot be commented on from room A. Hidden and missing anchors are
   the same 404. **The check is repeated at read time for every comment**: if the anchor later narrows or the member loses access,
   the comment text disappears with it (it would otherwise be a side channel for the hidden node).
 - **Immutable history.** An edit or retract appends a revision (`comment_revised`); nothing is overwritten. `expected_revision`
@@ -591,7 +567,7 @@ API. Neither feature exists in `collab_only` mode (no graph there): the routes a
 ### Steering (explicit, typed, two-step)
 Closed set of actions: `pause`, `resume`, `stop_after_step`, `redirect` (free text, `instruction` <= 1000 chars, required; a `fork` may carry the same bounded, redacted `instruction` optionally: the changed requirement for the new attempt, delivered as untrusted text),
 `approve`, `reject`. There is no command, shell, argv or terminal field anywhere; unknown fields are 400.
-- **Targets.** Control actions: `attempt`, `agent`, `task` or `mission` nodes. `approve`/`reject`: `gate` nodes only, and only with
+- **Targets.** Control actions: `attempt`, `agent`, or `task` nodes. `approve`/`reject`: `gate` nodes only, and only with
   `expected_digest` equal to a digest/commit the gate carries. **`plan` and `review` nodes are refused: plan decisions belong to
   Plannotator** and steering must not stand in for a Plannotator receipt. Commons nodes (`pr`, `commit`, ...) have no single
   owner and cannot be steered. A terminal-state target is refused.
@@ -787,7 +763,7 @@ Remote agents use MCP `consult_inbox` / `consult_answer` (listed only while the 
 | notification / feed content leak | there is no notification channel; question and answer are never in the feed, the graph or another person's list | `test_the_graph_records_who_asked_whom_about_what_but_never_the_text`, `test_a_member_asks_…` |
 | kill switch | default off; per-request; fails closed; revoke/cancel still work | `test_the_switch_is_off_by_default_and_off_means_hidden_and_refused`, `test_switch_off_hides_links_from_the_lineage_but_revoking_still_works`, `tests/test_central_config_servers.py` |
 | restart / graph outage | event-sourced; the pending publish/retract set is derived from the durable records and flushed at server start, every 30 s, and on lineage reads | `test_a_sink_that_was_down_catches_up_and_a_restart_keeps_the_state`, `test_a_restart_retries_a_retraction_the_graph_never_got` |
-| consultation thread reveals asker/target to people who cannot see the subject | the thread node and edge carry the SUBJECT's own scope label (room or mission, plus workspace); if that label cannot be carried nothing is published | `test_the_consultation_thread_is_visible_exactly_to_those_who_see_the_subject`, `test_a_subject_whose_scope_cannot_be_carried_publishes_no_thread` |
+| consultation thread reveals asker/target to people who cannot see the subject | the thread node and edge carry the SUBJECT's own scope label (room, plus workspace); if that label cannot be carried nothing is published | `test_the_consultation_thread_is_visible_exactly_to_those_who_see_the_subject`, `test_a_subject_whose_scope_cannot_be_carried_publishes_no_thread` |
 | existence probing through consultation errors | unknown target, yourself, a target who cannot see the subject and a hidden subject are one `404 not found` | `test_one_answer_for_every_reason_a_question_cannot_be_asked` |
 | invisible / bidi / tag characters in questions, answers, notes | the external-agent sanitizer (`clean_text`: tag chars, soft hyphen, U+180E, all Cc/Cf/Cs/Co/Cn), over-long refused | `test_untrusted_text_is_cleaned_like_an_external_agents` |
 | unreadable fleet file keeps a switch on | hot switches fail closed unless `config_failure_mode: last_good` | `tests/test_central_config_servers.py::test_a_deleted_or_unparseable_fleet_file_turns_security_switches_off`, `..._the_feature_off`, `..._last_good_is_an_explicit_operator_opt_in` |
@@ -814,7 +790,7 @@ Alternative implementations reuse the existing vocabulary; there is no second st
 - A decision is a `supersession` edge winner -> loser. Nothing is ever deleted; the loser is only marked
   `superseded`, the winner `selected`.
 - Approach attrs (all self-reported by the fork's own emitter, shown as `source: approach_owner, verified: false`
-  and never used to gate anything): `approach_id, origin_id, mission_id, task_id, base_sha, head_sha, branch, repo,
+  and never used to gate anything): `approach_id, origin_id, task_id, base_sha, head_sha, branch, repo,
   worktree_id, files_changed, insertions, deletions, touched_paths, elapsed_s, cost_usd, tokens, pr, pushed_head`.
 - Fork and promote are steering actions (T12 flow: propose, a different member confirms, keyed delivery to the
   node owner's key, ack). They are not in the default `actions`; both the `actions` list and
@@ -872,7 +848,7 @@ after `ack_retention_days`).
 | Route | Purpose |
 |---|---|
 | `GET /rooms/{id}/attention[?include=acked]` | the reader's inbox |
-| `GET /rooms/{id}/progress` | evidence-based completion, milestones (linked missions), estimates |
+| `GET /rooms/{id}/progress` | evidence-based completion and room estimates |
 | `GET /rooms/{id}/analytics` | aggregates |
 | `POST /rooms/{id}/attention/ack` `{key, fp}` / `snooze` `{key, fp, seconds}` / `restore` `{key}` | per-reader marks |
 
@@ -927,13 +903,13 @@ long-poll exposes.
 Estimates assume a steady pace and are weak for small rooms. Erasing evidence by re-adding an unbound edge only understates progress. Evidence writers
 must be keys an agent does not control. Room-scoped pull requests written by a key that cannot see the room, and organization-scope nodes, are outside the
 reader's view and so not counted. T13 fork comparison reports `quorum: unavailable` on purpose: the T06 quorum is decided per pull request head and an approach is not a pull request (its reason text now says so, and the page shows the same wording). No Pi change was needed:
-Pi's ledger and mission adapter already supply the nodes this reads. The client renderers are covered by node tests and a Playwright smoke test (`tests/playwright/attention.test.mjs`); the assembled collab page was not driven end to end.
+Explicit Pi lineage reports supply the nodes this reads. The client renderers are covered by node tests and a Playwright smoke test (`tests/playwright/attention.test.mjs`); the assembled collab page was not driven end to end.
 
 ## T16 security hardening (Herdr side)
 Fixes for the T16 security audit. Each has a regression test in `tests/control_plane/test_t16_security.py`.
 
-* **Ingest is an allow-list (H1, M1, M5).** `POST /api/v1/ingest` accepts only `lineage`, `host`, `session`, `mission`, `service`,
-  `inspector`, `mission_activity` (each has a handler) and the plain activity types `task`, `note`, `workspace` and Pi's `ledger`, `platform`, `lifecycle` streams. Everything else
+* **Ingest is an allow-list (H1, M1, M5).** `POST /api/v1/ingest` accepts only `lineage`, `host`, `session`, `service`,
+  `inspector` (each has a handler) and the plain activity types `task`, `note`, `workspace` and Pi's `ledger`, `platform`, `lifecycle` streams. Everything else
   (`collab`, `ci_observation`, `ci_report`, `ci_telemetry`, `plannotator_review`, `agent_identity`, `token_usage`, ...) belongs to a dedicated
   adapter and answers 400. The session receipts `SessionCommandQueued` / `SessionCommandSettled` are server-owned event names and also answer 400.
   Adding a type to `INGEST_ENTITY_TYPES` is a security decision.
@@ -959,13 +935,13 @@ Fixes for the T16 security audit. Each has a regression test in `tests/control_p
   skipped only if no server binaries are installed). A forger who copied the payload shape AND the log's own sequence beyond its real end
   is caught by the timestamp rule; the allow-list closes new cases.
 * **A full log still revokes (H2).** `max_log_events` is protected by *pre-paid revocation*. Creating something revocable (member, agent, agent
-  grant, join token, cross link, workspace link, mission link) is admitted only while `len(log) + outstanding + 2 <= 95 %`, where `outstanding`
+  grant, join token, cross link, workspace link) is admitted only while `len(log) + outstanding + 2 <= 95 %`, where `outstanding`
   is the number of things that can still emit a revocation event right now (members INCLUDING expired guests, grants, active agents, every
-  unrevoked join token INCLUDING used-up or expired ones, active cross links, workspace and mission links), recomputed from state so it can
+  unrevoked join token INCLUDING used-up or expired ones, active cross links, workspace links), recomputed from state so it can
   never drift: a repeated revocation or a re-grant cannot over- or under-count it, and revoking a used-up token or removing an expired guest
   was pre-paid; every other ordinary write needs `len(log) + outstanding + 1 <= 90 %` (chat, comments, audit noise,
   presence) or `95 %` (the rest). So every revocation is an event its creation already reserved, and create-then-revoke cycles cannot consume
-  the reserve. `SAFETY_EVENTS` (member/agent/grant/join-token/cross-link/workspace/mission revocation, user decision) may use the log up to 100 %.
+  the reserve. `SAFETY_EVENTS` (member/agent/grant/join-token/cross-link/workspace revocation, user decision) may use the log up to 100 %.
   Self-triggerable or self-firing events are *not* safety events: credential rotation, cancelling a consultation/request/invite, steering
   rejection, grant lapse, presence. Presence (`external_status_changed`) is logged only while the log is below the 90 % tier and otherwise stays in
   memory. Costs: outstanding items shorten the room left for chat. Refused ordinary writes count in `stats.log_headroom_refused`. There is still no
@@ -982,7 +958,7 @@ Fixes for the T16 security audit. Each has a regression test in `tests/control_p
   treated as an external agent's reserved namespace (an external agent enrolled after the gap stays protected).
 * **`since_join` applies to every read (M2, L2).** Node, edge, neighbourhood and listing reads and the insights snapshot hide the event id,
   admission time and removal reason of any event admitted before the reader joined. The horizon of an event is the reader's join time in the room
-  that SCOPES that event (never the room the caller names in `room_id`); an event with no room, or written from a room the reader has no join time for (a mission shared with the reader's room), uses the reader's
+  that SCOPES that event (never the room the caller names in `room_id`); an event with no room, or written from a room the reader has no join time for, uses the reader's
   latest join; no join time at all, an unknown or evicted event id, or an id shared with an earlier event is pre-join (fail closed). An
   edge removed before the reader joined is dropped altogether (`include_removed` shows no endpoints or writer; the edge read answers 404).
   **Memory cap.** The admission time per event id is kept in memory for the life of the process, at most `FIRST_TS_MAX` = 1,000,000 ids
@@ -1044,7 +1020,7 @@ expressed by re-stamping a label. The ACL is therefore applied at READ time, lik
   the artifact HTTP reads). Identity mapping: a graph key principal `key:<12 hex>` matches the ACL id `api-key:<16 hex>:<role>` that
   starts with the same 12 digits of the same key digest; a signed-in person `user:<id>` matches only an ACL grant naming exactly `user:<id>`.
 * Emission label: with a gate installed (`artifact_acl` configured) the commit route stamps `org` (fleet keys only, never a person);
-  a caller that knows the room/mission stamps that contextual label (`visibility_fields`) and a person then needs the membership AND the
+  a caller that knows the room stamps that contextual label (`visibility_fields`) and a person then needs the membership AND the
   ACL grant. Without a gate the label is `private` (committer only), as before. A scope the ingest refuses falls back to `private`, never wider.
 * Writes are gated too: `GraphProjection.set_write_gate('artifact', ...)` makes admission of any field-bearing write to an `artifact`
   node require an ACL `edit` grant (an empty "ensure" is exempt). Without it any key could pre-create `artifact:<id>` and have its

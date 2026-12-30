@@ -541,10 +541,9 @@ def test_only_an_allow_list_of_routes_answers_an_external_agent(w):
     request_id = w.s.grant_agent(w.bob, R, {"agent_id": helper["agent_id"], "actions": ["read"]})["request_id"]
     exec_agent, _ = w.agent("alice")
     task_id = w.s.create_task(w.alice, R, {"target_agent_id": exec_agent.id, "text": "do it"})["task_id"]
-    w.s.link_mission(w.alice, R, {"mission_id": "m-1", "members": ["bob"]})
     join_id = w.s.create_join_token(w.alice, {"name_prefix": "p"})["join_id"]
     ext_invite = w.s.create_external_invite(w.alice, R, {"label": "spare"})["invite_id"]
-    before = (sorted(w.s._rooms[R]["members"]), sorted(w.s._rooms[R]["grants"]), len(w.s._links), len(w.s._missions))
+    before = (sorted(w.s._rooms[R]["members"]), sorted(w.s._rooms[R]["grants"]), len(w.s._links))
     hdr, dev = f"Agent {out['credential']}", out["device_id"]
     routes = [
         ("GET", ["me"], {}), ("GET", ["agents"], {}), ("GET", ["agents", "join-tokens"], {}),
@@ -589,7 +588,7 @@ def test_only_an_allow_list_of_routes_answers_an_external_agent(w):
     for method, parts, body in routes:
         status = w.s.dispatch(method, parts, {}, body, hdr, dev)[0]
         assert status >= 400, (method, parts, status)
-    after = (sorted(w.s._rooms[R]["members"]), sorted(w.s._rooms[R]["grants"]), len(w.s._links), len(w.s._missions))
+    after = (sorted(w.s._rooms[R]["members"]), sorted(w.s._rooms[R]["grants"]), len(w.s._links))
     assert after == before                                   # nothing the refused routes name changed
     assert w.s._tasks[task_id]["status"] == "pending" and w.s._joins_by_id[join_id]
     assert {t["join_id"]: t["status"] for t in w.s.list_join_tokens(w.alice)["tokens"]}[join_id] == "active"

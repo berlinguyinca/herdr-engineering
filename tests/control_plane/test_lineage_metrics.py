@@ -61,7 +61,7 @@ class Fixture:
         return self.send(who, "edge.add", payload, a)
 
     def snap(self):
-        return ins.take_snapshot(self.repo.graph, OPERATOR, CONTEXTS, None, max_pages=3, mission_ctxs=[])
+        return ins.take_snapshot(self.repo.graph, OPERATOR, CONTEXTS, None, max_pages=3)
 
 
 def build(report_usage=False) -> Fixture:

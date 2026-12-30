@@ -374,23 +374,18 @@ def test_review_quorum_counts_as_verified_only_when_configured_and_satisfied(fx)
     assert "not configured" in prog(f)["review_quorum"]
 
 
-def test_milestones_group_the_tasks_of_a_linked_mission(fx):
+def test_retired_groups_never_inflate_room_totals(fx):
     f = fx
-    f.s.link_mission(f.alice, f.room, {"mission_id": "m-1", "members": ["bob"]})
-    node(f.feed, "mission:m-1", label="Parser rewrite", scope="mission", room_id=f.room, mission_id="m-1")
-    node(f.feed, "task:m1", state="done", scope="mission", room_id=f.room, mission_id="m-1")
-    node(f.feed, "task:m2", state="running", scope="mission", room_id=f.room, mission_id="m-1")
-    merged_task(f, 7)
-    bob = prog(f, f.bob)
-    assert bob["room"]["tasks"] == 3
-    ms = {m["milestone"]: m for m in bob["milestones"]}
-    assert ms["mission:m-1"]["tasks"] == 2 and ms["mission:m-1"]["label"] == "Parser rewrite"
-    assert ms["mission:m-1"]["reported_done_without_evidence"] == 1 and ms["mission:m-1"]["complete"] == 0
-    assert ms["room"]["tasks"] == 1 and ms["room"]["complete"] == 1
-    for who in (f.alice, f.carol):                       # not on the mission's list: the milestone does not exist for them
-        out = prog(f, who)
-        assert out["room"]["tasks"] == 1 and out["milestones"] == []
-        assert "m-1" not in json.dumps(out) and "Parser rewrite" not in json.dumps(out)
+    node(f.feed, "task:hidden", state="done", scope="mission", room_id=f.room, mission_id="old")
+    merged_task(f,7)
+    for who in (f.alice,f.bob,f.carol):
+        out = prog(f,who)
+        assert out["room"]["tasks"] == out["room"]["complete"] == 1
+        assert out["milestones"] == [] and "task:hidden" not in json.dumps(out)
+
+
+def workspace(f):
+    return f.s.link_workspace(f.alice,f.room,{"host":"work","workspace_id":"ws-hidden"})["link_id"]
 
 
 # =============================================================================================== estimates
@@ -711,21 +706,24 @@ def test_marks_are_bounded_rate_limited_and_say_nothing_about_what_exists(fx):
 
 def test_only_currently_visible_items_with_their_current_fingerprint_can_be_marked(fx):
     f = fx
-    f.s.link_mission(f.alice, f.room, {"mission_id": "m-secret", "members": ["bob"]})
+    lid = workspace(f)
     node(f.feed, "task:real", state="blocked", room_id=f.room)
-    node(f.feed, "task:hidden", state="blocked", scope="mission", room_id=f.room, mission_id="m-secret")
+    node(f.feed, "task:hidden", state="blocked", room_id=f.room, workspace_id="ws-hidden")
     node(f.feed, "task:private", state="blocked", scope="private")
     fp = fp_map(f, f.alice)["blocked|task:real"]
+    hidden = fp_map(f,f.bob)["blocked|task:hidden"]
+    f.s.unlink_workspace(f.alice,f.room,lid)
     before = len(f.s._log)
-    misses = [{"key": "blocked|task:fake", "fp": fp}, {"key": "blocked|task:hidden", "fp": fp_map(f, f.bob)["blocked|task:hidden"]},
+    misses = [{"key": "blocked|task:fake", "fp": fp}, {"key": "blocked|task:hidden", "fp": hidden},
               {"key": "blocked|task:private", "fp": fp}, {"key": "blocked|task:real", "fp": "0" * 24}]      # made-up, hidden, hidden, stale fp
     got = {err(f.s.attention_ack, f.alice, f.room, m) for m in misses}
     assert len(got) == 1 and next(iter(got))[0] == 404                                    # one generic answer for every miss
     assert {err(f.s.attention_snooze, f.alice, f.room, {**m, "seconds": 600}) for m in misses} == got
     assert len(f.s._log) == before and f.s._attn.get(("alice", f.room)) is None            # a miss writes nothing
     assert f.s.attention_ack(f.alice, f.room, {"key": "blocked|task:real", "fp": fp})["state"] == "acknowledged"
-    assert f.s.attention_ack(f.bob, f.room, {"key": "blocked|task:hidden", "fp": fp_map(f, f.bob)["blocked|task:hidden"]})["ok"]
-    f.s.unlink_mission(f.alice, f.room, "m-secret")                                       # bob loses sight of it: no new marks
+    lid = workspace(f)
+    assert f.s.attention_ack(f.bob, f.room, {"key": "blocked|task:hidden", "fp": hidden})["ok"]
+    f.s.unlink_workspace(f.alice,f.room,lid)                                       # bob loses sight of it: no new marks
     assert code(f.s.attention_ack, f.bob, f.room, {"key": "blocked|task:hidden", "fp": "a" * 24}) == 404
 
 
@@ -831,14 +829,15 @@ def test_hidden_nodes_change_no_number_no_item_and_no_count(fx):
     assert "h-private" not in blob and "h-room2" not in blob and "h-mission" not in blob and "m-secret" not in blob
 
 
-def test_a_mission_member_sees_the_mission_and_a_removed_member_stops_seeing_it_on_the_next_read(fx):
+def test_revoked_workspace_disappears_on_the_next_read(fx):
     f = fx
-    f.s.link_mission(f.alice, f.room, {"mission_id": "m-secret", "members": ["bob"]})
-    node(f.feed, "task:h-mission", state="blocked", scope="mission", room_id=f.room, mission_id="m-secret")
-    assert "blocked|task:h-mission" in keys(inbox(f, f.bob)) and "blocked|task:h-mission" not in keys(inbox(f, f.carol))
-    assert prog(f, f.bob)["room"]["tasks"] == 1 and prog(f, f.carol)["room"]["tasks"] == 0 and prog(f, f.alice)["room"]["tasks"] == 0
-    f.s.unlink_mission(f.alice, f.room, "m-secret")
-    assert keys(inbox(f, f.bob)) == set() and prog(f, f.bob)["room"]["tasks"] == 0
+    lid = workspace(f)
+    node(f.feed,"task:scoped",state="blocked",room_id=f.room,workspace_id="ws-hidden")
+    assert "blocked|task:scoped" in keys(inbox(f,f.bob))
+    assert prog(f,f.bob)["room"]["tasks"] == 1
+    f.s.unlink_workspace(f.alice,f.room,lid)
+    for who in (f.bob,f.alice,f.carol):
+        assert keys(inbox(f,who)) == set() and prog(f,who)["room"]["tasks"] == 0
 
 
 def test_a_cached_snapshot_never_outlives_a_membership_change(fx):
@@ -955,17 +954,12 @@ def test_cost_is_self_reported_totalled_and_suppressed_when_few_report(fx):
     assert stats(f)["completion"]["complete"] == 0                              # cost never moves progress
 
 
-def test_milestone_rows_below_the_minimum_group_size_are_not_listed(fx):
-    f = fx
-    f.s.link_mission(f.alice, f.room, {"mission_id": "m-1", "members": ["bob"]})
-    for i in range(2):
-        node(f.feed, f"task:s{i}", state="running", scope="mission", room_id=f.room, mission_id="m-1")
-    out = stats(f, f.bob)
-    assert out["milestones"] == [] and out["milestones_small_groups_hidden"] is True
-    for i in range(2, 6):
-        node(f.feed, f"task:s{i}", state="running", scope="mission", room_id=f.room, mission_id="m-1")
-    out = stats(f, f.bob)
-    assert [m["milestone"] for m in out["milestones"]] == ["mission:m-1"] and out["milestones"][0]["tasks"] == 6
+def test_retired_groups_stay_suppressed_even_above_the_minimum_size(fx):
+    f=fx
+    for i in range(8):
+        node(f.feed,f"task:s{i}",state="running",scope="mission",room_id=f.room,mission_id="retired")
+        assert stats(f,f.bob)["milestones"] == []
+        assert prog(f,f.bob)["room"]["tasks"] == 0
 
 
 # =============================================================================================== budgets, locks, rate limits
@@ -1078,13 +1072,15 @@ def test_stage_ordering_documents_the_priority_rule():
 # =============================================================================================== review round: gaps the first pass left
 def test_an_ack_about_a_hidden_node_leaks_neither_its_key_nor_its_id_to_anyone_else(fx):
     f = fx
-    f.s.link_mission(f.alice, f.room, {"mission_id": "m-secret", "members": ["bob"]})
-    node(f.feed, "ci:h-secret-ci", state="failed", scope="mission", room_id=f.room, mission_id="m-secret")
+    lid = workspace(f)
+    node(f.feed, "ci:h-secret-ci", state="failed", room_id=f.room, workspace_id="ws-hidden")
     it = inbox(f, f.bob)["items"][0]
-    assert it["key"] == "ci_failed|ci:h-secret-ci" and inbox(f, f.carol)["items"] == []
+    assert it["key"] == "ci_failed|ci:h-secret-ci"
     seen, room_seq = f.s.seq, dict(f.s._room_seq)
     f.s.attention_ack(f.bob, f.room, {"key": it["key"], "fp": it["fp"]})
     assert f.s.seq == seen + 1 and f.s._room_seq == room_seq                           # no long-poll wakes
+    f.s.unlink_workspace(f.alice,f.room,lid)
+    assert inbox(f,f.carol)["items"] == []
     project = f.s._rooms[f.room]["project_id"]
     surfaces = {
         "feed": f.s.read_events(f.carol, f.room, 0, 500),
@@ -1101,48 +1097,50 @@ def test_an_ack_about_a_hidden_node_leaks_neither_its_key_nor_its_id_to_anyone_e
 
 def test_a_hidden_approval_moves_no_number_and_a_hidden_block_is_flagged_but_never_named(fx):
     f = fx
-    f.s.link_mission(f.alice, f.room, {"mission_id": "m-secret", "members": ["bob"]})
+    lid = workspace(f)
     f.s.quorum_config = QuorumConfig(2, {"key:r1": {"login": None}, "key:r2": {"login": None}}, frozenset({"key:op"}), ())
     node(f.feed, "task:t1", state="running", room_id=f.room)
     node(f.feed, PR1, attrs={"head_sha": H1, "author": "somebody"}, room_id=f.room, principal=OPERATOR)
     edge(f.feed, "produced", "task:t1", PR1, room_id=f.room, principal=OPERATOR)
     rev(f, R1, "a", H1)
-    d = hashlib.sha256(f"b{H1}".encode()).hexdigest()                                    # the second approval is mission-scoped
-    node(f.feed, "review:b", scope="mission", room_id=f.room, mission_id="m-secret", principal=R2)
+    d = hashlib.sha256(f"b{H1}".encode()).hexdigest()                                    # the second approval requires a workspace
+    node(f.feed, "review:b", room_id=f.room, workspace_id="ws-hidden", principal=R2)
     edge(f.feed, "reviewed", "review:b", PR1,
          {"commit": H1, "verdict": "lgtm", "receipt_digest": d, "receipt_binding": receipt_binding(PR1, H1, R2["id"], d)},
-         scope="mission", room_id=f.room, mission_id="m-secret", principal=R2)
+         room_id=f.room, workspace_id="ws-hidden", principal=R2)
+    f.s.unlink_workspace(f.alice,f.room,lid)
     seen_by_carol = task_row(prog(f, f.alice), "task:t1")
     assert seen_by_carol["stage"] == "none" and not any(e["counted"] for e in seen_by_carol["evidence"])
     alone = json.dumps(prog(f, f.alice), sort_keys=True)
     assert "review:b" not in alone and "m-secret" not in alone
     # the inbox, like progress, counts only the approvals the reader can see
     assert [i["category"] for i in inbox(f, f.alice)["items"]] == ["review_requested"]
-    assert inbox(f, f.alice)["items"][0]["detail"]["approvals"] == 1 and inbox(f, f.bob)["items"] == []
+    assert inbox(f, f.alice)["items"][0]["detail"]["approvals"] == 1
+    lid = workspace(f)
+    assert inbox(f,f.bob)["items"] == []
     assert task_row(prog(f, f.bob), "task:t1")["stage"] == "verified"                    # whoever CAN see both approvals sees a verified task
     # a hidden block: the reader is told one exists, never whose
-    node(f.feed, "review:c", scope="mission", room_id=f.room, mission_id="m-secret", principal=R2)
+    node(f.feed, "review:c", room_id=f.room, workspace_id="ws-hidden", principal=R2)
     c = hashlib.sha256(f"c{H1}".encode()).hexdigest()
     edge(f.feed, "reviewed", "review:c", PR1,
          {"commit": H1, "verdict": "blocked", "receipt_digest": c, "receipt_binding": receipt_binding(PR1, H1, R2["id"], c)},
-         scope="mission", room_id=f.room, mission_id="m-secret", principal=R2)
+         room_id=f.room, workspace_id="ws-hidden", principal=R2)
+    f.s.unlink_workspace(f.alice,f.room,lid)
     carol = json.dumps(inbox(f, f.alice), sort_keys=True)
     assert "review:c" not in carol and "key:r2" not in carol and "m-secret" not in carol
     blocked = [i for i in inbox(f, f.alice)["items"] if i["category"] == "review_blocked"]
     assert blocked and all(i["detail"].get("blocked_by_hidden") for i in blocked)
 
 
-def test_more_linked_missions_than_the_cap_are_flagged_not_silently_dropped(fx, monkeypatch):
+def test_cut_workspace_task_reads_are_flagged_on_every_surface(fx,monkeypatch):
     f = fx
-    monkeypatch.setattr(ins, "MAX_MISSION_GROUPS", 3)
-    for i in range(5):
-        f.s.link_mission(f.alice, f.room, {"mission_id": f"m-{i}", "members": ["bob"]})
-        node(f.feed, f"task:mm{i}", state="running", scope="mission", room_id=f.room, mission_id=f"m-{i}")
-    out = prog(f, f.bob)
-    assert out["truncated"] == "mission_limit"
-    assert len(out["milestones"]) <= 3 + 1 and out["room"]["tasks"] <= 5
-    assert stats(f, f.bob)["truncated"] == "mission_limit"
-    assert inbox(f, f.bob)["truncated"] == "mission_limit"
+    cfg(f,max_pages=1)
+    monkeypatch.setattr(ins,"MAX_NODES",3)
+    workspace(f)
+    for i in range(6):
+        node(f.feed,f"task:mm{i}",state="running",room_id=f.room,workspace_id="ws-hidden")
+    for read in (prog,stats,inbox):
+        assert read(f,f.bob)["truncated"]
 
 
 def test_a_pr_an_untrusted_writer_created_first_stays_unattested_even_after_a_trusted_writer_merges_it(fx):

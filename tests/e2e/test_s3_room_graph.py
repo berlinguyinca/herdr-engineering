@@ -160,18 +160,18 @@ def test_room_access_never_implies_a_terminal(world):
     assert auth("dave", "status").status in (403, 404)
 
 
-def test_mission_scope_follows_the_mission_link_member_list(world):
+def test_retired_scope_and_link_routes_cannot_grant_room_access(world):
     w = world
     put(w, "agent:m-agent", scope="mission", room_id=w.r1, mission_id="MSN-x")
     assert read(w, "alice", "agent:m-agent").status == 404                    # mission not linked to the room yet
     lk = w.plane.c("POST", f"/rooms/{w.r1}/missions", {"mission_id": "MSN-x", "members": ["alice"]}, user="alice")
-    assert lk.status == 201
-    assert read(w, "alice", "agent:m-agent").status == 200
+    assert lk.status == 404
+    assert read(w, "alice", "agent:m-agent").status == 404
     assert read(w, "bob", "agent:m-agent").status == 404                      # a room member that the link does not list
-    assert w.plane.c("POST", f"/rooms/{w.r1}/missions/MSN-x/unlink", {}, user="alice").status == 200
+    assert w.plane.c("POST", f"/rooms/{w.r1}/missions/MSN-x/unlink", {}, user="alice").status == 404
     assert read(w, "alice", "agent:m-agent").status == 404
     # the same mission id linked by ANOTHER room gains nothing for that room's members
-    assert w.plane.c("POST", f"/rooms/{w.r2}/missions", {"mission_id": "MSN-x", "members": ["dave"]}, user="dave").status == 201
+    assert w.plane.c("POST", f"/rooms/{w.r2}/missions", {"mission_id": "MSN-x", "members": ["dave"]}, user="dave").status == 404
     assert read(w, "dave", "agent:m-agent").status == 404
 
 
