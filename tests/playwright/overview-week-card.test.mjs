@@ -262,3 +262,31 @@ test('a stalled weekly read times out and recovers through session refresh',asyn
  await until(async()=>/history from/.test(await page.locator(card).innerText()),'history restored');
  assert.equal(calls,2);
 }));
+
+test('two finishes during a slow history read cause one follow-up and no cancellation',async()=>withPage(async(page,base)=>{
+ let completed=0, calls=0, release;
+ const delay=new Promise(resolve=>{release=resolve;});
+ const first='2025-12-31T12:00:00Z';
+ const failed=[];
+ page.on('requestfailed',r=>{if(r.url().includes(WEEKLY))failed.push(r.url());});
+ await boot(page,base,'/overview',withFlag(async(p,url)=>{
+  if(p==='/api/v1/sessions')return {sessions:['one','two'].map((id,i)=>agent(id,id,i<completed?'completed':'running'))};
+  if(p!==WEEKLY)return rawHandler(p,url);
+  const current=++calls;
+  if(current===1)await delay;
+  const events=current===1?[]:['one','two'].map(id=>ev('finished','beast/'+id,first,{entity_id:id,host_id:'beast'}));
+  return {events,coverage:{complete:false,truncated:false}};
+ }));
+ const rows=page.locator(`${card} .wk-row`);
+ await until(async()=>calls===1 && await rows.count()===2,'initial rows');
+ for(completed=1;completed<=2;completed++){
+  await page.clock.runFor(5300);
+  await until(async()=>await rows.count()===2-completed,'session snapshot changed');
+ }
+ assert.equal(calls,1);
+ release();
+ await until(async()=>calls===2 && await rows.count()===2,'both finished rows');
+ await page.clock.runFor(10000);
+ assert.equal(calls,2);
+ assert.deepEqual(failed,[]);
+}));

@@ -299,3 +299,13 @@ test('quota pause spellings agree and truncated history is disclosed',()=>{
  assert.equal(weekCardModel(data,loaded,now,now).week.paused_quota.count,3);
  assert.match(render(data),/More events are available/);
 });
+
+test('stale history after reassignment counts one start and preserves unrelated events',()=>{
+ const at=iso(now-10000);
+ const sessions=[agent('agent/one','Worker',{host_id:'new',created_at:at})];
+ const weeklyHistory=history([startedEv('old/agent%2Fone',at,{entity_id:'agent/one',host_id:'old'}),startedEv('gone',at)]);
+ const model=weekCardModel({sessions,weeklyHistory},{...loaded,weekly:{error:'offline'}},now,now);
+ assert.equal(model.week.started.count,2);
+ assert.equal(model.week.started.coverage,'partial');
+ assert.equal(model.groups[0].items[0].work_id,'session:new/agent%2Fone');
+});

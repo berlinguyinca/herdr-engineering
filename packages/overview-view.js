@@ -181,12 +181,32 @@ const WEEK_FILTERS = {
 };
 const FILTER_LABEL = {started: 'Started', finished: 'Finished', open: 'Open', paused: 'Paused', attention: 'Needs attention'};
 const weekGroup = item => item.lifecycle === 'paused_quota' ? 'paused' : item.lifecycle === 'finished' || item.lifecycle === 'failed' ? 'completed' : item.lifecycle === 'unconfirmed' ? 'unconfirmed' : 'active';
+// The server groups by session identity and decorates events with the current
+// host. A cached response can predate reassignment. Retain events for sessions
+// missing from the snapshot and never guess between duplicate identities.
+function sessionHistory(sessions, history, stale) {
+  if (!history) return null;
+  const current = new Map();
+  for (const item of sessions) {
+    const id = item.source_ref;
+    current.set(id, current.has(id) ? null : item.work_id);
+  }
+  let changed = false;
+  const events = records(history.events).map(event => {
+    const id = current.get(event.entity_id);
+    if (!id || event.source !== 'session' || event.work_id === id) return event;
+    changed = true;
+    return {...event, work_id: id};
+  });
+  return {...history, events, coverage: stale || changed ? {...history.coverage,complete:false} : history.coverage};
+}
+
 export function weekCardModel(data = {}, states = {}, received = Date.now(), now = Date.now()) {
   const timeZone = userTimeZone(data), weekStart = userWeekStart(data);
   const loaded = WEEK_SOURCES.filter(key => states[key]?.loaded), missing = WEEK_SOURCES.filter(key => !states[key]?.loaded);
-  const items = withWeeklyEvidence(workSummaries({sessions: records(data.sessions), now}), data.weeklyHistory);
-  const evidence = states.weekly?.error && data.weeklyHistory
-    ? {...data.weeklyHistory,coverage:{...data.weeklyHistory.coverage,complete:false}} : data.weeklyHistory;
+  const sessions = workSummaries({sessions: records(data.sessions), now});
+  const evidence = sessionHistory(sessions, data.weeklyHistory, states.weekly?.error);
+  const items = withWeeklyEvidence(sessions, evidence);
   const week = weeklyActivity({items, now, timeZone, weekStartsOn: WEEK_STARTS[weekStart], historyComplete: false, serverHistory: evidence ?? null});
   const start = Date.parse(week.window.start), end = Date.parse(week.window.end);
   const inWindow = value => { const ms = Date.parse(text(value)); return ms >= start && ms < end; };
