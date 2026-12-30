@@ -1411,3 +1411,16 @@ def test_project_and_class_cost_use_identical_exact_arithmetic():
         rows.append(pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action))
     result = pc.audit_digest(rows, classes=[cls()])
     assert result["classes"][0]["spend"] == result["totals"][0]["spend"] == 0.3
+
+
+@pytest.mark.parametrize("key", ["currency", "milestone", "project"])
+def test_audit_derived_from_request_only(key):
+    action = request()
+    decision = pc.evaluate([cls()], action, at=T0, spend=charges())
+    with pytest.raises(TypeError):
+        pc.audit_record(decision, action, **{key: "override"})
+
+
+def test_window_overflow_is_a_validation_error():
+    with pytest.raises(pc.PolicyClassError):
+        pc.TimeWindow(10**400, T0)

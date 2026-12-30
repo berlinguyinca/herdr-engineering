@@ -187,7 +187,6 @@ class TimeWindow:
             if (
                 isinstance(self.seconds, bool)
                 or not isinstance(self.seconds, (int, float))
-                or not math.isfinite(self.seconds)
                 or not MIN_WINDOW_SECONDS <= self.seconds <= MAX_WINDOW_SECONDS
             ):
                 raise PolicyClassError(
@@ -415,8 +414,7 @@ def match(policy: Any, request: Any) -> Match:
 
 
 def match_all(policies: Iterable[PolicyClass], request: ActionRequest) -> tuple[Match, ...]:
-    """Every class's verdict, in the caller's order. The first ``matched`` is the one a caller may act on; a later
-    class can never widen an earlier refusal."""
+    """Explanatory matches only. Call evaluate at execution time to enforce spend and currency before suppressing a card."""
     return tuple(match(p, request) for p in policies)
 
 
@@ -645,10 +643,6 @@ def _ceiling_refusal(
 def audit_record(
     decision: Decision,
     request: ActionRequest,
-    *,
-    currency: str | None = None,
-    project: str | None = None,
-    milestone: str | None = None,
 ) -> dict:
     """The audit row for one decision, allow or fallback. Every execution has one and so does every refusal."""
     return {
@@ -659,13 +653,10 @@ def audit_record(
         "at": decision.matched_at if decision.matched_at is not None else request.at,
         "outcome": decision.outcome,
         "cost": request.estimated_cost,
-        "currency": request.currency if currency is None else currency,
-        "project": project
-        if project is not None
-        else request.project or (request.target.name if request.target.kind == "project" else None),
-        "milestone": milestone
-        if milestone is not None
-        else request.milestone
+        "currency": request.currency,
+        "project": request.project
+        or (request.target.name if request.target.kind == "project" else None),
+        "milestone": request.milestone
         or (request.target.name if request.target.kind == "milestone" else None),
         "reasons": tuple(decision.reasons),
     }
