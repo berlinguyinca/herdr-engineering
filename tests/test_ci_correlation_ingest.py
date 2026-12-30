@@ -176,3 +176,16 @@ def test_session_before_mission_keeps_explicit_namespace():
     ingest.ingest(event("mission", "future", {}, "pi"))
     assert repo.get_mission("future")["sessions"] == []
     assert repo.get_mission("pi:future")["sessions"] == ["s"]
+
+
+def test_single_label_origin_survives_session_ingestion_and_recovery():
+    source = DurableFixture()
+    repo = ControlPlaneRepo(sink=source)
+    IngestService(repo).ingest(event("session","s",{"repo_url":"https://git/org/app","commit_sha":SHA}))
+    restored = ControlPlaneRepo()
+    load_into(restored,source)
+    for reader in (repo,restored):
+        assert reader.get_session("s")["repository_id"]=="git/org/app"
+        view = {"repos":[{"id":1,"repository":"org/app","forge_url":"https://git/org/app"}],
+                "pipelines":{"1":[{"repository":"org/app","revision":SHA}]}}
+        assert annotate_ci(view,reader)["pipelines"]["1"][0]["related_sessions"]==[{"session_id":"s"}]

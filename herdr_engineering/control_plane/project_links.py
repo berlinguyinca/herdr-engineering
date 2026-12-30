@@ -175,6 +175,10 @@ def _related_records(repo):
     """Index native sessions by the exact forge and revision advertised by the agent."""
     sessions = defaultdict(dict)
     for record in repo.list_sessions():
+        persisted = record.get("repository_id")
+        if (isinstance(persisted, str) and persisted.count("/") >= 2 and "://" not in persisted
+                and not record.get("forge_host") and _origin(persisted.split("/", 1)[0])):
+            record = {**record, "repository_id": "https://" + persisted}
         identity = _identity(record)
         commit = _commit({"commit_sha": record.get("commit_sha")})
         session_id = record.get("session_id")
