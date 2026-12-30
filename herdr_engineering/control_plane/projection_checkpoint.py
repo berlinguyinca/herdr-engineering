@@ -35,10 +35,10 @@ PROJECTION_SCHEMA_VERSION = 4
 # NO_STATE_CHANGE: candidate comparisons are read-only fork views. Tool classification and process discovery run outside replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
+# NO_STATE_CHANGE: approval class changes live in dedicated SQL storage outside fabric event replay.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
 # NO_STATE_CHANGE: watcher permissions are stored separately and never enter the journal replay.
 # NO_STATE_CHANGE: Removing a CLI snapshot publisher changes no ingested event format or replay code.
-# NO_STATE_CHANGE: approval class changes live in dedicated SQL storage outside fabric event replay.
 # NO_STATE_CHANGE: calendar deadline and drill-down reads do not alter the stored session projection.
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: the standalone snapshot helper and unused worker step are outside projection checkpoints.
