@@ -32,11 +32,14 @@ def target(*, limit=3, price=1):
     )
 
 
-def test_parallel_cap_survives_new_clients_and_replays(database):
+@pytest.mark.parametrize(
+    "limit,price,allowed,reason", [(3, 1, 3, "cap_exhausted"), (10, 4, 2, "outside_policy")]
+)
+def test_parallel_cap_survives_new_clients_and_replays(database, limit, price, allowed, reason):
     _, conn, run = database
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
     dsn = f"postgresql://t@/postgres?host={socket}"
-    rule = target()
+    rule = target(limit=limit, price=price)
 
     async def attempt(n):
         client = await asyncpg.connect(
@@ -51,11 +54,13 @@ def test_parallel_cap_survives_new_clients_and_replays(database):
         return await asyncio.gather(*(attempt(i) for i in range(8)))
 
     results = run(race())
-    assert sum(r.admitted for r in results) == 3
-    assert {r.reason for r in results if not r.admitted} == {"cap_exhausted"}
+    assert sum(r.admitted for r in results) == allowed
+    assert {r.reason for r in results if not r.admitted} == {reason}
     assert not any(r.admitted for r in run(race()))
-    assert run(conn.fetchval("SELECT count(*) FROM watcher_attempt")) == 3
-    assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == 1
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_attempt")) == allowed
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_escalation")) == int(
+        reason == "cap_exhausted"
+    )
 
 
 def test_stop_revokes_existing_authority_and_release_never_restores_it(database):
@@ -118,11 +123,11 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
 
     load_into(repo, source)
     assert isinstance(repo._durable_history, PostgresHistory if checkpoints else PostgresSource)
-    owner, operator, viewer = (secrets.token_hex(32) for _ in range(3))
+    owner, operator, viewer, ingest = (secrets.token_hex(32) for _ in range(4))
     owner_id = "key:" + hashlib.sha256(owner.encode()).hexdigest()[:12]
     server = ControlPlaneServer(
         repo,
-        api_keys={owner: "operator", operator: "operator", viewer: "viewer"},
+        api_keys={owner: "operator", operator: "operator", viewer: "viewer", ingest: "ingest"},
         watcher_stop_owner=owner_id,
         port=0,
     )
@@ -148,7 +153,19 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
         assert call(viewer, {"stopped": True})[0] == 403
         if not checkpoints:
             source._run(source._conn.close())
-        assert call(operator, {"stopped": True})[1]["stopped"] is True
+        assert call(ingest)[0] == 403
+        url = f"http://127.0.0.1:{server.port}/api/v1/events/stream"
+        with (
+            urlopen(Request(url, headers={"X-API-Key": ingest}), timeout=4) as private,
+            urlopen(Request(url, headers={"X-API-Key": viewer}), timeout=4) as public,
+        ):
+            for stream in (private, public):
+                assert b"StreamConnected" in stream.readline()
+                stream.readline()
+            assert call(operator, {"stopped": True})[1]["stopped"] is True
+            repo.record_event("session", "public", "SessionStarted", {"status": "running"})
+            assert b"WatcherAdmissionChanged" in public.readline()
+            assert b"SessionStarted" in private.readline()
         assert call(operator, {"stopped": False, "generation": 1})[0] == 403
         assert call(owner, {"stopped": False, "generation": 0})[0] == 409
         assert call(owner, {"stopped": False, "generation": 1})[1]["generation"] == 2

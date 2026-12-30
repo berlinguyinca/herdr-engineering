@@ -6050,6 +6050,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         # ------------------------------------------------------------ SSE
         def _sse_readable(self, event) -> bool:
             """Artifact events reach only subscribers who may read that artifact (same rule as the per-entity stream)."""
+            if isinstance(event, dict) and event.get("entity_type") == "watcher_control":
+                from .watcher_admission import can_view
+                return can_view(self, server)
             if isinstance(event, dict) and event.get("entity_type") == "decision_inbox":
                 from .decision_routes import operator as decision_operator
                 return decision_operator(self, server)

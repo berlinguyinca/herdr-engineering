@@ -271,15 +271,19 @@ class WatcherGate:
                     )
 
 
+def can_view(handler, server):
+    return (
+        bool(server._keys)
+        and len(handler.headers.get_all("X-API-Key") or []) == 1
+        and handler._role() in {"viewer", "operator"}
+    )
+
+
 def route_stop(handler, server, parts):
     """The switch controls only admission consumers. It never sends shell or scheduler commands."""
     if parts != ["stop"] or "?" in handler.path:
         return handler._deny(404, "not found")
-    if (
-        not server._keys
-        or len(handler.headers.get_all("X-API-Key") or []) != 1
-        or handler._role() not in {"viewer", "operator"}
-    ):
+    if not can_view(handler, server):
         return handler._deny(403, "authenticated viewer required")
     source = server.repo._durable_history
     from .bridge import PostgresSource
