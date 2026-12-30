@@ -535,7 +535,10 @@ export function mountOverview(container, client, { freshness = () => null, workC
     if (states.activity?.error) return true;
     if (!states.activity?.loaded) return Boolean(weeklyAbort || states.weekly?.loaded);
     const previous = new Set(records(data.events).map(eventKey).filter(Boolean));
-    return (previous.size > 0 || events.length > 0) && !records(events).some(e=>previous.has(eventKey(e)));
+    // Filtering may leave successive pages empty even as sessions finish.
+    // Reuse the activity poll and cap these reconciliations at one per five minutes.
+    if (!previous.size && !events.length) return Date.now() >= emptyFeedRecheckAt;
+    return !records(events).some(e=>previous.has(eventKey(e)));
   }
   const terminalEvents = new Set();
   const pendingEvents = new Set();
@@ -630,7 +633,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
   });
   // Refresh on a terminal transition or preference change. Use existing session
   // polls to retry failed history reads without adding a background timer.
-  let weeklyAbort=null, weeklyPending=false, retryHistoryAt=Infinity;
+  let weeklyAbort=null, weeklyPending=false, retryHistoryAt=Infinity, emptyFeedRecheckAt=Infinity;
   async function loadWeekly(windowChanged=false) {
     if(disposed || !states.sessions?.loaded || !workCenter || typeof client.weeklyEvents!=='function')return;
     clearTimeout(baselineTimer);baselineTimer=null;
@@ -640,6 +643,7 @@ export function mountOverview(container, client, { freshness = () => null, workC
     weeklyAbort=controller;
     weeklyPending=false;
     pendingEvents.clear();
+    emptyFeedRecheckAt=Date.now()+300000;
     retryHistoryAt=Infinity;
     states.weekly={loaded:false,error:states.weekly?.error || false};
     const timeout=setTimeout(()=>controller.abort(),15000);

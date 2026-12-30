@@ -377,3 +377,19 @@ test('a delayed initial feed with unrelated events reconciles once after history
  await page.clock.runFor(15000);
  assert.equal(calls,2);
 }));
+
+test('continuously empty activity pages recheck weekly history on a bounded schedule',async()=>withPage(async(page,base)=>{
+ let calls=0;
+ await boot(page,base,'/overview',withFlag((p,url)=>{
+  if(p===WEEKLY){calls++;return weeklyBody();}
+  if(p==='/api/v1/activity')return {events:[]};
+  return rawHandler(p,url);
+ }));
+ await until(async()=>/history from/.test(await page.locator(card).innerText()),'first history');
+ await page.clock.runFor(120000);
+ assert.equal(calls,1);
+ await page.clock.runFor(190000);
+ await until(()=>calls===2,'bounded empty-page reconciliation',2500);
+ await page.clock.runFor(10000);
+ assert.equal(calls,2);
+}));
