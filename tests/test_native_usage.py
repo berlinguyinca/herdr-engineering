@@ -275,3 +275,11 @@ def test_concurrent_new_publishers_cannot_replace_another_owner(tmp_path):
         successes = [v for v in pool.map(publish, [f"owner{i}" for i in range(6)]) if v]
     assert successes == [json.loads(path.read_text())["owner"]]
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(
+    "alias", ["Work private-id", "private-id-key", "Garden account", "Account GARDEN"]
+)
+def test_labels_do_not_embed_private_identifiers(alias):
+    with pytest.raises(ValueError):
+        account_report(ControlPlaneRepo(), [dict(RULE, account=alias)], PRICES)

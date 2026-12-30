@@ -107,7 +107,10 @@ def publish_report(path: Path, owner: str, accounts: list[dict]) -> None:
         raise ValueError("Expected an owner-only directory")
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Another report publication is active") from exc
         if not os.path.samestat(parent, os.fstat(fd)):
             raise ValueError("Report directory changed")
         _publish_locked(path, owner, accounts)
@@ -188,7 +191,7 @@ def _sources(scopes: list[dict]) -> tuple[dict, dict]:
         output[label] = row
         by_scope[identity] = label
     identifiers = {value.casefold() for key in by_scope for value in (key[0], key[2])}
-    if any(name.casefold() in identifiers for pair in output for name in pair):
+    if any(ident in name.casefold() for pair in output for name in pair for ident in identifiers):
         raise ValueError("Choose a public alias")
     return by_scope, output
 
