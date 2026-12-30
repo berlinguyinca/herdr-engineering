@@ -173,3 +173,49 @@ def test_non_string_host_cannot_break_the_board():
         "two": None,
         "three": "new",
     }
+
+
+def test_budget_lookup_tolerates_malformed_linked_host(planning):  # noqa: F811
+    read, conn, run, repo = planning
+    run(
+        conn.execute(
+            "INSERT INTO console_session_link(tenant_id,project_id,session_id) VALUES ('dev-fleet','agar','s1')"
+        )
+    )
+    repo.upsert_session("s1", host_id=["bad"], status="running")
+    status, result = read("boards")
+    assert status == 200 and result["budget"]["available"]
+    assert result["coordination"]["items"][0]["host_id"] is None
+
+
+def test_registry_takes_precedence_over_colliding_lineage_id():
+    from herdr_engineering.control_plane.console_boards import coordination
+
+    repo = ControlPlaneRepo()
+    registry = HandoffRegistry(repo)
+    for sid in ("one", "two"):
+        repo.upsert_session(sid, status="working")
+    registry.create(
+        {
+            "handoff_id": "same",
+            "source_session_id": "one",
+            "source_harness": "pi",
+            "target_harness": "codex",
+            "goal": "test",
+        },
+        {"kind": "operator", "id": "local", "authenticated_by": "api_key"},
+    )
+    lineage = [
+        {
+            "handoff_id": "same",
+            "state": "failed",
+            "updated_at": "2099-01-01T00:00:00Z",
+            "source": {"session_id": "two"},
+            "target": {},
+        }
+    ]
+    rows = coordination(repo, registry, repo._now(), lineage)["items"]
+    assert {r["session_id"]: r["handoff"] for r in rows} == {
+        "one": {"id": "same", "state": "sent", "role": "source"},
+        "two": None,
+    }

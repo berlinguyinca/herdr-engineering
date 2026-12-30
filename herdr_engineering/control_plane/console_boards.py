@@ -5,7 +5,6 @@ from __future__ import annotations
 import heapq
 import math
 from datetime import UTC, datetime
-from itertools import chain
 
 from .project_planning import _stamp
 from .projection_history import DurableHistoryUnavailable
@@ -104,7 +103,7 @@ def coordination(repo, registry, now, lineage=()):
         )
         rows = [
             _session(
-                repo._present_host_id({**s, "host_id": _text(s.get("host_id"))}),
+                repo._present_host_id(dict(s)),
                 now,
                 repo._events.get(("session", s["session_id"]), ()),
             )
@@ -112,7 +111,7 @@ def coordination(repo, registry, now, lineage=()):
         ]
         by_session = {r["session_id"]: r for r in rows if r["session_id"] is not None}
         latest = {}
-        for row in chain(registry._rows.values(), lineage):
+        for row in registry._with(lineage).values():
             if not _text(row["handoff_id"]):
                 continue
             for role in ("source", "target"):

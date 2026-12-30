@@ -636,7 +636,9 @@ class ControlPlaneRepo:
         return self._host_aliases.get(host_id, host_id)
 
     def _present_host_id(self, record):
-        if record and record.get("host_id") in self._host_aliases:
+        if record and record.get("host_id") is not None and not isinstance(record["host_id"], str):
+            record["host_id"] = None
+        elif record and record.get("host_id") in self._host_aliases:
             record["host_id"] = self._host_aliases[record["host_id"]]
         return record
 
