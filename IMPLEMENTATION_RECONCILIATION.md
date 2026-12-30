@@ -56,10 +56,10 @@ EXTERNAL authority retained. Stale/unavailable is shown, never inferred success.
 Tern (InferWeave) owns inference via `https://llm.metabolomics.us`. HerdR
 Engineering does not schedule models/GPUs. EXTERNAL.
 
-### 2.5 No second agent/mission orchestrator
-Pi Engineering owns missions/workers/lifecycle. `mission_activity_feed.py` and
-`control_plane/mission_activity.py` only **consume** Pi's mission activity into a
-read model. EXTERNAL authority.
+### 2.5 Execution ownership
+Pi Engineering owns worker scheduling, execution and repair. HerdR links
+sessions to projects and milestones using explicit identifiers. Workspace
+events describe the terminal environment and cannot close project work.
 
 ### 2.6 No second review engine
 Plannotator owns review semantics. `browser.py` `PlannotatorAdapter` preserves
@@ -139,7 +139,7 @@ preflight, rollback. `lock/upstreams.yaml` populated. **EXISTING**.
 | Change | Owning repository | Implemented where |
 |---|---|---|
 | Base fleet transport | Herdr | `herdr_adapter.py` (adapter only) |
-| Mission/worker lifecycle | Pi Engineering | `mission_activity_feed.py`, `control_plane/mission_activity.py` (consumer only) |
+| Worker lifecycle | Pi Engineering | Session status and activity are observations |
 | Spec/issue workflow | AutoSpec | no adapter module (the unwired `pi_autospec.py` was removed) |
 | Model/GPU routing | Tern | config points to `https://llm.metabolomics.us` |
 | CI execution | Woodpecker/Pileated | `ci.py` (adapter only) |
