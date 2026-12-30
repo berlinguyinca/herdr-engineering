@@ -74,7 +74,7 @@ def get(server, path, key="v1"):
 @pytest.fixture
 def server():
     records = [rec("m1", "alpha-facts", SECRET_TEXT), rec("m2", "beta-facts"), rec("m3", "herdr-global"),
-               rec("m4", "rakazo-facts"), rec("m5", "personal-notes"), rec("m6", "alpha-retired-child"), rec("m7", "alpha-facts", "a separate fact")]
+               rec("m4", "rakazo-facts"), rec("m5", "personal-notes"), rec("m6", "alpha-mission-m-1"), rec("m7", "alpha-facts", "a separate fact")]
     s = start(FakeAdapter(records), {key_id("v1"): {"projects": ["alpha"], "scopes": ["global"]},
                                      key_id("v2"): {"projects": "*", "scopes": ["global", "infra"]},
                                      key_id("ing"): {"projects": "*", "scopes": ["global"]}})

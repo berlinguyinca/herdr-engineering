@@ -248,7 +248,7 @@ def test_selected_auth_failure_never_becomes_not_found(setup, route):
 def test_explicit_subscope_cannot_reach_cli_even_with_a_readable_project(setup,route):
     build,calls,_=setup
     code,_=build(lambda argv: pytest.fail("unsupported scope reached CLI"))(
-        [route],{"q":"x","scope":"project:release","project":"canary"})
+        [route],{"q":"x","scope":"mission:release","project":"canary"})
     assert code==400 and calls==[]
 
 
