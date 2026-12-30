@@ -94,7 +94,7 @@ class PrivateMuseRegistry(HandoffRegistry):
         if snapshot is not None:
             repo.import_state(snapshot)
         super().__init__(repo, now=now)
-        self._pending = set()
+        self._pending = {}
 
     def create(self, body, actor):
         with self.repo._event_lock:
@@ -190,26 +190,42 @@ class Router:
         }
         status["goal"] = "Private dispatch"
         status["provenance"] = {"request_fingerprint": fingerprint}
+        reservation = (key, source_event, sent_ms, fingerprint, sender, recipient)
         with registry.repo._event_lock:
             if name in registry._pending:
+                if registry._pending[name] != reservation:
+                    registry._pending[name] = None
+                    raise ValueError("conflicting dispatch replay")
                 return False
-            existing = registry.get(name) is not None
-            registry._pending.add(name)
+            existing = registry.get(name) is not None or bool(
+                registry.repo._events.get(("handoff", name))
+            )
+            registry._pending[name] = reservation
         try:
-            # Only an identical retry or conflicting replay may resolve an
-            # existing registration. Never supersede an attempt on collision.
-            if not await self.send(
+            fresh = await self.send(
                 key, source_event, sent_ms, request_fingerprint=fingerprint, replay_only=existing
-            ):
-                return False
+            )
+        except BaseException:
             with registry.repo._event_lock:
-                # This caller owns the pending slot through the finally block.
-                row, duplicate = HandoffRegistry.create(registry, status, actor)
+                registry._pending.pop(name, None)
+            raise
+        with registry.repo._event_lock:
+            conflicted = registry._pending.pop(name) is None
+            if not conflicted:
+                if not fresh:
+                    return False
+                row, duplicate = registry.create(status, actor)
                 if duplicate:
                     return False
-        finally:
-            with registry.repo._event_lock:
-                registry._pending.discard(name)
+        if conflicted:
+            async with self._write():
+                head = await self._head(key)
+                if head and head["attempt"] == key.attempt:
+                    await self.conn.execute(
+                        "UPDATE console_router_attempt SET conflicted=true" + WHERE, *key.key
+                    )
+                    await self._visibility(head["decision_id"], None)
+            raise ValueError("conflicting dispatch replay")
         async with self._write():
             current = await self._current(key)
             if (
@@ -284,6 +300,8 @@ class Router:
                     locked["sent_ms"],
                     int(now.timestamp() * 1000),
                 )
+                or row.get("provenance") != {"request_fingerprint": locked["request_fingerprint"]}
+                or stream[0]["payload"].get("provenance") != row["provenance"]
                 or binding_id != locked["registry_fingerprint"]
                 or row["source"].get("agent_id") != key.sender
                 or row["target"].get("agent_id") != key.recipient

@@ -692,6 +692,7 @@ def test_registry_replay_requires_complete_history(decisions, fault):  # noqa: F
         "actor",
         "queued_time",
         "claimed_time",
+        "provenance",
         "queued_future",
         "claimed_past",
     ],
@@ -735,6 +736,10 @@ def test_untrusted_muse_receipts_withdraw_an_existing_escalation(decisions, faul
     elif fault in ("queued_future", "claimed_past"):
         saved["events"]["handoff|" + name][int(fault == "claimed_past")]["source_timestamp"] = (
             "2099-01-01T00:00:00Z" if fault == "queued_future" else "1999-01-01T00:00:00Z"
+        )
+    elif fault == "provenance":
+        saved["events"]["handoff|" + name][0]["payload"]["provenance"]["request_fingerprint"] = (
+            "0" * 64
         )
     elif fault == "actor":
         last["payload"]["actor"] = "incorrect"
@@ -784,7 +789,8 @@ def test_invalid_muse_registration_never_supersedes_pending_work(decisions):  # 
     )
 
 
-def test_muse_registration_collision_preserves_overdue_attempt(decisions):  # noqa: F811
+@pytest.mark.parametrize("partial", [False, True])
+def test_muse_registration_collision_preserves_overdue_attempt(decisions, partial):  # noqa: F811
     _, call, conn, run = decisions
     actor = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
     principals = {"sender": "sender", "worker": "worker"}
@@ -796,6 +802,48 @@ def test_muse_registration_collision_preserves_overdue_attempt(decisions):  # no
     run(router.dispatch_muse(first, "first", now - 120000, registry, request, actor, principals))
     run(router.sync_muse(first, registry, allowed=True, authorized_ms=now, principals=principals))
     registry.create({**request, "handoff_id": router.handoff_id(second)}, actor)
+    if partial:
+        registry.transition(router.handoff_id(second), "claimed", actor)
+        snapshot = registry.repo.export_state()
+        del snapshot["events"]["handoff|" + router.handoff_id(second)][0]
+        registry = PrivateMuseRegistry(snapshot=snapshot)
     assert not run(router.dispatch_muse(second, "next", now, registry, request, actor, principals))
     assert call("/count")[1]["count"] == 1
     assert run(conn.fetchval("SELECT max(attempt) FROM console_router_attempt")) == 1
+
+
+def test_conflicting_concurrent_registrations_cannot_authorize_delivery(decisions):  # noqa: F811
+    import asyncio
+
+    import asyncpg
+
+    _, _, conn, run = decisions
+    registry = PrivateMuseRegistry()
+    key = attempt("muse")
+    now = int(time.time() * 1000)
+
+    async def concurrent():
+        socket = await conn.fetchval("SHOW unix_socket_directories")
+        other = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+        try:
+
+            async def submit(db, goal):
+                return await Router(db).dispatch_muse(
+                    key,
+                    "first",
+                    now,
+                    registry,
+                    {"source_harness": "pi", "target_harness": "codex", "goal": goal},
+                    {"kind": "operator", "id": "sender", "authenticated_by": "api_key"},
+                    {"sender": "sender", "worker": "worker"},
+                )
+
+            return await asyncio.gather(
+                submit(conn, "one"), submit(other, "two"), return_exceptions=True
+            )
+        finally:
+            await other.close()
+
+    results = run(concurrent())
+    assert True not in results and any(isinstance(e, ValueError) for e in results)
+    assert run(conn.fetchval("SELECT conflicted FROM console_router_attempt")) is True
