@@ -268,3 +268,14 @@ def test_only_session_relationships_are_published():
     repo.upsert_session("exact", repository_id="github.com/org/frontend", commit_sha=SHA)
     row=annotate_ci(snapshot(),repo)["pipelines"]["org/frontend"][0]
     assert {k:v for k,v in row.items() if k.startswith("related_")} == {"related_sessions":[{"session_id":"exact"}]}
+
+
+def test_gitlab_run_links_require_the_same_nested_repository_and_commit():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    identity = "gitlab.com/group/nested/app"
+    repo.upsert_session("gitlab", repository_id=identity, commit_sha=SHA)
+    for path, valid in [(f"commit/{SHA}",True),("merge_requests/9",True),(f"commit/{'b'*40}",False)]:
+        row={"provider_repo_id":9,"forge_url":f"https://{identity}/-/{path}","revision":SHA}
+        view={"repos":[{"id":9,"repository_id":identity}],"pipelines":{"9":[row]}}
+        assert bool(annotate_ci(view,repo)["pipelines"]["9"][0]["related_sessions"])==valid
