@@ -317,6 +317,7 @@ async def annotation_scenario(rig: Rig, pool, tmp_path) -> None:
     listed = rig.ok("artifact_annotations", artifact_id=rig.aid)
     assert [(a["annotation_id"], a["body"]) for a in listed["annotations"]] == [(ident, "reword line 3")]
     assert "x.org" not in json.dumps(listed).lower()
+    assert "listed-user" not in json.dumps(listed)
     ticket = rig.commit(v1, [{"name": "doc.md", "op": "put", "text": edit(BASE_DOC, 3, "reworded")}])
     await rig.cycle()
     mine = rig.result(ticket)["version_id"]
