@@ -10,7 +10,6 @@ Primary navigation should converge on:
 
 - **Fleet** — machines, connection/health/capabilities;
 - **Sessions** — agents and CURRENT/TIMELINE/SUMMARY/RELATED;
-- **Missions** — semantic Pi/AutoSpec grouping and candidates;
 - **Previews** — dev services/browser evidence;
 - **Tests** — local/worktree test tree/history;
 - **CI** — pipelines/queues/runners;
@@ -21,11 +20,11 @@ Avoid duplicating the same session list in unrelated plugin pages. Existing plug
 
 ## Shared context bar
 
-Where space allows, show machine → repository → worktree/branch → session/mission, with direct navigation. On phone, collapse progressively while retaining identity and attention state.
+Where space allows, show machine → repository → worktree/branch → session, with direct navigation. On phone, collapse progressively while retaining identity and attention state.
 
 ## Search/goto
 
-Provide cross-surface search/goto by machine, repo, issue/mission, session, worktree, branch, test, CI run and artifact. Search results navigate to canonical owning views.
+Provide cross-surface search/goto by machine, repo, issue, session, worktree, branch, test, CI run and artifact. Search results navigate to canonical owning views.
 
 ## Performance
 
