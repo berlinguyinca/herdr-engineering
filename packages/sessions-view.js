@@ -123,7 +123,7 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     const all=entries(), selected=selectSessions(all,state);
     state.page=Math.min(state.page,Math.max(0,Math.ceil(selected.length/pageSize)-1));
     el('error').textContent=sessionError;
-    const signature=JSON.stringify([state,sessions,loaded,!!sessionError,all.map(e=>e.tab)]);
+    const signature=JSON.stringify([state,sessions,handoffs,loaded,!!sessionError,all.map(e=>e.tab)]);
     if(signature===lastSignature)return;
     lastSignature=signature;
     const focused=document.activeElement;
@@ -148,7 +148,16 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
       const live=state.tab==='current'&&loaded?all.filter(e=>e.tab==='current'&&(!state.host||e.host===state.host)):[];
       const model=lineageModel(live,handoffs.edges,handoffs.nodes);
       const sig=JSON.stringify({...model,t0:Math.floor(model.t0/60000),t1:Math.floor(model.t1/60000)});
-      if(sig!==lineageSig){lineageSig=sig;renderLineage(el('lineage'),model);}
+      if(sig!==lineageSig){
+        lineageSig=sig;
+        const chart=el('lineage');
+        const agent=chart.contains(focused) ? focused.dataset.lineageAgent : null;
+        renderLineage(chart,model);
+        if(agent){
+          const link=[...chart.querySelectorAll('[data-lineage-agent]')].find(a=>a.dataset.lineageAgent===agent);
+          (link || el('search')).focus({preventScroll:true});
+        }
+      }
     }
     const noModel=loaded && selected.length>0 && !selected.some(e=>text(e.record.model));
     el('result').textContent=loaded ? `${selected.length} matching ${state.tab} agents${visible.length?` · Showing ${state.page*pageSize+1}–${state.page*pageSize+visible.length}`:''}${noModel?' · None of these agents report which model they use':''}` : '';

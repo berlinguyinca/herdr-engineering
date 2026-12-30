@@ -100,3 +100,24 @@ test("real dashboard shows communication history, links, redaction and distinct 
       }),
     );
 });
+
+test("a late handoff adds its arrow and preserves keyboard focus", async ({ page }) => {
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => { resume = resolve; });
+  await page.route("**/api/v1/handoffs/tree", async route => {
+    await ready;
+    await route.continue();
+  });
+  try {
+    await page.goto("/#/herd");
+    const sender = page.locator('[data-lineage-agent="sender"]');
+    await sender.focus({timeout: 5000});
+    await expect(sender).toBeFocused();
+    await expect(page.locator(".al-handoff")).toHaveCount(0);
+    resume();
+    await expect(page.locator(".al-handoff")).toHaveCount(1);
+    await expect(sender).toBeFocused();
+  } finally {
+    resume();
+  }
+});
