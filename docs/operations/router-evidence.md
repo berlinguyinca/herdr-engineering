@@ -19,7 +19,8 @@ transaction.
    creating another attempt. For Muse, `dispatch_muse` commits the dispatch
    before registering the handoff. The host adapter owns actual delivery.
 2. Call `sync_muse` with the current authorized registry and trusted principal
-   map. For AGAR, call `record` with the directed handoff state or the work
+   map and the grant check time as `authorized_ms` in UTC milliseconds.
+   For AGAR, call `record` with the directed handoff state or the work
    history state and the authenticated recipient. Scheduled counts as
    accepted. Reads, arbitrary messages, a wake and a claim do not. Use
    `autospec` only for execution receipts tied to the same worker and attempt.

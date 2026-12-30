@@ -149,12 +149,22 @@ class Router:
             )
         return True
 
-    async def sync_muse(self, key, registry, *, allowed, principals=None):
+    async def sync_muse(self, key, registry, *, allowed, authorized_ms: int, principals=None):
         """Read an authoritative local registry, never a caller-supplied history."""
         async with self._write():
             locked = await self._current(key)
             binding = locked
-            stamp = int((await self.conn.fetchval("SELECT clock_timestamp()")).timestamp() * 1000)
+            now = await self.conn.fetchval("SELECT clock_timestamp()")
+            stamp = _time(authorized_ms, now)
+            prior = locked["checked_ms"]
+            if (
+                allowed is True
+                and prior is not None
+                and (stamp < prior or (stamp == prior and not locked["visible_until"]))
+            ):
+                raise ValueError("outdated authorization")
+            if allowed is not True or stamp + TTL_MS <= int(now.timestamp() * 1000):
+                return await self._refresh(key, locked, False, stamp)
             with registry.repo._event_lock:
                 row = registry.get(self.handoff_id(key)) if allowed is True else None
                 events = [
@@ -321,8 +331,7 @@ class Router:
         async with self._write():
             row = await self._current(key)
             _time(occurred_ms, await self.conn.fetchval("SELECT clock_timestamp()"))
-            if occurred_ms < row["sent_ms"] or source_event == row["source_event"]:
-                raise ValueError("receipt does not follow dispatch")
+            dispatch_collision = source_event == row["source_event"]
             prev = await self.conn.fetchrow(
                 "SELECT state,occurred_ms FROM console_router_receipt"
                 + WHERE
@@ -330,7 +339,11 @@ class Router:
                 *key.key,
                 source_event,
             )
-            if prev:
+            if dispatch_collision:
+                await self.conn.execute(
+                    "UPDATE console_router_attempt SET conflicted=true" + WHERE, *key.key
+                )
+            elif prev:
                 if (prev["state"], prev["occurred_ms"]) == (state, occurred_ms):
                     return False
                 await self.conn.execute(
@@ -341,6 +354,8 @@ class Router:
                     source_event,
                 )
             else:
+                if occurred_ms < row["sent_ms"]:
+                    raise ValueError("receipt does not follow dispatch")
                 await self.conn.execute(
                     """INSERT INTO console_router_receipt
                   (tenant,path,dispatch,attempt,source_event,state,occurred_ms) VALUES($1,$2,$3,$4,$5,$6,$7)""",
@@ -350,7 +365,7 @@ class Router:
                     occurred_ms,
                 )
             await self._visibility(row["decision_id"], None)
-        if prev:
+        if dispatch_collision or prev:
             raise ValueError("conflicting evidence")
         return True
 

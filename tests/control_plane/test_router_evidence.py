@@ -150,10 +150,10 @@ def test_muse_registry_evidence_requires_an_exact_worker_and_attempt(decisions):
         )
     )
     registry.transition(name, "claimed", actor)
-    run(router.sync_muse(key, registry, allowed=True))
+    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
     assert run(router.read(key, allowed=True))["state"] == "sent"
     registry.transition(name, "accepted", actor)
-    run(router.sync_muse(key, registry, allowed=True))
+    run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))
     assert run(router.read(key, allowed=True))["state"] == "accepted"
 
 
@@ -172,7 +172,15 @@ def test_muse_send_commits_before_registry_and_correlates_api_principals(decisio
     assert server.handoffs.get(registry_id)["state"] == "queued"
     server.handoffs.transition(registry_id, "claimed", target)
     server.handoffs.transition(registry_id, "accepted", target)
-    run(router.sync_muse(key, server.handoffs, allowed=True, principals=binding))
+    run(
+        router.sync_muse(
+            key,
+            server.handoffs,
+            allowed=True,
+            authorized_ms=int(time.time() * 1000),
+            principals=binding,
+        )
+    )
     assert run(router.read(key, allowed=True))["state"] == "accepted"
     assert "private" not in str(run(router.read(key, allowed=True)))
 
@@ -252,7 +260,12 @@ def test_registry_replay_uses_the_same_event_clock(decisions):  # noqa: F811
     registry.transition(name, "claimed", {**sender, "id": "worker"})
     registry.transition(name, "accepted", {**sender, "id": "worker"})
     for view in (registry, HandoffRegistry(server.repo)):
-        assert run(router.sync_muse(key, view, allowed=True))["state"] == "accepted"
+        assert (
+            run(router.sync_muse(key, view, allowed=True, authorized_ms=int(time.time() * 1000)))[
+                "state"
+            ]
+            == "accepted"
+        )
     assert run(conn.fetchval("SELECT count(*) FROM console_router_receipt")) == 1
 
 
@@ -278,7 +291,14 @@ def test_muse_never_redelivers_existing_registry_entries(decisions):  # noqa: F8
             {"sender": "sender", "worker": "worker"},
         )
     )
-    assert run(router.sync_muse(key, server.handoffs, allowed=True))["state"] == "unknown"
+    assert (
+        run(
+            router.sync_muse(
+                key, server.handoffs, allowed=True, authorized_ms=int(time.time() * 1000)
+            )
+        )["state"]
+        == "unknown"
+    )
 
 
 def test_resolution_waiting_on_a_row_lock_rechecks_expiration(decisions):  # noqa: F811
@@ -341,7 +361,7 @@ def test_changed_muse_request_invalidates_original_dispatch(decisions):  # noqa:
     actor = {"id": "sender", "authenticated_by": "api_key", "kind": "operator"}
     principals = {"sender": "sender", "worker": "worker"}
     assert run(router.dispatch_muse(key, "new", sent, server.handoffs, body, actor, principals))
-    run(router.sync_muse(key, server.handoffs, allowed=True))
+    run(router.sync_muse(key, server.handoffs, allowed=True, authorized_ms=int(time.time() * 1000)))
     with pytest.raises(ValueError):
         run(
             router.dispatch_muse(
@@ -373,7 +393,12 @@ def test_bad_late_actor_does_not_commit_earlier_receipts(decisions):  # noqa: F8
     registry.transition(name, "claimed", actor)
     registry.transition(name, "accepted", actor)
     registry.transition(name, "in_progress", {**actor, "id": "other"})
-    assert run(router.sync_muse(key, registry, allowed=True))["state"] == "unknown"
+    assert (
+        run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))[
+            "state"
+        ]
+        == "unknown"
+    )
     assert run(conn.fetchval("SELECT count(*) FROM console_router_receipt")) == 0
 
 
@@ -404,8 +429,20 @@ def test_older_registry_cannot_refresh_visible_receipts(decisions):  # noqa: F81
     earlier.import_state(registry.repo.export_state())
     assert HandoffRegistry(earlier).get(name)["state"] == "claimed"
     registry.transition(name, "accepted", actor)
-    assert run(router.sync_muse(key, registry, allowed=True))["state"] == "accepted"
-    assert run(router.sync_muse(key, HandoffRegistry(earlier), allowed=True))["state"] == "unknown"
+    assert (
+        run(router.sync_muse(key, registry, allowed=True, authorized_ms=int(time.time() * 1000)))[
+            "state"
+        ]
+        == "accepted"
+    )
+    assert (
+        run(
+            router.sync_muse(
+                key, HandoffRegistry(earlier), allowed=True, authorized_ms=int(time.time() * 1000)
+            )
+        )["state"]
+        == "unknown"
+    )
     assert call("/dispatches")[1]["items"] == []
 
 
@@ -415,9 +452,44 @@ def test_generic_writer_cannot_restore_rejected_muse_binding(decisions):  # noqa
     router = Router(conn)
     now = int(time.time() * 1000)
     run(router.send(key, "unbound", now - 120000))
-    run(router.sync_muse(key, server.handoffs, allowed=True))
+    run(router.sync_muse(key, server.handoffs, allowed=True, authorized_ms=int(time.time() * 1000)))
     with pytest.raises(PermissionError):
         run(router.refresh(key, allowed=True, as_of_ms=int(time.time() * 1000)))
     with pytest.raises(PermissionError):
         run(router.record(key, "x", "accepted", now, actor=key.recipient))
     assert call("/dispatches")[1]["items"] == []
+
+
+def test_muse_cannot_renew_after_a_later_revocation(decisions):  # noqa: F811
+    server, _, conn, run = decisions
+    key = attempt("muse")
+    router = Router(conn)
+    actor = {"kind": "operator", "id": "sender", "authenticated_by": "api_key"}
+    stamp = int(time.time() * 1000)
+    assert run(
+        router.dispatch_muse(
+            key,
+            "dispatch",
+            stamp - 90000,
+            server.handoffs,
+            {"source_harness": "pi", "target_harness": "codex", "goal": "work"},
+            actor,
+            {"sender": "sender", "worker": "worker"},
+        )
+    )
+    run(router.refresh(key, allowed=False, as_of_ms=stamp))
+    with pytest.raises(ValueError, match="outdated"):
+        run(router.sync_muse(key, server.handoffs, allowed=True, authorized_ms=stamp - 1000))
+
+
+def test_dispatch_source_id_cannot_double_as_a_receipt(decisions):  # noqa: F811
+    _, call, conn, run = decisions
+    key = attempt()
+    router = Router(conn)
+    stamp = int(time.time() * 1000)
+    run(router.send(key, "dispatch", stamp - 120000))
+    run(router.refresh(key, allowed=True, as_of_ms=stamp))
+    with pytest.raises(ValueError):
+        run(router.record(key, "dispatch", "accepted", stamp, actor=key.recipient))
+    assert run(router.read(key, allowed=True))["state"] == "unknown"
+    assert call("/count")[1]["count"] == 0
