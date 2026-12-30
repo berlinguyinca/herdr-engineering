@@ -275,3 +275,15 @@ def test_escaped_session_components_do_not_merge(world):
     assert sorted(e["work_id"] for e in rows) == sorted([
         "session:a%2Fb", "session:a/b", "session:a%252Fb", "session:a%2Fb/c"
     ])
+
+
+def test_paging_large_encoded_identifiers(world):
+    repo, clock, get = world
+    clock.at("2026-11-03T09:00:00+00:00")
+    for suffix in ("a", "b"):
+        repo.upsert_session("/%" * 125 + suffix, host_id="h")
+    _, first = get(WEEK + "&limit=1")
+    assert 0 < len(first["next_cursor"]) <= 600
+    status, second = get(WEEK + "&limit=1&after=" + first["next_cursor"])
+    assert status == 200 and second["next_cursor"] is None
+    assert second["events"][0]["work_id"] != first["events"][0]["work_id"]

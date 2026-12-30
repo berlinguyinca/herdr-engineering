@@ -60,3 +60,9 @@ test('host and session components cannot collide with literal separators', () =>
   const rows = report(agent('a/b',{host_id:null}),agent('b',{host_id:'a'}),agent('a%2Fb',{host_id:null}),agent('c',{host_id:'a/b'}));
   assert.deepEqual(rows.map(r=>r.work_id),['session:a%2Fb','session:a/b','session:a%252Fb','session:a%2Fb/c']);
 });
+
+test('raw identities retain spaces in links, storage and deduplication',()=>{
+ const rows=report(agent('s'),agent(' s'),agent('s',{host_id:'h '}),agent('x',{host_id:' h'}));
+ assert.deepEqual(rows.map(r=>r.work_id),['session:h/s','session:h/%20s','session:h%20/s','session:%20h/x']);
+ assert.equal(rows[1].links[0].href,'#/herd/session/%20s');
+});

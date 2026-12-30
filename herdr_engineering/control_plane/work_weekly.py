@@ -14,6 +14,7 @@ So ``complete`` is always false today; the horizon tells the reader how far back
 from __future__ import annotations
 
 import base64
+import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
@@ -139,11 +140,12 @@ def _canonical(repo) -> tuple[list[dict], datetime | None]:
 
 
 def _key(item: dict) -> tuple[int, str, str]:
-    return item["_us"], item["work_id"], item["kind"]
+    # A fixed-size tie breaker keeps cursors bounded even for long escaped IDs.
+    return item["_us"], hashlib.sha256(item["work_id"].encode()).hexdigest(), item["kind"]
 
 
 def _cursor(item: dict) -> str:
-    raw = "\x1f".join((str(item["_us"]), item["work_id"], item["kind"]))
+    raw = "\x1f".join(map(str, _key(item)))
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
@@ -152,7 +154,7 @@ def _decode_cursor(raw: object) -> tuple[int, str, str]:
         if not isinstance(raw, str) or not 1 <= len(raw) <= 600 or not re.fullmatch(r"[A-Za-z0-9_-]+", raw):
             raise ValueError
         parts = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode().split("\x1f")
-        if len(parts) != 3:
+        if len(parts) != 3 or not re.fullmatch("[a-f0-9]{64}", parts[1]):
             raise ValueError
         return int(parts[0]), parts[1], parts[2]
     except (ValueError, UnicodeError):
