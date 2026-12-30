@@ -331,6 +331,7 @@ class PolicyClass:
     resumed_at: float | None = None
     prior_grants: tuple[_Grant, ...] = ()
     rejected_proposal: bool = False
+    unknown_suspension: bool = False
     suspensions: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
@@ -362,6 +363,8 @@ class PolicyClass:
             or self.revision < 0
         ):
             raise PolicyClassError("revision must be a non-negative integer")
+        if self.unknown_suspension and self.state != STATE_REVOKED:
+            raise PolicyClassError("unresolved suspension requires revoked state")
         if self.rejected_proposal and self.state != STATE_REVOKED:
             raise PolicyClassError("a rejected proposal cannot grant authority")
         if not isinstance(self.prior_grants, tuple) or len(self.prior_grants) != self.revision:
@@ -794,6 +797,7 @@ def transition(policy: PolicyClass, state: str, *, actor: str, at: float) -> Pol
             revoked_at=at,
             revoked_by=actor,
             rejected_proposal=policy.state == STATE_PROPOSED,
+            unknown_suspension=policy.state == STATE_SUSPENDED and policy.suspended_at is None,
         )
     # Resume from suspended: the window and the ceiling the class was created (or last widened) with.
     return dataclasses.replace(
@@ -1354,6 +1358,7 @@ def _digest(
             if policy is not None and (
                 policy.state == STATE_PROPOSED
                 or policy.rejected_proposal
+                or policy.unknown_suspension
                 or (policy.state == STATE_SUSPENDED and policy.suspended_at is None)
                 or (policy.state == STATE_REVOKED and policy.revoked_at is None)
                 or any(start <= r.at < end for start, end in policy.suspensions)

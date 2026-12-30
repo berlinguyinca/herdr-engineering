@@ -1711,3 +1711,12 @@ def test_paged_audit_combines_charges_before_recommending_changes():
     assert any("exceeded" in reason for reason in report["anomalies"])
     with pytest.raises(pc.PolicyClassError, match="order"):
         pc.audit_digest_pages([[{**row, "at": T0 + 1}], [row]])
+
+
+def test_unknown_suspension_start_cannot_be_lost_on_revocation():
+    policy = make(state=pc.STATE_SUSPENDED)
+    revoked = pc.transition(policy, pc.STATE_REVOKED, actor="operator", at=T0 + 10)
+    action = request()
+    row = pc.audit_record(pc.evaluate([cls()], action, at=T0, spend=charges()), action)
+    with pytest.raises(pc.PolicyClassError, match="inactive"):
+        pc.audit_digest([row], classes=[revoked])
