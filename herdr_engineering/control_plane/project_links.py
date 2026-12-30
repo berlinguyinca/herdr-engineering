@@ -127,13 +127,15 @@ def _identities(record, *, inventory=None):
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
     # Resolve the origin before interpreting any relative web link. A nested
     # namespace may contain dots and must not supply a competing hostname.
-    anchors, fallback = set(), set()
+    anchors, fallback, transports = set(), set(), set()
     for field in fields:
         raw = record.get(field)
         if not isinstance(raw, str):
             continue
         absolute = canonical_repository(_forge_link(raw, None))
         if absolute:
+            if "://" in raw or raw.startswith("//") or "@" in raw:
+                transports.add(absolute)
             if field in {"clone_url","repository_id"} or "://" in raw or raw.startswith("//") or "@" in raw:
                 anchors.add(absolute)
             else:
@@ -145,6 +147,8 @@ def _identities(record, *, inventory=None):
         relative = canonical_repository("https://" + host + "/" + path.lstrip("/"))
         if relative:
             anchors.add(relative)
+    if transports:
+        anchors = transports
     anchor = inventory or (next(iter(anchors)) if len(anchors) == 1 else None)
     if anchor and not host:
         host = anchor.split("/",1)[0]
@@ -152,6 +156,10 @@ def _identities(record, *, inventory=None):
         value = record.get(field)
         if isinstance(value,str) and value.strip().startswith("/"):
             value = _forge_link(value,host,anchor)
+        elif (field == "repository_id" and host and transports and isinstance(value, str)
+              and "://" not in value and "@" not in value
+              and canonical_repository("https://" + host + "/" + value.strip()) in transports):
+            value = "https://" + host + "/" + value.strip()
         elif field.endswith("_url"):
             value = _forge_link(value, host, anchor)
         elif field == "repository" and host and isinstance(value,str) and not value.startswith("/"):

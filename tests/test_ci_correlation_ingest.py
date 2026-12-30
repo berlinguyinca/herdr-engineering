@@ -280,3 +280,10 @@ def test_absolute_clone_disambiguates_repeated_internal_forge_namespace():
     IngestService(repo).ingest(event("session", "s", {"forge_host": "git", "repository_id": "git/sub/app",
                               "clone_url": "https://git/git/sub/app.git", "commit_sha": SHA}))
     assert repo.get_session("s")["repository_id"] == "git/git/sub/app"
+    view = ci_view()
+    view["repos"][0] = {"id": 1, "forge_host": "git", "repository_id": "git/sub/app",
+                        "clone_url": "https://git/git/sub/app.git"}
+    view["pipelines"]["1"][0]["repository"] = "git/sub/app"
+    result = annotate_ci(view, repo)
+    assert result["repos"][0]["repository_id"] == "git/git/sub/app"
+    assert result["pipelines"]["1"][0]["related_sessions"] == [{"session_id": "s"}]
