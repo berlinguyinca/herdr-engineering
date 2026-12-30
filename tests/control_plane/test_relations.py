@@ -683,3 +683,24 @@ def test_relative_link_with_same_namespace_as_host_links_in_both_directions():
     for kind, key, group in [("session", "s", "agents"), ("pr", "p", "pr")]:
         assert _ids(relations.related(repo, kind, key), "ci") == {"7:1"}
         assert _ids(relations.related(repo, "ci", "7:1"), group) == {key}
+
+
+def test_internal_session_origin_disambiguates_bare_review_before_ci_observation():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="forge/org/app")
+    repo.upsert_review("r", session_id="s", repository="org/app", pull_request_number=7)
+    repo.upsert_pull_request("p", repository="github.com/org/app", number=7)
+    assert not _ids(relations.related(repo, "review", "r"), "pr")
+    assert not _ids(relations.related(repo, "pr", "p"), "review")
+
+
+def test_explicit_id_disambiguates_repeated_dotted_host_in_relative_url():
+    run = relations._run_context(
+        {
+            "repository": "forge.test/org/app",
+            "repository_id": "forge.test/forge.test/org/app",
+            "forge_host": "forge.test",
+            "forge_url": "forge.test/org/app/pull/7",
+        }
+    )
+    assert not run.get("repository_identity_conflict")

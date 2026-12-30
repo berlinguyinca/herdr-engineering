@@ -150,7 +150,13 @@ def _run_context(row):
         path = row.get("repository")
         if (
             isinstance(path, str)
-            and not project_links.canonical_repository(path)
+            and (
+                not project_links.canonical_repository(path)
+                or (
+                    qualified
+                    and qualified == project_links.canonical_repository(f"https://{host}/{path}")
+                )
+            )
             and (url == path.strip("/") or url.startswith(path.strip("/") + "/"))
         ):
             url = f"https://{host}/{url}"
@@ -266,7 +272,7 @@ def _pull_context(row):
     return pull
 
 
-def _repo_match(session, row):
+def _session_reference(session):
     persisted = session.get("repository_id")
     if (
         isinstance(persisted, str)
@@ -275,7 +281,11 @@ def _repo_match(session, row):
         and not project_links.canonical_repository(persisted)
     ):
         session = {**session, "repository_id": "https://" + persisted}
-    identity = project_links._identity(session)
+    return session.get("repository_id")
+
+
+def _repo_match(session, row):
+    identity = project_links._identity({**session, "repository_id": _session_reference(session)})
     sha = project_links._commit({"commit_sha": session.get("commit_sha")})
     return bool(
         identity
@@ -354,7 +364,14 @@ def related(repo, kind, entity_id, *, now_llm=True):
         origins = defaultdict(set)
         missing = set(partial) - ({"ci"} if ambiguous_runs else set())
         for record in [*sessions, *reviews, *pulls, *runs, *ambiguous_runs]:
-            ref = pr_trail._key(record.get("repository_id") or record.get("repository"))
+            ref = pr_trail._key(
+                (
+                    _session_reference(record)
+                    if "session_id" in record and record.get("repository_id")
+                    else record.get("repository_id")
+                )
+                or record.get("repository")
+            )
             if ref and ref[0]:
                 origins[ref[1]].add(ref[0])
 
