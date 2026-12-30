@@ -465,3 +465,15 @@ def test_host_case_and_default_port_do_not_turn_an_origin_into_a_namespace():
         view=snapshot()
         view["repos"][0].update(forge_host="github.com",repository=origin+"/org/frontend",clone_url=None,forge_url=None)
         assert annotate_ci(view,records())["repos"][0]["repository_id"]=="github.com/org/frontend"
+
+
+def test_unresolved_absolute_origin_never_inherits_inventory():
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/frontend", commit_sha=SHA)
+    for bad in ("https://gitlab.com/org", "https://gitlab.com/", "//gitlab.com", "https://[broken"):
+        view = snapshot()
+        view["pipelines"]["org/frontend"][0]["forge_url"] = bad
+        run = annotate_ci(view, repo)["pipelines"]["org/frontend"][0]
+        assert not run["related_sessions"] and run["repository_identity_conflict"]

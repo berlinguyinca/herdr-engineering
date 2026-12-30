@@ -169,6 +169,8 @@ def _identities(record, *, inventory=None):
         identity = canonical_repository(value, forge_host=host)
         if identity:
             result.add(identity)
+        elif value not in (None, "") and (host or not isinstance(value, str) or "://" in value or value.startswith("//")):
+            return {None}
     if host is not None and result:
         if not isinstance(host, str) or any(r.split("/",1)[0] != host.lower().rstrip(".") for r in result):
             # Preserve an explicit contradiction rather than reinterpreting
