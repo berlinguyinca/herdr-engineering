@@ -59,101 +59,8 @@ def test_health_reports_deployment_context(server):
     assert h["source"] == "memory"
     assert h["version"] == __version__
     assert h["commit"] == "dev"
-    assert "missions" in h and "timestamp" in h
-
-
-def test_missions_roundtrip(server):
-    c, repo = server
-    mid = repo.create_mission("Dynamic Aliases")
-    status, _, body = c.get("/api/v1/missions")
-    assert status == 200
-    data = json.loads(body)
-    assert [m["mission_id"] for m in data["missions"]] == [mid]
-    # detail
-    status, _, body = c.get(f"/api/v1/missions/{mid}")
-    assert json.loads(body)["title"] == "Dynamic Aliases"
-
-
-def test_mission_not_found_404(server):
-    c, _ = server
-    status, _, _ = c.get("/api/v1/missions/mission_nope")
-    assert status == 404
-
-
-def test_mission_delivery_routes(server):
-    c, repo = server
-    mid = repo.create_mission("Delivery routes")
-    repo.upsert_test_run("tr1", mission_id=mid, status="passed",
-                         passed=3, failed=0, total=3, kind="test")
-    repo.upsert_test_run("tr2", mission_id=mid, status="passed",
-                         passed=1, failed=0, total=1, kind="test")
-    repo.upsert_test_run("build1", mission_id=mid, status="ok", kind="build")
-    # a run belonging to a different mission must not leak into this one's lists
-    repo.upsert_test_run("other", mission_id="MSN-other", status="failed",
-                         failed=1, total=1, kind="test")
-    repo.upsert_review("rv1", mission_id=mid, reviewer="codex",
-                       status="completed", verdict="approved")
-    repo.upsert_pull_request("pr1", mission_id=mid, repository="acme/w",
-                             number=7, url="https://github.com/acme/w/pull/7",
-                             status="merged")
-    repo.upsert_pull_request("pr2", mission_id=mid, repository="acme/w",
-                             number=8, url="https://github.com/acme/w/pull/8",
-                             status="open")
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/tests")
-    tests = json.loads(body)["tests"]
-    assert [t["test_run_id"] for t in tests] == ["tr1", "tr2"]
-    assert all(t["mission_id"] == mid for t in tests)
-    # Counts must survive value-only redaction: the ``passed`` key is not a
-    # secret hint (key-name redaction would wrongly turn it into [REDACTED]).
-    assert tests[0]["passed"] == 3 and tests[0]["failed"] == 0
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/builds")
-    builds = json.loads(body)["builds"]
-    assert [b["test_run_id"] for b in builds] == ["build1"]
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/reviews")
-    reviews = json.loads(body)["reviews"]
-    assert [rv["review_id"] for rv in reviews] == ["rv1"]
-    assert reviews[0]["verdict"] == "approved"
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/pulls")
-    pulls = json.loads(body)["pulls"]
-    assert [p["pr_id"] for p in pulls] == ["pr1", "pr2"]
-    assert all(p["mission_id"] == mid for p in pulls)
-
-
-def test_mission_delivery_redaction_keeps_counts_but_scans_values(server):
-    c, repo = server
-    mid = repo.create_mission("Redaction")
-    repo.upsert_test_run("tr", mission_id=mid, status="failed",
-                         passed=4, failed=1, total=5,
-                         results=[{"name": "runner leaked token abc123xyz789"}])
-    repo.upsert_pull_request("pr", mission_id=mid, number=1, status="open",
-                             url="https://example.com/pr/1")
-    _, _, body = c.get(f"/api/v1/missions/{mid}/tests")
-    tests = json.loads(body)["tests"]
-    assert tests[0]["passed"] == 4 and tests[0]["failed"] == 1
-    # a leaked secret in a string value is redacted, a URL is preserved
-    assert "abc123xyz789" not in body.decode()
-    _, _, body = c.get(f"/api/v1/missions/{mid}/pulls")
-    assert json.loads(body)["pulls"][0]["url"] == "https://example.com/pr/1"
-
-
-def test_mission_delivery_routes_unknown_mission_404(server):
-    c, _ = server
-    for sub in ("tests", "builds", "reviews", "pulls"):
-        status, _, _ = c.get(f"/api/v1/missions/mission_nope/{sub}")
-        assert status == 404, sub
-
-
-def test_mission_delivery_routes_empty_for_known_mission(server):
-    c, repo = server
-    mid = repo.create_mission("No delivery records")
-    for sub in ("tests", "builds", "reviews", "pulls"):
-        status, _, body = c.get(f"/api/v1/missions/{mid}/{sub}")
-        assert status == 200, sub
-        assert json.loads(body)[sub] == [], sub
+    assert "sessions" in h and "timestamp" in h
+    assert h["capabilities"][:3] == ["ci_v1", "plannotator_reviews_v1", "github_v1"]
 
 
 def test_sessions_and_services(server):
@@ -363,10 +270,10 @@ def test_auth_required_when_key_set():
     svr.wait_until_ready()
     c = Client(svr.port)
     try:
-        status, _, _ = c.get("/api/v1/missions")   # health stays open (liveness only)
+        status, _, _ = c.get("/api/v1/sessions")   # health stays open (liveness only)
         assert status == 401
         req = urllib.request.Request(
-            f"http://127.0.0.1:{svr.port}/api/v1/missions",
+            f"http://127.0.0.1:{svr.port}/api/v1/sessions",
             headers={"X-API-Key": "sekret"})
         with urllib.request.urlopen(req) as r:
             assert r.status == 200

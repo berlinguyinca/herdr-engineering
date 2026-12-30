@@ -198,43 +198,6 @@ def test_a_pane_reference_resolves_to_the_newest_session_on_that_pane():
     assert _fabric_session(Repo(), "elsewhere") is None
 
 
-def test_mission_timeline_gains_task_items_and_survives_the_service_being_down(monkeypatch):
-    import io
-    from types import SimpleNamespace
-
-    from herdr_engineering.control_plane import api
-
-    class Repo:
-        def get_mission(self, k):
-            return {"mission_id": "m1", "mission_key": "m1"}
-
-        def list_sessions(self):
-            return [{"session_id": "herdr:b:s:1", "mission_id": "m1", "host_id": "b", "pane_id": "p1"},
-                    {"session_id": "herdr:b:s:2", "mission_id": "other", "host_id": "b", "pane_id": "p2"}]
-
-    sent = {}
-
-    def fake_open(req, timeout):
-        sent.update(url=req.full_url, body=json.loads(req.data))
-        return io.BytesIO(json.dumps({"activity": [{"updated_at": "2026-10-22T10:00:00+00:00", "status": "done",
-                                                    "agent": "lead", "direction": "received", "room": "r",
-                                                    "task_id": "t1"}]}).encode())
-
-    monkeypatch.setattr(api.urllib.request, "urlopen", fake_open)
-    server = SimpleNamespace(collab_operator_url="http://op")
-    base = [{"ts": "2026-10-22T09:00:00", "kind": "stage", "status": "active", "title": "s", "ref": None, "entity_id": "m1"}]
-    out = api._with_collab_tasks(server, Repo(), "m1", base)
-    assert [i["kind"] for i in out] == ["stage", "collab"] and out[1]["title"].startswith("@lead received a task in r")
-    assert sent["body"]["instance_ids"] == ["herdr:b:s:1", "pane:b:p1"] and sent["url"].endswith("/fleet/task-activity")
-
-    def boom(req, timeout):
-        raise OSError("down")
-
-    monkeypatch.setattr(api.urllib.request, "urlopen", boom)
-    assert api._with_collab_tasks(server, Repo(), "m1", base) == base
-    assert api._with_collab_tasks(SimpleNamespace(collab_operator_url=None), Repo(), "m1", base) == base
-
-
 def test_a_generated_name_with_an_all_digit_id_suffix_is_not_a_fleet_worker(w, monkeypatch):
     from herdr_engineering.control_plane import ids
     real = ids.new_id

@@ -27,7 +27,7 @@ test('Settings is always in the sidebar and lists every service with its state a
 
 test('a service the server does not advertise has no sidebar entry, and appears once it is advertised', async () => {
   await withPage(async (page, base) => {
-    await advertise(page, ['mission_activity_v1', 'ci_v1', 'github_v1']);
+    await advertise(page, ['ci_v1', 'github_v1']);
     await page.goto(`${base}/#/overview`);
     await links(page).filter({ hasText: 'Settings' }).waitFor({ timeout: 10000 });
     assert.ok(!(await links(page).allTextContents()).some((l) => l.startsWith('Collaboration')), 'Collaboration is hidden while off');

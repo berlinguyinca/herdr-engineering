@@ -4,7 +4,6 @@
   "/api/v1/hosts",
   "/api/v1/services",
   "/api/v1/activity?limit=50",
-  "/api/v1/missions",
   "/api/v1/analytics/models",
   "/api/v1/analytics/hosts",
   "/api/v1/analytics/tokens",

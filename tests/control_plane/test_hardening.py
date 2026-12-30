@@ -8,8 +8,8 @@ import pytest
 from herdr_engineering.control_plane.api import ControlPlaneServer
 from herdr_engineering.control_plane.redact import redact_payload, redact_text
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
-from herdr_engineering.version import __version__
 from herdr_engineering.control_plane.retention import apply_retention
+from herdr_engineering.version import __version__
 
 
 # ------------------------------------------------------------------ redaction
@@ -152,7 +152,7 @@ def test_unknown_key_unauthorized():
     svr.wait_until_ready()
     base = f"http://127.0.0.1:{svr.port}"
     try:
-        req = urllib.request.Request(f"{base}/api/v1/missions",
+        req = urllib.request.Request(f"{base}/api/v1/sessions",
                                      headers={"X-API-Key": "wrong"})
         with pytest.raises(urllib.error.HTTPError) as ei:
             urllib.request.urlopen(req)

@@ -1,10 +1,5 @@
 """WC-005b: list-level mission-outcomes summaries carry `prs: [{repository, number}]` (additive, read-only)."""
-import json
-import threading
-import urllib.error
-import urllib.request
 
-import pytest
 
 from herdr_engineering.control_plane.api import ControlPlaneServer
 from herdr_engineering.control_plane.mission_outcome import outcome_summaries, pr_refs_by_mission
@@ -48,33 +43,6 @@ def test_existing_fields_are_unchanged():
     repo, _ = _world()
     assert set(outcome_summaries(repo)["pi:MSN-1"]) == {
         "result", "final_stage", "inferred", "ended_at", "duration_s", "agent_count", "repository", "last_event", "prs"}
-
-
-def _get(server, key):
-    req = urllib.request.Request(f"http://127.0.0.1:{server.port}/api/v1/mission-outcomes", headers={"X-API-Key": key} if key else {})
-    try:
-        with urllib.request.urlopen(req, timeout=3) as r:
-            return r.status, json.load(r)
-    except urllib.error.HTTPError as e:
-        return e.code, None
-
-
-@pytest.fixture
-def served():
-    repo, server = _world()
-    threading.Thread(target=server.serve, daemon=True).start()
-    server.wait_until_ready()
-    yield server
-    server.shutdown()
-
-
-def test_http_returns_prs_and_keeps_auth_behaviour(served):
-    status, body = _get(served, "v1")
-    assert status == 200
-    assert body["outcomes"]["pi:MSN-1"]["prs"] == [{"repository": "org/app", "number": 10}, {"repository": "org/app", "number": 20}]
-    assert _get(served, None)[0] == 401
-    assert _get(served, "wrong")[0] == 401
-    assert _get(served, "ing")[0] == 200
 
 
 def test_g2_summaries_carry_no_issue_relationship_and_text_is_never_parsed():
@@ -132,11 +100,3 @@ def test_g3_failing_read_yields_empty_and_the_list_still_answers():
     repo.list_pull_requests = boom
     assert pr_refs_by_mission(repo) == {}
     assert "pi:MSN-1" in outcome_summaries(repo)
-
-
-def test_g3_http_envelope_adds_pr_refs_and_keeps_outcomes(served):
-    status, body = _get(served, "v1")
-    assert status == 200 and set(body) == {"outcomes", "pr_refs", "issue_refs"}
-    assert body["pr_refs"]["pi:MSN-1"] == [{"repository": "org/app", "number": 10}, {"repository": "org/app", "number": 20}]
-    assert body["issue_refs"] == {}   # G8: nothing Pi-linked here, so nothing is inferred
-    assert _get(served, None)[0] == 401

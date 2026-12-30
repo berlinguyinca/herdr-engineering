@@ -768,11 +768,11 @@ def test_collab_events_do_not_leak_into_legacy_event_surfaces(env):
 def test_legacy_endpoints_unchanged_with_collab_enabled(env):
     s, body = env.api.call("GET", "/api/v1/health", headers={"X-API-Key": "view-key"})
     assert s == 200 and body["status"] == "ok"
-    assert env.api.call("GET", "/api/v1/missions")[0] == 401  # legacy gate intact
-    s, _ = env.api.call("GET", "/api/v1/missions", headers={"X-API-Key": "view-key"})
+    assert env.api.call("GET", "/api/v1/sessions")[0] == 401  # legacy gate intact
+    s, _ = env.api.call("GET", "/api/v1/sessions", headers={"X-API-Key": "view-key"})
     assert s == 200
     # a collab bearer token is not a legacy credential
-    assert env.api.call("GET", "/api/v1/missions", user="alice")[0] == 401
+    assert env.api.call("GET", "/api/v1/sessions", user="alice")[0] == 401
 
 
 def test_hydrate_ignores_collab_streams_in_repo_import(env):
