@@ -194,3 +194,22 @@ def test_replays_preserve_number_types_and_current_digest_policy(decisions):
     server.decisions.schedule = schedule_from({"times": [off]})
     assert call("/digest")[1]["items"] == []
     assert call("/count")[1]["count"] == 2
+
+
+def test_private_context_never_prevents_public_summary_read(decisions):
+    server, call, _, _ = decisions
+    key = server.decisions.submit(draft(context={"control": "a\0b"}), source_ref="unusual")
+    assert call()[1]["items"][0]["decision_id"] == key
+    assert call(f"/{key}/resolve", {"resolution": "deny", "via": "tap"})[0] == 200
+
+
+def test_viewer_stream_skips_private_inbox_hints(decisions):
+    server, _, _, _ = decisions
+    key = next(k for k, role in server._keys.items() if role == "viewer")
+    url = f"http://127.0.0.1:{server.port}/api/v1/events/stream"
+    with urlopen(Request(url, headers={"X-API-Key": key}), timeout=4) as response:
+        assert b"StreamConnected" in response.readline()
+        response.readline()
+        server.decisions._changed()
+        server.repo.record_event("session", "public", "SessionStarted", {"status": "running"})
+        assert b"SessionStarted" in response.readline()

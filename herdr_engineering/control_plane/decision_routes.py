@@ -194,7 +194,7 @@ class DecisionService:
         now = await conn.fetchval("SELECT clock_timestamp()")
         urgent_only = mode == "digest" and not self.schedule.is_digest_time(now)
         rows = await conn.fetch(
-            """SELECT decision_id,created_at,urgent,snapshot::jsonb - 'context' AS snapshot,
+            """SELECT decision_id,created_at,urgent,snapshot,
             count(*) OVER () AS total"""
             + PENDING
             + """ AND (NOT $2::boolean OR (urgent AND $3::boolean))
