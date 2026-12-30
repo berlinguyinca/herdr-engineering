@@ -1056,11 +1056,11 @@ def test_explicit_caps_currencies_and_window_start():
 
 
 def test_audit_execution_time_and_lookup_failure():
-    def lookup(name, *, at):
+    def lookup(name, *, at, since):
         return {}[name, at]
 
     with pytest.raises(KeyError):
-        lookup("read-only-verify", at=T0 + 60)
+        lookup("read-only-verify", at=T0 + 60, since=T0)
     decision = pc.evaluate([cls()], request(), spend=lookup, at=T0 + 60)
     assert not decision.may_run_without_a_card
     assert pc.audit_record(decision, request())["at"] == T0 + 60
@@ -1212,10 +1212,11 @@ def test_database_failure_returns_to_the_card():
         conn = psycopg2.connect(dsn)
         conn.close()
 
-        def spend(name, *, at):
+        def spend(name, *, at, since):
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT sum(amount) FROM approval_spend WHERE name=%s AND stamp<=%s", (name, at)
+                    "SELECT sum(amount) FROM approval_spend WHERE name=%s AND stamp BETWEEN %s AND %s",
+                    (name, since, at),
                 )
                 return cur.fetchone()[0]
 
@@ -1332,3 +1333,14 @@ def test_underreported_reader_balance_blocks_even_small_charges_and_hides_headro
     assert not decision.may_run_without_a_card
     assert pc.class_view(policy, spend=6, at=T0)["remaining"] is None
     assert pc.class_view(policy, spend=7, at=T0)["remaining"] == 18
+
+
+def test_widened_window_requires_spend_covering_the_entire_interval():
+    policy = make(window=pc.TimeWindow(seconds=7200, started_at=T0))
+    assert not pc.evaluate(
+        [policy], request(estimated_cost=1), spend=charges(25), at=T0 + 4000
+    ).may_run_without_a_card
+
+
+def test_invalid_execution_time_sends_request_to_operator():
+    assert pc.evaluate([cls()], request(), spend=charges(), at=float("nan")).outcome == pc.FALLBACK

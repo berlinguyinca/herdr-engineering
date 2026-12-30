@@ -522,8 +522,12 @@ class SpendLedger:
         rows = self._entries.get(class_name)
         return None if not rows else max(r[0] for r in rows)
 
-    def spend_now(self, class_name: str, at: float) -> float:
+    def spend_now(self, class_name: str, *, at: float, since: float) -> float:
         """The shape ``evaluate`` calls: spend for one class at one instant."""
+        if since < at - self.window_seconds or (
+            self.started_at is not None and since < self.started_at
+        ):
+            raise PolicyClassError("spend history does not cover this policy window")
         return self.spend(class_name, at)
 
 
@@ -553,7 +557,7 @@ def evaluate(
     at: float | None = None,
     spend_caps: Mapping[str, float] | None = None,
 ) -> Decision:
-    """Decide one request against ``policies``. Pure: reads spend through ``spend(class_name, at=...)`` and writes
+    """Decide one request against ``policies``. Pure: reads spend through ``spend(class_name, at=..., since=...)`` and writes
     nothing.
 
     A class that matches on scope but cannot be priced is reported as a refusal carrying that class's name, so the
@@ -561,7 +565,10 @@ def evaluate(
     table (class name -> cap); a class absent from it is refused, because the cap that is enforced is the one the
     caller can prove.
     """
-    at = _instant(request.at if at is None else at, "at")
+    try:
+        at = _instant(request.at if at is None else at, "at")
+    except PolicyClassError:
+        return Decision(FALLBACK, None, ("execution time could not be verified",), None)
     refusals: list[tuple[str | None, str]] = []
     for policy in policies:
         if not isinstance(policy, PolicyClass):
@@ -599,7 +606,7 @@ def _ceiling_refusal(
             return "the caller has no spend cap on record for this class, so none can be enforced"
         cap = policy.ceiling.cap if spend_caps is None else spend_caps[policy.name]
         cap_value = min(policy.ceiling.cap, _amount(cap, "spend ceiling"))
-        spent = _amount(spend(policy.name, at=at), "recorded spend")
+        spent = _amount(spend(policy.name, at=at, since=policy.window.started_at), "recorded spend")
         if spent < policy.ceiling.spent_before:
             return "the spend reader is missing retained charges"
     except (
@@ -886,7 +893,9 @@ def class_view(
     active = policy.state == STATE_ACTIVE and at is not None and policy.window.covers(at)
     spend = _amount(spend, "recorded spend")
     remaining = (
-        None if not active or spend < policy.ceiling.spent_before else max(0.0, effective - spend)
+        None
+        if not active or spend < policy.ceiling.spent_before
+        else float(max(0, Fraction(str(effective)) - Fraction(str(spend))))
     )
     return {
         "name": policy.name,
