@@ -288,6 +288,8 @@ class SchedulerService:
                     raise RuntimeError("legacy reservation requires operator reconciliation")
                 if snapshot.get("owner_id") != principal:
                     raise PermissionError("reservation owner mismatch")
+                restored = self.scheduler.restored_request(snapshot)
+                snapshot = {**asdict(restored), "required_tags": sorted(restored.required_tags)}
                 normalized = {**asdict(request), "required_tags": sorted(request.required_tags)}
                 if snapshot != normalized:
                     raise ValueError("request_id conflict: placement constraints changed")
@@ -315,7 +317,13 @@ class SchedulerService:
             raise RuntimeError("global queue cap reached")
         if sum(row.get("owner_id") == request.owner_id for row in queued) >= self._owner_queue_limit:
             raise RuntimeError("owner queue cap reached")
-        if (request.project_id and sum(row.get("project_id") == request.project_id for row in queued)
+        def queued_project(snapshot):
+            try:
+                return self.scheduler.restored_request(snapshot).project_id
+            except RuntimeError:
+                return snapshot.get("project_id")
+
+        if (request.project_id and sum(queued_project(row) == request.project_id for row in queued)
                 >= self._project_queue_limit):
             raise RuntimeError("project queue cap reached")
 
