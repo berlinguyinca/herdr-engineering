@@ -130,7 +130,7 @@ def _live_processes() -> list[dict[str, Any]]:
     except Exception:
         return out
     keywords = ("pi -p", "pi -", "orchestrator/main.py", "herdr-eng",
-                "super-ws", "mission", "augur")
+                "super-ws", "augur")
     for row in rows[1:]:
         parts = row.split(None, 2)
         if len(parts) < 3:

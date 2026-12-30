@@ -1,6 +1,6 @@
 # CI and reviews in HerdR
 
-CI and Reviews are native navigation pages with the same outcome tabs, project grouping and detail treatment as Missions and Sessions. Overview contains compact summaries. Related links carry repository/revision or explicit mission/session references; a port or working-directory basename is never proof of association.
+CI and Reviews are native navigation pages with the same outcome tabs, project grouping and detail treatment as Sessions. Overview contains compact summaries. Related links carry repository/revision or explicit session references; a port or working-directory basename is never proof of association.
 
 ## Woodpecker
 
@@ -126,7 +126,7 @@ Publish structured JUnit reports using the [CI report upload guide](ci-test-repo
 
 Open **Run durations · histograms, project & language averages** on the CI page. It shows successful-run duration distributions and mean execution time by project and current primary repository language. Each group includes its sample count; **Chart data** provides all groups, exact histogram counts, mean, median and nearest-rank p95. Plots show the ten groups with the highest means. Small samples do not provide reliable tail estimates.
 
-Measurements run from provider start to finish, include setup/build/test/cache work, and exclude queued time. These are pipeline execution times, not compile-only benchmarks. Failed, canceled, skipped, active and invalid-duration runs are excluded from these successful-run statistics. Provider/repository/run identity removes duplicate observations. Repository, branch, period, search, mission and session filters apply across outcome tabs.
+Measurements run from provider start to finish, include setup/build/test/cache work, and exclude queued time. These are pipeline execution times, not compile-only benchmarks. Failed, canceled, skipped, active and invalid-duration runs are excluded from these successful-run statistics. Provider/repository/run identity removes duplicate observations. Repository, branch, period, search and session filters apply across outcome tabs.
 
 Language comes from explicit provider repository metadata or the existing cached GitHub primary-language discovery. It describes the repository today, not every build step or the language at a historical revision; missing metadata remains **Unknown**. Discovery stays in the background and CI handlers do not make per-repository GitHub requests. Statistics cover the displayed bounded observation window, with retention, stale, partial and memory-only warnings preserved; they do not claim complete historical coverage.
 
@@ -134,7 +134,7 @@ Language comes from explicit provider repository metadata or the existing cached
 
 The CI page starts with a project-by-time heatmap. Choose **Last 24 hours**, **Last 24 runs**, **7 days**, **14 days**, or **30 days**. Hourly history covers the exact trailing 24 hours split at UTC hour boundaries; edge hours can be partial. Daily windows include today. Last 24 runs means the latest 24 matching provider runs for each project, with no date cutoff; its columns are ordinal positions rather than shared dates.
 
-Default-branch builds are selected initially. Pull requests and All runs are explicit scopes; a PR targeting main is not silently counted as a main-branch push. The provider must report a default branch. Search, branch, route repository/mission/session context, and failures-only filtering remain explicit. Saved window/scope/search preferences and tree expansion survive navigation; a selected last-run cell stays pinned to its provider run when newer runs arrive.
+Default-branch builds are selected initially. Pull requests and All runs are explicit scopes; a PR targeting main is not silently counted as a main-branch push. The provider must report a default branch. Search, branch, repository and session context, and failures-only filtering remain explicit. Saved window/scope/search preferences and tree expansion survive navigation; a selected last-run cell stays pinned to its provider run when newer runs arrive.
 
 Green means successful completed runs without failures; red means failed runs without successes; amber means both. Active runs have a blue marker. Canceled, skipped and unknown outcomes remain distinct from pass/fail. Complete empty buckets represent no activity; incomplete buckets are marked with question marks or dashed coverage borders. Hover or focus a cell for exact counts and UTC boundaries, or open the accessible exact-count table. Coverage issues identify provider errors, incomplete inventory, pagination validation or safety limits.
 

@@ -13,7 +13,7 @@ Extend existing `scripts/install.sh`, existing lock/pinned install flow, `herdr-
 Exit: four locally supported harness smoke tests in isolated HOME fixtures, merge-preserving config tests, healthy/degraded statuses and one cross-harness canary.
 
 ## P03 — Lifecycle & handoffs
-Add recall-before-task and project-plan lookup via existing lifecycle; candidate capture from permitted explicit evidence; evidence-gated promotion; handoff package optional memory references, versioned schema and durable ack. Hook into existing event metadata and mission IDs. Retain Blackhole short-term contexts; do not publish hidden reasoning.
+Add recall-before-task and project-plan lookup via existing lifecycle; candidate capture from permitted explicit evidence; evidence-gated promotion; handoff package optional memory references, versioned schema and durable ack. Hook into existing event metadata and session IDs. Retain Blackhole short-term contexts; do not publish hidden reasoning.
 Exit: Host A Pi retain => Host B Claude recall => Codex/OpenCode recall and correction; auth isolation and offline handoff tested.
 
 ## P04 — Dashboard MVP

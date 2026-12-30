@@ -6,7 +6,7 @@ Make HerdR Engineering understand the engineering workflow semantically without 
 
 ## Ownership
 
-Pi Engineering remains mission/worker/DAG/policy/review/repair authority. AutoSpec remains spec/issue workflow authority. HerdR Engineering consumes typed lifecycle/state and offers navigation/actions back through documented interfaces.
+Pi Engineering manages workers, dependencies, policy, reviews and repairs. AutoSpec owns the specification and issue workflow. HerdR Engineering consumes typed lifecycle/state and offers navigation/actions back through documented interfaces.
 
 ## Pi Engineering integration requirements
 
@@ -24,7 +24,7 @@ HerdR Engineering should consume these semantic events and expose deep links to 
 
 ## AutoSpec correlation
 
-Correlate spec → issue → mission → worker/session → worktree → commit/PR/test/CI/review through stable identifiers. Do not infer issue ownership from branch names when an explicit identifier exists.
+Correlate spec → issue → worker/session → worktree → commit/PR/test/CI/review through stable identifiers. Leave ownership unknown when the integration provides no explicit issue identifier.
 
 ## Cross-repository changes
 
@@ -32,4 +32,4 @@ If Pi Engineering/AutoSpec lacks a needed event/endpoint, add the smallest compa
 
 ## Exit gate
 
-A real AutoSpec/Pi Engineering mission with multiple workers is represented correctly in HerdR: workers map to their native sessions/worktrees; mission/issue status comes from the owner; restarts/recovery do not create duplicate workers; and runtime migration/canary state remains visible but controlled by Pi Engineering.
+Verify an AutoSpec issue with several Pi workers. Each worker must link to its native session and worktree. Confirm that the issue status comes from its owner and recovery creates no duplicate workers. HerdR displays migration and canary state. Pi Engineering controls the rollout.

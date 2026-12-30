@@ -64,7 +64,7 @@ HerdR Engineering may correlate:
 
 - machine ID
 - Herdr session/workspace/tab/pane/agent IDs
-- Pi session/mission/worker IDs
+- Pi session and worker IDs
 - repository identity
 - branch/worktree identity
 - dev-service lease
@@ -194,7 +194,7 @@ HerdR Engineering does not reimplement CI scheduling.
 
 ## 11. Worktree comparison
 
-Many agents may work on the same repository concurrently, but each owns an isolated worktree/branch. Comparison groups those candidates by mission/issue and correlates:
+Many agents may work on the same repository concurrently, but each owns an isolated worktree/branch. Comparison groups those candidates by explicit issue and worker identity. It correlates the following evidence.
 
 - diff summary
 - test evidence

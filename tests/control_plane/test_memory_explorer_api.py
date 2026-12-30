@@ -20,7 +20,7 @@ SECRET_TEXT = "deploy token sk-abcdefghijklmnopqrstuvwxyz123456 for the fleet"
 
 def rec(mid, bank, text="a fact", **kw):
     return {"memory_id": mid, "bank_id": bank, "revision": 2, "kind": "fact", "status": "verified", "text": text,
-            "provenance": {"session_id": "sess-1", "mission_id": "m-1", "harness_id": "claude", "host_id": "bender",
+            "provenance": {"session_id": "sess-1", "unsupported_key": "old", "harness_id": "claude", "host_id": "bender",
                            "commit_sha": "abc123", "evidence_refs": ["handoff:h-9"], "secret_extra": "x"}, **kw}
 
 
@@ -74,7 +74,7 @@ def get(server, path, key="v1"):
 @pytest.fixture
 def server():
     records = [rec("m1", "alpha-facts", SECRET_TEXT), rec("m2", "beta-facts"), rec("m3", "herdr-global"),
-               rec("m4", "rakazo-facts"), rec("m5", "personal-notes"), rec("m6", "alpha-mission-m-1")]
+               rec("m4", "rakazo-facts"), rec("m5", "personal-notes"), rec("m6", "alpha-mission-m-1"), rec("m7", "alpha-facts", "a separate fact")]
     s = start(FakeAdapter(records), {key_id("v1"): {"projects": ["alpha"], "scopes": ["global"]},
                                      key_id("v2"): {"projects": "*", "scopes": ["global", "infra"]},
                                      key_id("ing"): {"projects": "*", "scopes": ["global"]}})
@@ -106,13 +106,13 @@ def test_unmapped_and_wrong_role_denied_by_default(server):
 def test_search_filters_to_authorized_banks_only(server):
     status, body = get(server, "/api/v1/memory/search?q=fact")
     assert status == 200
-    assert ids(body) == ["m1", "m3", "m6"]        # alpha project + mission + global; never beta, rakazo or personal
+    assert ids(body) == ["m1", "m3", "m7"]        # alpha project + global; never beta, rakazo or personal
     assert body["untrusted"] is True
 
 
 def test_star_viewer_still_cannot_reach_personal_banks(server):
     status, body = get(server, "/api/v1/memory/search?q=fact", key="v2")
-    assert ids(body) == ["m1", "m2", "m3", "m6"]
+    assert ids(body) == ["m1", "m2", "m3", "m7"]
 
 
 def test_forbidden_filters_do_not_leak(server):
@@ -135,7 +135,7 @@ def test_text_is_redacted_and_provenance_whitelisted(server):
     _, body = get(server, "/api/v1/memory/m1")
     memory = body["memory"]
     assert "sk-abcdefghij" not in json.dumps(body) and "[REDACTED]" in memory["text"]
-    assert "secret_extra" not in memory["provenance"]
+    assert "secret_extra" not in memory["provenance"] and "unsupported_key" not in memory["provenance"]
     assert memory["provenance"]["session_id"] == "sess-1" and memory["provenance"]["evidence_refs"] == ["handoff:h-9"]
     assert body["retrieval_history"]["state"] == "unknown" and body["retrieval_history"]["events"] == []
     assert memory["revisions"] is None                                         # CLI gave none: nothing invented

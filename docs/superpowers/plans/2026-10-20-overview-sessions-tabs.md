@@ -1,12 +1,14 @@
 # Current-work overview and lifecycle tabs
 
-Goal: make Overview and Sessions useful for current work, and place failed/closed/finished mission/session records in explicit counted tabs.
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-20-overview-sessions-tabs.md).
+
+Goal: make Overview and Sessions useful for current work, and place failed/closed/finished session records in explicit counted tabs.
 
 ## Contract
 
-Current, Failed and Finished tabs share lifecycle classification. Terminal status wins over stale activity; terminal stage refines generic active status. Missing or stale telemetry never means finished. Recorded nonterminal missions remain current/unconfirmed rather than being called finished. Exact source namespaces and record IDs remain independent.
+Current, Failed and Finished tabs share lifecycle classification. Terminal status wins over stale activity; terminal stage refines generic active status. Missing or stale telemetry never means finished. Recorded nonterminal records remain current/unconfirmed rather than being called finished. Exact source namespaces and record IDs remain independent.
 
-Overview summarizes current missions, sessions, services and hosts with actionable links, bounded meaningful activity and honest report freshness. Independent endpoint loading/failure must not blank healthy panels or fabricate zero counts. Counts link to the correct outcome/filter tabs.
+Overview summarizes current sessions, services and hosts with actionable links, bounded meaningful activity and honest report freshness. Independent endpoint loading/failure must not blank healthy panels or fabricate zero counts. Counts link to the correct outcome/filter tabs.
 
 Sessions use compact searchable paginated rows, explicit host/project context and last-reported status. Details retain inspection, full metadata and event history in disclosures; terminal sessions do not show steering forms. Encode IDs once and cancel in-flight detail reads on navigation.
 

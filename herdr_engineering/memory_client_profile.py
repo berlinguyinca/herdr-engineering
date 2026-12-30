@@ -205,7 +205,7 @@ def prepare_profile(source: Path | None, policy: dict, destination: Path, *, run
         rendered["timeout_seconds"] = config["timeout_seconds"]
     for project in sorted(selected):
         settings = projects[project]
-        item = {key: settings[key] for key in ("tenant", "mission_scopes") if key in settings}
+        item = {"tenant": settings["tenant"]} if "tenant" in settings else {}
         item["credentials"] = binding(settings)
         rendered["projects"][project] = item
     if scopes:

@@ -444,3 +444,21 @@ def test_budget_equality_at_currency_precision():
     )
     assert result.spend == 0.3
     assert result.over_budget is False
+
+
+def test_project_deadline_is_at_risk_after_the_target_without_guessing_completion():
+    for due in (None, NOW, NOW + DAY):
+        assert (
+            pt.rollup_project(
+                project=project(target_date=due), milestones=(), sessions=(), now=NOW
+            ).derived_status
+            == pt.ProjectStatus.ON_TRACK
+        )
+    report = pt.rollup_project(
+        project=project(target_date=NOW - DAY, status_override=pt.ProjectStatus.ON_TRACK),
+        milestones=(),
+        sessions=(),
+        now=NOW,
+    )
+    assert report.status == pt.ProjectStatus.ON_TRACK
+    assert report.derived_status == pt.ProjectStatus.AT_RISK

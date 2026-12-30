@@ -260,10 +260,10 @@ def propose(svc, run, tool, args):
     return svc._execute_gated(run, tool, args, 4000)
 
 
-def test_approved_mission_proposal_becomes_one_queued_delegation_with_lineage_and_a_notice():
+def test_approved_handoff_proposal_becomes_one_queued_delegation_with_lineage_and_a_notice():
     svc, run, _ = build()
-    grant(svc, run, "request_mission")
-    out = propose(svc, run, "request_mission", {"title": "Add health endpoint", "task": "do it", "target_system": "pi"})
+    grant(svc, run, "propose_handoff")
+    out = propose(svc, run, "propose_handoff", {"title": "Add health endpoint", "task": "do it", "target_system": "pi"})
     (x,) = svc.store.proposals.values()
     assert x.status == "awaiting_approval" and x.execution == "not_started" and "proposal" in out
     with pytest.raises(AssistantError, match="not been approved"):
@@ -273,10 +273,10 @@ def test_approved_mission_proposal_becomes_one_queued_delegation_with_lineage_an
     done = svc.execute_approved_proposal(x.proposal_id, tenant_id="t", user_id="key:u1", actor="key:u1")
     assert done.execution == "executed" and done.result_ref
     (d,) = svc.store.delegations.values()
-    assert d.kind == "mission" and d.status == "queued" and d.task == "do it" and d.target_system == "pi"
+    assert d.kind == "handoff" and d.status == "queued" and d.task == "do it" and d.target_system == "pi"
     assert d.correlation["proposal_id"] == x.proposal_id
     corr = svc.lineage_emit.call_args.args[1]
-    assert corr["tool_id"] == "request_mission" and corr["delegation_id"] == d.delegation_id
+    assert corr["tool_id"] == "propose_handoff" and corr["delegation_id"] == d.delegation_id
     assert corr["action_id"] == f"exec.{x.proposal_id}"
     assert any(n.key == f"proposal-executed:{x.proposal_id}" and n.external is False
                for n in svc.store.notifications.values())
@@ -299,10 +299,10 @@ def test_approved_branch_proposal_is_a_branch_delegation_and_writes_no_code():
 
 def test_proposals_that_are_rejected_expired_tampered_or_foreign_never_execute():
     svc, run, clock = build()
-    grant(svc, run, "request_mission")
-    propose(svc, run, "request_mission", {"title": "A", "task": "t1"})
-    propose(svc, run, "request_mission", {"title": "B", "task": "t2"})
-    propose(svc, run, "request_mission", {"title": "C", "task": "t3"})
+    grant(svc, run, "propose_handoff")
+    propose(svc, run, "propose_handoff", {"title": "A", "task": "t1"})
+    propose(svc, run, "propose_handoff", {"title": "B", "task": "t2"})
+    propose(svc, run, "propose_handoff", {"title": "C", "task": "t3"})
     a, b, c = sorted(svc.store.proposals.values(), key=lambda p: p.title)
     svc.decide_proposal(a.proposal_id, tenant_id="t", user_id="key:u1", decision="rejected", actor="key:u1")
     with pytest.raises(AssistantError):
@@ -322,8 +322,8 @@ def test_proposals_that_are_rejected_expired_tampered_or_foreign_never_execute()
 
 def test_the_requester_cannot_approve_its_own_proposal_and_so_nothing_runs():
     svc, run, _ = build()
-    grant(svc, run, "request_mission")
-    propose(svc, run, "request_mission", {"title": "A", "task": "t1"})
+    grant(svc, run, "propose_handoff")
+    propose(svc, run, "propose_handoff", {"title": "A", "task": "t1"})
     (x,) = svc.store.proposals.values()
     x.requested_by = "key:u1"
     with pytest.raises(AssistantForbidden, match="must differ"):
@@ -438,8 +438,8 @@ def test_http_auto_execute_can_be_switched_off_in_yaml_and_the_explicit_route_st
 def test_http_approved_proposal_is_executed_and_preview_has_no_side_effect(world):
     h, svc, _ = world
     aid, run = setup_assistant(h, "alice")
-    grant_via_service(svc, "alice", aid, "request_mission")
-    svc._execute_gated(svc.store.runs[run], "request_mission", {"title": "T", "task": "do the thing"}, 4000)
+    grant_via_service(svc, "alice", aid, "propose_handoff")
+    svc._execute_gated(svc.store.runs[run], "propose_handoff", {"title": "T", "task": "do the thing"}, 4000)
     (x,) = svc.store.proposals.values()
     st, pv = h.call("alice", "GET", f"/api/v1/assistant-proposals/{x.proposal_id}/preview")
     assert st == 200 and pv["dry_run"] and pv["payload_intact"] and not svc.store.delegations
@@ -448,7 +448,7 @@ def test_http_approved_proposal_is_executed_and_preview_has_no_side_effect(world
     st, out = h.call("boss", "POST", f"/api/v1/assistant-proposals/{x.proposal_id}/decision", {"decision": "approved"})
     assert st == 200 and out["execution"] == "executed" and out["result_ref"]
     dl = h.call("alice", "GET", "/api/v1/assistant-delegations")[1]["delegations"]
-    assert [d["kind"] for d in dl] == ["mission"]
+    assert [d["kind"] for d in dl] == ["handoff"]
     assert h.call("boss", "POST", f"/api/v1/assistant-proposals/{x.proposal_id}/execute", {})[0] == 200
     assert len(svc.store.delegations) == 1
 
@@ -517,11 +517,11 @@ def test_tenant_isolation_actions_approvals_proposals_notifications_memory_and_a
     a_acme, run_acme = setup_assistant(h, "alice")
     setup_assistant(h, "bea")
     grant_via_service(svc, "alice", a_acme, "request_review", "claude")
-    grant_via_service(svc, "alice", a_acme, "request_mission")
+    grant_via_service(svc, "alice", a_acme, "propose_handoff")
     st, out = h.call("alice", "POST", f"/api/v1/assistant-runs/{run_acme}/tool",
                      {"tool_id": "request_review", "scope": "claude", "idempotency_key": "iso", "payload": REVIEW})
     appr = out["approval_id"]
-    svc._execute_gated(svc.store.runs[run_acme], "request_mission", {"title": "T", "task": "t"}, 4000)
+    svc._execute_gated(svc.store.runs[run_acme], "propose_handoff", {"title": "T", "task": "t"}, 4000)
     (prop,) = svc.store.proposals.values()
     note, _ = svc.notify(tenant_id="acme", user_id=pid("alice"), key="n1", priority="normal", text="hello", link="#/x")
     st, mem = h.call("alice", "POST", f"/api/v1/assistants/{a_acme}/memory", {"content": "acme secret plan"})
@@ -665,8 +665,8 @@ def test_the_audit_store_being_down_stops_an_approved_action_before_its_side_eff
 
 def test_the_audit_store_being_down_stops_an_approved_proposal_before_it_is_handed_off():
     svc, run, _ = build()
-    grant(svc, run, "request_mission")
-    propose(svc, run, "request_mission", {"title": "A", "task": "t1"})
+    grant(svc, run, "propose_handoff")
+    propose(svc, run, "propose_handoff", {"title": "A", "task": "t1"})
     (x,) = svc.store.proposals.values()
     svc.decide_proposal(x.proposal_id, tenant_id="t", user_id="key:u1", decision="approved", actor="key:u1")
     svc.store.audit_sink = Mock(side_effect=OSError("event store unavailable"))
@@ -704,7 +704,7 @@ def test_real_lineage_node_and_delegation_edge_for_an_executed_review_and_an_exe
     svc.lineage_emit = svc.real_lineage                      # the emitter the API wired: real ingest, real graph
     aid, run = setup_assistant(h, "alice")
     grant_via_service(svc, "alice", aid, "request_review", "claude")
-    grant_via_service(svc, "alice", aid, "request_mission")
+    grant_via_service(svc, "alice", aid, "propose_handoff")
     st, out = h.call("alice", "POST", f"/api/v1/assistant-runs/{run}/tool",
                      {"tool_id": "request_review", "scope": "claude", "idempotency_key": "ln1", "payload": REVIEW})
     st, decided = h.call("boss", "POST", f"/api/v1/assistant-approvals/{out['approval_id']}/decision",
@@ -720,7 +720,7 @@ def test_real_lineage_node_and_delegation_edge_for_an_executed_review_and_an_exe
     edges = {(e["edge_type"], e["from_id"], e["to_id"]) for e in hood["edges"]}
     assert ("delegation", f"thread:assistant.{thread_id}", f"decision:assistant.{action_id}") in edges
     # a proposal: approved, executed, and the execution is its own node (id with an extra dot) on the same thread
-    svc._execute_gated(svc.store.runs[run], "request_mission", {"title": "T", "task": "do it"}, 4000)
+    svc._execute_gated(svc.store.runs[run], "propose_handoff", {"title": "T", "task": "do it"}, 4000)
     (prop,) = svc.store.proposals.values()
     st, done = h.call("boss", "POST", f"/api/v1/assistant-proposals/{prop.proposal_id}/decision",
                       {"decision": "approved"})
@@ -846,8 +846,8 @@ def test_f1_http_never_says_nothing_ran_when_the_effect_ran(world):
 
 def test_f1_proposal_hand_off_survives_a_failing_post_effect_audit_and_is_repaired():
     svc, run, _ = build()
-    grant(svc, run, "request_mission")
-    propose(svc, run, "request_mission", {"title": "A", "task": "t1"})
+    grant(svc, run, "propose_handoff")
+    propose(svc, run, "propose_handoff", {"title": "A", "task": "t1"})
     (x,) = svc.store.proposals.values()
     svc.decide_proposal(x.proposal_id, tenant_id="t", user_id="key:u1", decision="approved", actor="key:u1")
     real = sink_failing_on(svc, "assistant.proposal.executed")
@@ -862,8 +862,8 @@ def test_f1_proposal_hand_off_survives_a_failing_post_effect_audit_and_is_repair
 def test_f3_proposal_decision_returns_200_with_the_execution_problem_reported(world):
     h, svc, _ = world
     aid, run = setup_assistant(h, "alice")
-    grant_via_service(svc, "alice", aid, "request_mission")
-    svc._execute_gated(svc.store.runs[run], "request_mission", {"title": "T", "task": "do it"}, 4000)
+    grant_via_service(svc, "alice", aid, "propose_handoff")
+    svc._execute_gated(svc.store.runs[run], "propose_handoff", {"title": "T", "task": "do it"}, 4000)
     (x,) = svc.store.proposals.values()
     real = svc.execute_approved_proposal
     svc.execute_approved_proposal = Mock(side_effect=OSError("audit store down"))
@@ -966,8 +966,8 @@ def test_f6_concurrent_callers_write_one_executing_entry_and_one_effect():
 
 def test_f6_a_failing_audit_leaves_no_orphan_delegation_on_either_path():
     svc, run, _ = build()
-    grant(svc, run, "request_mission")
-    propose(svc, run, "request_mission", {"title": "A", "task": "t1"})
+    grant(svc, run, "propose_handoff")
+    propose(svc, run, "propose_handoff", {"title": "A", "task": "t1"})
     (x,) = svc.store.proposals.values()
     svc.decide_proposal(x.proposal_id, tenant_id="t", user_id="key:u1", decision="approved", actor="key:u1")
     sink_failing_on(svc, "assistant.delegation.created")
@@ -1023,3 +1023,19 @@ def test_f2_the_head_anchors_truncation_and_bad_key_files_stop_startup(tmp_path)
     short.write_bytes(b"tiny")
     with pytest.raises(ValueError, match="at least 16"):
         AssistantService(config=cfg(short))
+
+
+def test_blank_handoff_target_uses_the_pi_grant_before_authorization():
+    svc, run, _ = build()
+    grant(svc, run, "propose_handoff", "pi")
+    propose(svc, run, "propose_handoff", {"title": "Fix", "task": "Repair", "target_system": ""})
+    (proposal,) = svc.store.proposals.values()
+    assert proposal.payload["target_system"] == "pi"
+
+
+def test_tool_action_must_authorize_the_payload_handoff_destination():
+    svc, run, _ = build()
+    grant(svc, run, "propose_handoff", "claude")
+    with pytest.raises(AssistantError, match="destination"):
+        request(svc, run, "propose_handoff", {"title": "Fix", "task": "Repair"}, scope="claude")
+    assert not svc.store.proposals

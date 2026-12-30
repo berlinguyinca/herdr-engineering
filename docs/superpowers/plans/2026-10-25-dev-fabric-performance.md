@@ -1,5 +1,7 @@
 # Dev Fabric and HerdR Engineering Performance Implementation Plan
 
+> Archived proposal with retired references removed. [Original revision](https://github.com/berlinguyinca/herdr-engineering/blob/05d76ef0873353f9e682710dbe97644f44467d68/docs/superpowers/plans/2026-10-25-dev-fabric-performance.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make the dev fabric and HerdR Engineering runtime scale predictably as agent, service, reporter, and feature counts increase.
@@ -53,7 +55,6 @@
 ### Task 3: Add single-flight/cursor collection
 
 **Files:**
-- Modify: `herdr_engineering/mission_activity_feed.py`
 - Modify: `deploy/herdr-cp-feed-plugin/snapshot.js`
 - Modify: `herdr_engineering/service_metadata_feed.py` if compatible
 - Test: feed and snapshot tests

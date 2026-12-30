@@ -16,7 +16,7 @@ Implement a Woodpecker-compatible provider contract using `CIEvent`. Pileated ex
 - queue order/wait time where exposed;
 - runner inventory/state/labels/capacity where exposed;
 - commit/PR links;
-- correlation back to HerdR session/mission/worktree/test evidence when reliable.
+- correlation back to HerdR session, worktree and test evidence when reliable.
 
 ## Actions
 
@@ -27,7 +27,7 @@ When supported and authorized:
 - open provider UI;
 - create a “Debug with Pi” handoff containing revision, failing step, bounded log summary and artifact references.
 
-“Debug with Pi” starts/targets the owning Pi workflow through its API; it does not make HerdR the mission orchestrator.
+“Debug with Pi” sends the CI context to a verified Pi session. A delivery receipt confirms transport only.
 
 ## Freshness
 

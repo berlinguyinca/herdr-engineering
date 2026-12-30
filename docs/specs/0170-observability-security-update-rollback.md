@@ -6,7 +6,7 @@ Make the complete system diagnosable and safely operable before calling it produ
 
 ## Observability
 
-Use correlated IDs across machine/session/mission/worktree/dev lease/test/CI/artifact. Expose metrics/logs for:
+Use correlated IDs across machine/session/worktree/dev lease/test/CI/artifact. Expose metrics/logs for:
 
 - machine/API connectivity and reconnects;
 - plugin capability health;

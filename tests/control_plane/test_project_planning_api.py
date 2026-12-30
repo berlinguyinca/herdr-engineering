@@ -295,3 +295,39 @@ def test_reapplying_pipeline_seed_preserves_planning_changes_and_other_tenants(d
         )
         == 1
     )
+
+
+def test_calendar_includes_explicit_project_deadlines_and_unassigned_sessions(planning):
+    read, conn, run, repo = planning
+    run(
+        conn.execute("""
+        UPDATE console_project SET target_date='2026-09-01T00:00:00Z' WHERE project_id='agar';
+        UPDATE console_project SET target_date='2026-09-08T00:00:00Z' WHERE project_id='pi-engineering';
+        INSERT INTO console_project(tenant_id,project_id,name,target_date)
+            VALUES ('private','agar','other tenant','2026-09-02T00:00:00Z');
+        INSERT INTO console_session_link(tenant_id,project_id,session_id) VALUES ('dev-fleet','agar','session/one');
+        INSERT INTO console_milestone(tenant_id,project_id,milestone_id,title,due_at)
+            VALUES ('dev-fleet','agar','release','Release','2026-09-01T00:00:00Z');
+    """)
+    )
+    repo.upsert_session("session/one", host_id="host", pane_id="pane", status="blocked")
+    for group in ("week", "month"):
+        status, calendar = read(f"timeline?granularity={group}&start=2026-09-01&end=2026-09-08")
+        assert status == 200
+        assert [(r["kind"], r["project_id"], r["milestone_id"]) for r in calendar["entries"]] == [
+            ("project_deadline", "agar", None),
+            ("milestone", "agar", "release"),
+        ]
+        deadline = calendar["entries"][0]
+        assert deadline["at_risk"] and deadline["title"] != "other tenant"
+        assert deadline["bucket"].startswith("2026-08-31" if group == "week" else "2026-09-01")
+    status, detail = read("projects/agar")
+    assert status == 200
+    assert detail["unassigned_sessions"] == [
+        {
+            "session_id": "session/one",
+            "host_id": "host",
+            "pane_id": "pane",
+            "href": "#/herd/session/session%2Fone",
+        }
+    ]

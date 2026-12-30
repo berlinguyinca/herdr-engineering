@@ -722,7 +722,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       const mine = delegations.filter(d => d.assistant_id === a.assistant_id);
       el.innerHTML = `
         <div class="pa-row">
-          <input data-dtask placeholder="Task to delegate to a Pi mission" style="flex:1">
+          <input data-dtask placeholder="Task to delegate to Pi" style="flex:1">
           <button class="hd-btn hd-btn--sm" data-dcreate>Delegate</button>
         </div>
         <div style="margin-top:8px">${mine.length ? mine.map(d => `
@@ -786,6 +786,7 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       const group = (x) => x.execution === 'executed' ? 'executed'
         : x.status === 'awaiting_approval' ? 'pending' : x.status === 'approved' ? 'approved' : 'closed';
       const titles = { pending: 'Waiting for approval', approved: 'Approved, not yet run', executed: 'Executed', closed: 'Rejected, expired or failed' };
+      const canDelegate = x => ['propose_branch','propose_handoff'].includes(x.kind);
       const card = (x) => `
         <article class="pa-msg ${x.status === 'awaiting_approval' ? 'pa-approval' : ''}" aria-label="Proposal ${esc(x.title)}">
           <div><strong>${esc(x.title)}</strong> · <span class="pa-badge">${esc(x.kind)}</span> <span class="pa-badge">${esc(x.status)}</span>
@@ -795,13 +796,13 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
           ${x.execution_error ? `<div class="pa-muted">Failed: ${esc(x.execution_error)}</div>` : ''}
           <div class="pa-muted" data-preview="${esc(x.proposal_id)}" role="status" aria-live="polite"></div>
           <div class="pa-row" style="margin-top:6px">
-            ${x.kind !== 'ci_repair' ? `<button class="hd-btn hd-btn--ghost hd-btn--sm" data-ppreview="${esc(x.proposal_id)}" aria-label="Preview ${esc(x.title)}">Preview</button>` : ''}
-            ${x.status === 'awaiting_approval' && x.kind !== 'ci_repair' ? `
+            ${canDelegate(x) ? `<button class="hd-btn hd-btn--ghost hd-btn--sm" data-ppreview="${esc(x.proposal_id)}" aria-label="Preview ${esc(x.title)}">Preview</button>` : ''}
+            ${x.status === 'awaiting_approval' && canDelegate(x) ? `
               <button class="hd-btn hd-btn--sm" data-papprove="${esc(x.proposal_id)}" aria-label="Approve ${esc(x.title)}">Approve</button>
               <button class="hd-btn hd-btn--danger hd-btn--sm" data-preject="${esc(x.proposal_id)}" aria-label="Reject ${esc(x.title)}">Reject</button>
               <span class="pa-muted">The approver must differ from the requester.</span>` : ''}
             ${x.status === 'awaiting_approval' && x.kind === 'ci_repair' ? '<span class="pa-muted">CI repairs are decided in the attention queue.</span>' : ''}
-            ${x.status === 'approved' && x.execution === 'not_started' ? `<button class="hd-btn hd-btn--sm" data-prun="${esc(x.proposal_id)}" aria-label="Run approved ${esc(x.title)} now">Run now</button>` : ''}
+            ${canDelegate(x) && x.status === 'approved' && x.execution === 'not_started' ? `<button class="hd-btn hd-btn--sm" data-prun="${esc(x.proposal_id)}" aria-label="Run approved ${esc(x.title)} now">Run now</button>` : ''}
           </div>
         </article>`;
       const groups = ['pending', 'approved', 'executed', 'closed'].map(g => [g, mine.filter(x => group(x) === g)]);
@@ -854,13 +855,13 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
     try {
       const d = await client.assistantDiagnostics(a.assistant_id);
       el.innerHTML = `<div class="hd-table-wrap"><table class="hd-table"><tbody>
-        ${Object.entries(d).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(String(v))}</td></tr>`).join('')}
+        ${Object.entries(d).map(([k, v]) => `<tr><td>${esc(k)}</td><td data-wrap>${esc(String(v))}</td></tr>`).join('')}
       </tbody></table></div>`;
     } catch (error) { el.innerHTML = `<herdr-error message="${esc(error.message)}"></herdr-error>`; }
   };
 
   const renderChat = (a) => `
-    <div class="hd-card">
+    <div class="hd-card" data-pa-chat>
       <div class="hd-card__title">Chat</div>
       <div id="pa-threads">${skeleton('threads')}</div>
       <div id="pa-messages" class="pa-chat" style="min-height:180px;margin-top:10px"></div>
@@ -876,21 +877,107 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
 
   let currentThread = null;
   let currentThreadAssistantId = null;
+  // One conversation may be being created per assistant at a time. A Map, not a single slot: with one slot
+  // a create started under assistant 1 was overwritten by one started under assistant 2, so returning to
+  // assistant 1 while its request was still pending allowed a duplicate. This has to live out here rather
+  // than on the button: bindChat runs again on every redraw and builds a fresh button each time, so a
+  // disabled flag set on the old element disappears with it and the next press starts a second request.
+  // Measured: two presses of `n` during a slow load produced two POSTs to /threads before this guard existed.
+  const pendingCreates = new Map();
+  const needsDestination = new Set();
+  const chooseDestination = 'Choose a thread or retry New thread before sending. Your draft is kept.';
+  const creating = 'Creating a conversation. Your draft is kept. Send again when ready.';
+  // Every conversation creation goes through here, so the two callers -- the New thread button and the
+  // automatic first thread for an assistant that has none -- cannot race each other into two conversations.
+  const createOneThread = async (assistantId) => {
+    if (!pendingCreates.has(assistantId)) {
+      pendingCreates.set(assistantId, client.createThread(assistantId, 'New conversation')
+        .then(created => {
+          needsDestination.delete(assistantId);
+          const live = !disposed && state.selectedId === assistantId && container.querySelector('#pa-runstatus');
+          if (live && (live.textContent === chooseDestination || live.textContent.startsWith('Could not start a conversation:'))) live.textContent = '';
+          return created;
+        })
+        .finally(() => {
+          pendingCreates.delete(assistantId);
+          if (disposed || state.selectedId !== assistantId) return;
+          const live = container.querySelector('#pa-runstatus');
+          if (live?.textContent === creating) live.textContent = '';
+        }));
+    }
+    return pendingCreates.get(assistantId);
+  };
   const bindChat = async (container, a) => {
     const sendBtn = container.querySelector('[data-send]');
     const input = container.querySelector('[data-msg]');
     if (!sendBtn) return;
+    const currentChat = () => !disposed && state.selectedId === a.assistant_id && container.contains(sendBtn);
     // a thread belongs to one assistant; reset the selected thread when the
     // active assistant changes so we never load a foreign assistant's thread
     if (currentThreadAssistantId !== a.assistant_id) { currentThread = null; currentThreadAssistantId = a.assistant_id; }
     const threadsEl = container.querySelector('#pa-threads');
     const messagesEl = container.querySelector('#pa-messages');
     const statusEl = container.querySelector('#pa-runstatus');
+    const loading = 'Still loading the conversation; your message is kept.';
+    const clearLoadNotice = () => {
+      if (statusEl.textContent === loading ||
+          (statusEl.textContent === creating && !pendingCreates.has(a.assistant_id))) statusEl.textContent = '';
+    };
+    // Bound before the awaits below, not after them. The handler awaits the thread it is about to create,
+    // but nothing it needs comes from the thread list or the message load below, so making it wait for
+    // them (and for the voice module import that follows them) only meant the button was on screen and
+    // clickable-looking while pressing it did nothing. The `n` shortcut clicks this button, so a slow load
+    // used to swallow the keypress.
+    const newThreadBtn = container.querySelector('[data-newthread]');
+    if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
+      // `n` is a keypress a user can repeat, and the redraw below replaces the button, so only a record in
+      // this scope spans the request; a disabled button would not survive the redraw. createOneThread
+      // returns the in-flight request for this assistant if there is one.
+      needsDestination.add(a.assistant_id);
+      let created;
+      try { created = await createOneThread(a.assistant_id); }
+      catch (error) {
+        // Unhandled otherwise: the button can now be pressed during a slow load, when a failure or a
+        // timeout is likelier, and the user would otherwise get no message at all.
+        // Looked up again rather than using the statusEl captured when bindChat ran: draw() replaces
+        // container.innerHTML on every tab change, Configure toggle and refresh, so a redraw during the
+        // request would have left the captured element detached and the message invisible.
+        const live = container.querySelector('#pa-runstatus');
+        // Only if this assistant is still the one on screen; the success path and bindChat both check this,
+        // so a create that fails after a switch would otherwise write under the wrong assistant.
+        if (live && state.selectedId === a.assistant_id) live.textContent = `Could not start a conversation: ${error.message}`;
+        return;
+      }
+      // Only the conversation changed. Preserve any edits in Configure.
+      if (disposed || state.selectedId !== a.assistant_id) return;
+      if (currentThread === created.thread_id) return;
+      const chat = container.querySelector('[data-pa-chat]');
+      if (!chat) return;
+      currentThread = created.thread_id;
+      const composer = chat.querySelector('[data-msg]');
+      const focusedSelector = ['[data-msg]', '[data-send]', '[data-voice]', '[data-speak]', '[data-newthread]']
+        .find(selector=>document.activeElement?.matches(selector));
+      const restore = chat.contains(document.activeElement);
+      chat.outerHTML = renderChat(a);
+      void bindChat(container, a);
+      const fresh = container.querySelector('[data-msg]');
+      if (composer && fresh) {
+        fresh.value = composer.value;
+        fresh.setSelectionRange(composer.selectionStart,composer.selectionEnd,composer.selectionDirection);
+      }
+      if (restore) container.querySelector(focusedSelector || '[data-newthread]')?.focus({preventScroll:true});
+    });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendBtn.click(); } });
     sendBtn.addEventListener('click', async () => {
       const content = input.value.trim();
       if (!content) return;
-      if (!currentThread) { statusEl.textContent = 'Still loading the conversation; your message is kept.'; return; }
+      if (!currentChat()) return;
+      if (pendingCreates.has(a.assistant_id)) { statusEl.textContent = creating; return; }
+      if (needsDestination.has(a.assistant_id)) {
+        statusEl.textContent = chooseDestination;
+        return;
+      }
+      if (!currentThread) { statusEl.textContent = loading; return; }
       input.value = ''; statusEl.textContent = 'Running…';
       try {
         const { run } = await client.sendAssistantMessage(a.assistant_id, currentThread, content);
@@ -899,25 +986,51 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
       } catch (error) { statusEl.textContent = 'Error: ' + error.message; }
     });
     try {
-      const { threads = [] } = await client.listAssistantThreads(a.assistant_id);
+      // Keep the request that overlapped this read. A redraw can receive a
+      // pre-create empty list after the original binding has been detached.
+      const overlappingCreate = pendingCreates.get(a.assistant_id);
+      const { threads = [] } = await client.listAssistantThreads(a.assistant_id).catch(async error => {
+        if (!overlappingCreate) throw error;
+        // The creation response is authoritative for the new thread even
+        // when the concurrent list request failed.
+        return { threads: [await overlappingCreate] };
+      });
+      // The user may have switched assistant while this list was loading. Binding this stale chat now would
+      // select a thread that belongs to the previous assistant and then request it under the new one.
+      if (!currentChat()) return;
       if (!currentThread) currentThread = threads[0] ? threads[0].thread_id : null;
       if (!currentThread) {
-        const created = await client.createThread(a.assistant_id, 'New conversation');
+        // An assistant with no threads gets one created for it, through the same path as the button so the
+        // two cannot race into two conversations. Select it only if this assistant is still the selected
+        // one, for the reason given in the click handler above.
+        const created = await (overlappingCreate ?? createOneThread(a.assistant_id));
+        // Switched away mid-create: stop here rather than load the old assistant's thread under the new one.
+        if (!currentChat()) return;
         currentThread = created.thread_id;
         threads.unshift(created);
       }
+      clearLoadNotice();
       threadsEl.innerHTML = `<div class="pa-row">${threads.map(t =>
         `<button class="hd-btn hd-btn--sm ${t.thread_id === currentThread ? 'pa-tab--active' : ''}" data-t="${esc(t.thread_id)}">${esc(t.title)}</button>`).join('')}</div>`;
       threadsEl.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', async () => {
+        if (!currentChat() || pendingCreates.has(a.assistant_id)) return;
+        needsDestination.delete(a.assistant_id);
+        statusEl.textContent = '';
         currentThread = b.dataset.t;
         threadsEl.querySelectorAll('[data-t]').forEach(x => x.classList.toggle('pa-tab--active', x === b));
         await loadMessages(client, a, currentThread, messagesEl);
       }));
       await loadMessages(client, a, currentThread, messagesEl);
-    } catch (error) { threadsEl.innerHTML = `<herdr-error message="${esc(error.message)}"></herdr-error>`; }
+    } catch (error) {
+      if (!currentChat()) return;
+      clearLoadNotice();
+      threadsEl.innerHTML = `<herdr-error message="${esc(error.message)}"></herdr-error>`;
+    }
+    if (!currentChat()) return;
     const voiceBtn = container.querySelector('[data-voice]');
     const speakBtn = container.querySelector('[data-speak]');
     const voiceMod = await import('./voice.js').catch(() => null);
+    if (!currentChat()) return;
     if (voiceMod && voiceMod.createVoiceInput && voiceBtn) {
       const v = voiceMod.createVoiceInput({
         win: window,
@@ -935,11 +1048,6 @@ export function mountPersonalAssistant(container, client, { onFreshness = () => 
         statusEl.textContent = spoken ? 'Speaking reply…' : 'Voice output unavailable in this browser.';
       });
     } else if (speakBtn) { speakBtn.style.display = 'none'; }
-    const newThreadBtn = container.querySelector('[data-newthread]');
-    if (newThreadBtn) newThreadBtn.addEventListener('click', async () => {
-      const created = await client.createThread(a.assistant_id, 'New conversation');
-      currentThread = created.thread_id; await bindChat(container, a); await render();
-    });
   };
 
   const loadMessages = async (client, a, threadId, el) => {

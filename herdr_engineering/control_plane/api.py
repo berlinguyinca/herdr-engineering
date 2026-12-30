@@ -327,9 +327,10 @@ class ControlPlaneServer:
                  operator_port=None, operator_user=None, operator_email=None,
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
-                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None,
+                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
-                 request_workers=128, request_queue=256, single_operator=False,
+                 watcher_stop_owner=None,
+                 request_workers=128, request_queue=256, single_operator=False, decision_schedule=None,
                  assistant_service=None, assistant_config=None, assistant_delegation_adapter=None,
                  fabric_resolver=None, fabric_services=None, fabric_names=None,
                  scheduler_admission=False, scheduler_limits=None, skill_registry=None, build_cache=None,
@@ -363,8 +364,11 @@ class ControlPlaneServer:
         self.history_retention_enabled = history_retention_enabled is True
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
+        self.native_usage = native_usage
         from .project_planning import PlanningBoard
         self.planning = PlanningBoard(repo, self.usage_prices)
+        from .decision_routes import DecisionService
+        self.decisions = DecisionService(repo, self._broadcast, decision_schedule)
         # control_plane.evolution (validated; None = defaults): how old a non-terminal status may be and still count as an outcome.
         from .agent_evolution import evolution_config
         self.evolution = evolution_config(evolution)
@@ -591,6 +595,12 @@ class ControlPlaneServer:
                       for k, v in (api_keys or {}).items()}
         if api_key is not None:
             self._keys[api_key] = "operator"
+        if watcher_stop_owner is not None and (
+                not isinstance(watcher_stop_owner, str) or not any(
+                    role == "operator" and watcher_stop_owner == "key:" + hashlib.sha256(key.encode()).hexdigest()[:12]
+                    for key, role in self._keys.items())):
+            raise ValueError("watcher_stop_owner must identify a configured operator")
+        self.watcher_stop_owner = watcher_stop_owner
         self.api_key = api_key  # kept for backward compat / introspection
         self.allow_open = allow_open
         # One person on a private tailnet: the open listener's caller is trusted as the operator for the assistant's
@@ -1841,6 +1851,8 @@ class ControlPlaneServer:
             self._summary_scanner = threading.Thread(target=self._summary_loop, daemon=True)
             self._summary_scanner.start()
         self._start_background_thread(self._sweep_loop)
+        if self._keys and callable(getattr(self.repo._durable_history, "_get_pool", None)):
+            self._start_background_thread(lambda: self.decisions.run(self._maintenance_stop))
         self._start_background_thread(self._team_roles_loop)
         self._start_background_thread(self._deployments_loop)
         if getattr(self, "ci_watch", None) is not None and self.ci_watch.config["enabled"]:
@@ -1929,6 +1941,11 @@ class ControlPlaneServer:
             self.repo.inspector.sweep()
         except Exception:
             pass
+        if getattr(self, "native_usage", None) is not None:
+            try:
+                self.native_usage.refresh(self.repo)
+            except Exception as exc:
+                log.warning("native usage export failed: %s", type(exc).__name__)
         consumer = getattr(self, "delegation_consumer", None)
         if consumer is not None:
             try:
@@ -3350,6 +3367,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if self._rate_limit():
                 return None
             try:
+                if resource == "decisions":
+                    from .decision_routes import route
+                    return route(self, server, parts[4:])
                 from .access_api import route_access
                 if route_access(self, server, parts, resource):
                     return None
@@ -3693,7 +3713,20 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 return self._json({"error": "internal error"}, 500)
 
         def _api_get(self, parts, resource):
+            if resource == "watchers":
+                from .watcher_admission import route_stop
+                return route_stop(self, server, parts[4:])
             r = server.repo
+            if resource == "boards":
+                if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
+                        or self._role() not in ("viewer", "operator")):
+                    return self._json({"error": "authenticated board access required"}, 403)
+                if len(parts) != 4:
+                    return self._json({"error": "not found"}, 404)
+                if "?" in self.path:
+                    return self._json({"error": "unsupported board filter"}, 400)
+                from .console_boards import snapshot
+                return self._json(snapshot(server, self._lineage_handoffs()))
             if resource in ("projects", "timeline"):
                 if (not server._keys or len(self.headers.get_all("X-API-Key") or []) != 1
                         or self._role() not in ("viewer", "operator")):
@@ -3743,6 +3776,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                         attention=_q(self.path, "attention") == "1", cursor=_q(self.path, "cursor"),
                         limit=_qint(self.path, "limit", 50), extra=extra))
                 return self._json({"handoffs": server.handoffs.list(state=_q(self.path, "state"))})
+            if resource == "scheduler" and parts[4:] == ["capacity"]:
+                from .cluster_reservations import route as capacity_route
+                return capacity_route(self, server)
             if resource == "scheduler":
                 if len(parts) == 4:
                     return self._json({**server.scheduler.overview(), "admission_enabled": server.scheduler_admission})
@@ -4319,6 +4355,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             return self._json({"error": "not found"}, 404)
 
         def _api_post(self, parts, resource):
+            if resource == "watchers":
+                from .watcher_admission import route_stop
+                return route_stop(self, server, parts[4:])
             r = server.repo
             if resource == "app-enrollment" and len(parts) == 4:
                 from .app_enrollment import enrollment
@@ -4510,6 +4549,9 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     else:
                         result = server.publication_controller.revoke(parts[4], actor=self._resource_principal())
                     return self._json(result)
+            if resource == "scheduler" and parts[4:] == ["capacity"]:
+                from .cluster_reservations import route as capacity_route
+                return capacity_route(self, server)
             if resource == "scheduler":
                 body = self._read_json() or {}
                 principal = self._resource_principal()
@@ -5436,7 +5478,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                                             decision=body.get("decision", ""), actor=user_id)
                     out, run_error = None, None
                     if (x.status == "approved" and svc.config["actions"]["auto_execute"]
-                            and x.kind in ("propose_branch", "request_mission")):
+                            and x.kind in ("propose_branch", "propose_handoff")):
                         # the decision is already committed: an execution problem is reported next to it, never as
                         # a failed request
                         try:
@@ -6030,6 +6072,12 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         # ------------------------------------------------------------ SSE
         def _sse_readable(self, event) -> bool:
             """Artifact events reach only subscribers who may read that artifact (same rule as the per-entity stream)."""
+            if isinstance(event, dict) and event.get("entity_type") == "watcher_control":
+                from .watcher_admission import can_view
+                return can_view(self, server)
+            if isinstance(event, dict) and event.get("entity_type") == "decision_inbox":
+                from .decision_routes import operator as decision_operator
+                return decision_operator(self, server)
             if not isinstance(event, dict) or event.get("entity_type") != "artifact":
                 return True
             try:

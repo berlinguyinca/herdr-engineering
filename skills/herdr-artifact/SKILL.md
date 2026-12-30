@@ -39,7 +39,7 @@ diff         compare two authorized immutable versions
 materialize  place a verified version on a specific authorized host/session
 bundle       export a deterministic collection of pinned version IDs
 share-request request approval for an unlisted/guest/public publication
-generate     create an artifact from the current session/mission context
+generate     create an artifact from the current session context
 ```
 
 Supported profiles are `web`, `document`, `diagram`, `visualization`,
@@ -51,16 +51,15 @@ Supported profiles are `web`, `document`, `diagram`, `visualization`,
 When the user says “generate an artifact about the current session”, “turn
 this into an HTML report”, or equivalent:
 
-1. Resolve the current session, mission, host, and agent identity from harness
+1. Resolve the current session, host, and agent identity from harness
    context or explicit arguments. Never invent missing IDs.
-2. Build bounded source input from authorized session/mission records only;
+2. Build bounded source input from authorized session records only;
    exclude credentials, hidden reasoning, private prompts, and unrelated rooms.
 3. Submit an `artifact-job` through the control plane. Rendering runs through
    the existing worker/scheduler boundary, not inside the browser or skill
    process.
 4. Preserve editable source, input references, generated manifest, output
-   blobs, validation report, renderer/toolchain revision, host, session, and
-   mission provenance.
+   blobs, validation report, renderer/toolchain revision, host and session provenance.
 5. Return logical artifact ID, job ID, and current status. Keep the artifact
    private unless the user separately requests `share-request`.
 
@@ -75,7 +74,7 @@ validation workflow through native HerdR APIs.
 2. Checkout a pinned version into an isolated temporary workspace.
 3. Preserve source/manifests and run validation/render checks.
 4. Commit with the exact `base_version_id` and an idempotency key.
-5. Attach the artifact/version to existing mission, session, room, issue, or
+5. Attach the artifact/version to existing session, room, issue, or
    commit relationships using their explicit IDs.
 6. Request sharing separately if a human wants an external publication.
 
