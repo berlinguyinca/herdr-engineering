@@ -140,5 +140,5 @@ certify target health. A lapsed, unfinished attempt stays unknown.
 `GET /api/v1/watchers/weekly` summarizes settled attempts admitted over
 the last seven days. Compare successful and failed settlements separately
 from estimated spend. Cost is the amount reserved at admission, never an
-invoice. A report with incomplete class history or more than 5,000 rows
+invoice. A report with incomplete or inconsistent class history or more than 5,000 rows
 reports unavailable instead of silently dropping observations.

@@ -7,7 +7,7 @@ from datetime import timedelta
 
 from .activity_digest import remediation_digest
 from .class_lifecycle import _rebuild
-from .policy_classes import MAX_DIGEST_ROWS
+from .policy_classes import MAX_DIGEST_ROWS, PolicyClassError
 from .project_planning import TENANT
 
 
@@ -33,7 +33,10 @@ async def watcher_digest(conn):
             TENANT,
             names,
         )
-        policies = [item[0] for item in _rebuild(changes).values()]
+        try:
+            policies = [item[0] for item in _rebuild(changes).values()]
+        except PolicyClassError:
+            return {"available": False, "reason": "inconsistent class history"}
         if len(policies) != len(names):
             return {"available": False, "reason": "missing class history"}
         previous = await conn.fetch(
@@ -42,12 +45,15 @@ async def watcher_digest(conn):
             since,
             names,
         )
-        result = remediation_digest(
-            rows,
-            policies=policies,
-            seen_targets={(r["policy_name"], "service:" + r["target"]) for r in previous},
-            now=now.timestamp(),
-        )
+        try:
+            result = remediation_digest(
+                rows,
+                policies=policies,
+                seen_targets={(r["policy_name"], "service:" + r["target"]) for r in previous},
+                now=now.timestamp(),
+            )
+        except PolicyClassError:
+            return {"available": False, "reason": "inconsistent class history"}
         return {
             **result,
             "available": True,
@@ -66,11 +72,18 @@ async def watcher_status(conn):
         if not state:
             return {"available": False, "stopped": None}
         rows = await conn.fetch(
-            """WITH latest AS (
-            SELECT DISTINCT ON (target) target,action,admitted_at,finished_at,failure_code,expires_at,generation,
-                attempt_limit,
-                window_seconds AS duration
-            FROM watcher_attempt ORDER BY target,admitted_at DESC,settlement_id DESC,attempt_id DESC)
+            # One index lookup per target. Attempts are never pruned, so do not scan them all.
+            """WITH RECURSIVE names AS (
+            (SELECT target FROM watcher_attempt ORDER BY target LIMIT 1)
+            UNION ALL
+            SELECT (SELECT a.target FROM watcher_attempt a WHERE a.target>n.target ORDER BY a.target LIMIT 1)
+            FROM names n WHERE n.target IS NOT NULL),
+            latest AS (
+            SELECT a.* FROM names CROSS JOIN LATERAL (
+                SELECT target,action,admitted_at,finished_at,failure_code,expires_at,generation,attempt_limit,
+                    window_seconds AS duration
+                FROM watcher_attempt WHERE target=names.target
+                ORDER BY admitted_at DESC,settlement_id DESC,attempt_id DESC LIMIT 1) a)
             SELECT coalesce(e.target,l.target) AS target,l.action,l.admitted_at,e.reason,
                 l.attempt_limit AS "limit",l.duration AS window_seconds,
                 CASE WHEN l.duration IS NOT NULL THEN

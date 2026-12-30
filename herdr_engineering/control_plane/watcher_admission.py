@@ -381,6 +381,8 @@ def route_stop(handler, server, parts):
     try:
         result = _query(source, operate)
     except ValueError:
+        if report:
+            return handler._json({"error": "watcher report unavailable"}, 503)
         return handler._json({"error": "refresh watcher control state"}, 409)
     except Exception:
         return handler._json({"error": "watcher storage unavailable"}, 503)
