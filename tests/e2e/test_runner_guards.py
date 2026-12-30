@@ -110,3 +110,9 @@ def test_subset_does_not_resolve_unselected_pi_suites():
     current="test/e2e/s2-active.e2e.test.ts"
     for extra in ([],["test/e2e/s1-one.e2e.test.ts","test/e2e/s1-two.e2e.test.ts"]):
         assert ra.resolve_suites(suites,[current,*extra],{"s2"})=={current:{"scenario":"s2"}}
+
+
+def test_bad_selector_is_reported_as_a_run_failure():
+    failures = []
+    selected = ra.select_pi_suites({"s2-*": {"scenario": "s2"}}, [], {"s2"}, failures)
+    assert not selected and len(failures) == 1 and "s2-" in failures[0]

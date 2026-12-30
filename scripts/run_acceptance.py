@@ -118,6 +118,15 @@ def resolve_suites(suites: dict, on_disk: list[str], tags: set | None = None) ->
     return result
 
 
+def select_pi_suites(suites: dict, on_disk: list[str], tags: set | None, failures: list[str]) -> dict:
+    """Keep the completed Herdr report when external suite discovery fails."""
+    try:
+        return resolve_suites(suites, on_disk, tags)
+    except ValueError as exc:
+        failures.append(str(exc))
+        return {}
+
+
 def judge(manifest: dict, res: dict, pi_results: dict, tags: set | None, pi_files_on_disk: list[str]) -> list[str]:
     """Pure verdict over the collected results (unit-tested in tests/e2e/test_runner_guards.py)."""
     failures: list[str] = []
@@ -230,7 +239,7 @@ def main() -> int:
         print(f"[herdr] {NOTHING_SELECTED}")
     node = str(cfg.get("node", "node"))
     on_disk = sorted(p.relative_to(pi).as_posix() for p in (pi / "test/e2e").glob("*.e2e.test.ts"))
-    manifest["pi"] = resolve_suites(manifest["pi"], on_disk, tags)
+    manifest["pi"] = select_pi_suites(manifest["pi"], on_disk, tags, failures)
     for rel, spec in manifest["pi"].items():
         if tags and spec["scenario"] not in tags:
             continue

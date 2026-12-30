@@ -36,7 +36,7 @@ count above `max_xfail`, Pi `GAP:` tests above `max_gap`, an xfail that is not `
 
 Pi filenames for S1 and S2 follow the [suite selectors](../../tests/e2e/manifest.yaml).
 Each must match exactly one file in the Pi checkout. The runner refuses ambiguous
-or missing matches and records the actual path. The [original run manifest](https://github.com/berlinguyinca/herdr-engineering/blob/b93fd98070462db3a07337c561d436793e4896a9/tests/e2e/manifest.yaml#L17-L18)
+or missing matches and records the actual path. The [original run manifest](https://github.com/berlinguyinca/herdr-engineering/blob/771266577c524a9c34f46e302863ef4d1c740039/tests/e2e/manifest.yaml#L16-L17)
 preserves the exact filenames used for the historical evidence below.
 
 ## Result of the full run (2026-10-23, after the review round)
