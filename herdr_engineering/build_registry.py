@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DB_NAME = "build-registry.db"
 BUSY_TIMEOUT_MS = 5000
 # Registry open used to take a write transaction unconditionally, so a storm of simultaneous builds
@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS builds (
   build_id TEXT PRIMARY KEY, request_key TEXT NOT NULL, repo_id TEXT, source_rev TEXT,
   input_digest TEXT, toolchain_digest TEXT, target_triple TEXT, profile TEXT,
   features_digest TEXT, trust_domain TEXT NOT NULL, cmd_kind TEXT, owner_session TEXT,
-  mission_id TEXT, host TEXT, state TEXT NOT NULL, created_ts REAL NOT NULL,
+  host TEXT, state TEXT NOT NULL, created_ts REAL NOT NULL,
   updated_ts REAL NOT NULL, terminal_reason TEXT, cancel_requested_ts REAL,
   cancel_reason TEXT);
 CREATE INDEX IF NOT EXISTS builds_key ON builds (request_key, state);
@@ -335,6 +335,10 @@ class Registry:
             row = conn.execute("SELECT version FROM schema_version").fetchone()
             if row is None:
                 conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+            elif row[0] == 1:
+                # V2 names the active columns on insert. Existing optional
+                # columns and historical records stay intact.
+                conn.execute("UPDATE schema_version SET version = ? WHERE version = 1", (SCHEMA_VERSION,))
             elif row[0] > SCHEMA_VERSION:
                 raise RegistryError(f"registry schema {row[0]} is newer than {SCHEMA_VERSION}")
             conn.execute("COMMIT")
@@ -440,13 +444,15 @@ class Registry:
                  target_triple: str | None = None, profile: str | None = None,
                  features_digest: str | None = None, trust_domain: str = "local",
                  cmd_kind: str | None = None, owner_session: str | None = None,
-                 mission_id: str | None = None, host: str | None = None,
+                 host: str | None = None,
                  pid: int | None = None, build_id: str | None = None) -> Registration:
         """Create a build (or join an active same-key one) plus a fresh attempt.
 
         A joined attempt is independently correlated: new attempt id, same build id,
         ``joined=True``. It is only advisory single-flight; the caller still runs.
         """
+        from .build_metrics import sanitize_trace_id
+        owner_session = sanitize_trace_id(owner_session)
         key, excluded = compute_request_key(
             repo_id=repo_id, input_digest=input_digest, toolchain_digest=toolchain_digest,
             profile=profile, features_digest=features_digest, cmd_kind=cmd_kind,
@@ -473,11 +479,11 @@ class Registry:
                 conn.execute(
                     "INSERT INTO builds (build_id, request_key, repo_id, source_rev, "
                     "input_digest, toolchain_digest, target_triple, profile, features_digest, "
-                    "trust_domain, cmd_kind, owner_session, mission_id, host, state, "
-                    "created_ts, updated_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "trust_domain, cmd_kind, owner_session, host, state, "
+                    "created_ts, updated_ts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (bid, key, repo_id, source_rev, input_digest, toolchain_digest,
                      target_triple, profile, features_digest, trust_domain, cmd_kind,
-                     owner_session, mission_id, host, "requested", now, now))
+                     owner_session, host, "requested", now, now))
             aid = str(uuid.uuid4())
             conn.execute(
                 "INSERT INTO attempts (attempt_id, build_id, attempt_no, state, pid, "
@@ -663,7 +669,15 @@ class Registry:
 
     # -- reads
     def get_build(self, build_id: str) -> dict[str, Any] | None:
-        return self._one("SELECT * FROM builds WHERE build_id=?", (build_id,))
+        from .build_metrics import sanitize_trace_id
+        row = self._one(
+            "SELECT build_id, request_key, repo_id, source_rev, input_digest, toolchain_digest, "
+            "target_triple, profile, features_digest, trust_domain, cmd_kind, owner_session, host, "
+            "state, created_ts, updated_ts, terminal_reason, cancel_requested_ts, cancel_reason "
+            "FROM builds WHERE build_id=?", (build_id,))
+        if row is not None:
+            row["owner_session"] = sanitize_trace_id(row["owner_session"])
+        return row
 
     def get_attempt(self, attempt_id: str) -> dict[str, Any] | None:
         return self._one("SELECT * FROM attempts WHERE attempt_id=?", (attempt_id,))
@@ -789,7 +803,7 @@ class BuildRun:
     def open(cls, state_dir: str | os.PathLike[str], *, cwd: str, cmd_kind: str,
              host: str, cmd: list[str], toolchain_digest: str | None = None,
              build_id: str | None = None, ttl_s: float | None = None,
-             owner_session: str | None = None, mission_id: str | None = None) -> BuildRun:
+             owner_session: str | None = None) -> BuildRun:
         run = cls()
         run._ttl = DEFAULT_LEASE_TTL_S if ttl_s is None else ttl_s
         try:
@@ -804,7 +818,7 @@ class BuildRun:
                 repo_id=repo_id, source_rev=rev, input_digest=digest,
                 toolchain_digest=toolchain_digest, profile=profile, cmd_kind=cmd_kind,
                 trust_domain=f"uid:{os.getuid()}", host=host, build_id=build_id,
-                owner_session=owner_session, mission_id=mission_id)
+                owner_session=owner_session)
             aid = run.reg.attempt_id
             run.registry.transition(aid, "classified", "classified")
             run.registry.transition(aid, "admitted", "gate_slot_held")

@@ -69,15 +69,13 @@ test('the agent story links a pull request line to its trail', () => {
   assert.match(html, /<a href="#\/pr\/org\/app\/9" data-pr-trail>how it got here<\/a>/);
 });
 
-test('a sub-cent cost is never shown as $0.00, and inferred agents are labelled as hints', () => {
+test('a sub-cent cost is never shown as $0.00, and unverified agents stay off the trail', () => {
   const cost = (value) => signalCards({ cost_usd_estimate: { value, reason: '' } }).find((c) => c.key === 'cost_usd_estimate').value;
   assert.equal(cost(0.004), '<$0.01');
   assert.equal(cost(0), '$0.00');
   assert.equal(cost(1.5), '$1.50');
-  const html = renderTrail({ ...trail, inferred_sessions: [{ session_id: 'm1', name: 'Mission mate', rule: 'mission', inferred: true }] });
-  assert.match(html, /<h2>Possibly involved<\/h2>/);
-  assert.match(html, /data-inferred="true"/);
-  assert.match(html, /not counted in any figure/);
+  const html = renderTrail({ ...trail, inferred_sessions: [{ session_id: 'm1', name: 'Unverified peer', rule: 'other', inferred: true }] });
+  assert.doesNotMatch(html, /Unverified peer|data-pt-inferred/);
 });
 
 test('link targets in the timeline are at least 44px tall', () => {

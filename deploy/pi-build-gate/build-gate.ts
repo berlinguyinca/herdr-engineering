@@ -34,12 +34,12 @@
  * before). No shell parsing is attempted. Commands already routed through
  * build-coordinate/sccache, or run while RUSTC_WRAPPER-style variables are set,
  * are never wrapped again. Each wrapped call carries a non-secret trace (session
- * id from HERDR_SESSION_ID or a per-process id, optional HERDR_MISSION_ID);
+ * id from HERDR_SESSION_ID or a per-process id);
  * argv and env values are never sent in it.
  *
  * Version skew: the extension and `herdr-eng` are installed separately. At load
  * the extension runs `herdr-eng build-coordinate --help` once; unless it lists
- * --require-cache-enabled and --trace-session/--trace-mission (or the probe
+ * --require-cache-enabled and --trace-session (or the probe
  * fails or times out) the light path is skipped entirely and behaviour is
  * identical to the pre-spec-08 extension (heavy commands only).
  *
@@ -83,7 +83,7 @@ const HERDR_ENG: string | null = (() => {
 	return null;
 })();
 
-const NEW_FLAGS = ["--require-cache-enabled", "--trace-session", "--trace-mission"];
+const NEW_FLAGS = ["--require-cache-enabled", "--trace-session"];
 
 /** True only if this herdr-eng's build-coordinate lists every spec-08 flag. Never throws. */
 export function supportsLightPath(bin: string): boolean {
@@ -132,7 +132,6 @@ const SECRET_PREFIXES = ["sk-", "ghp_", "gho_", "ghs_", "github_pat", "xox", "ak
 export type CmdKind = "cargo build" | "cargo check" | "cargo test" | "cargo clippy" | "cargo nextest" | "rustc";
 export interface Trace {
 	session?: string | undefined;
-	mission?: string | undefined;
 }
 
 /** Tokens of a plain command, or null if there is ANY shell syntax to worry about. */
@@ -173,16 +172,14 @@ function validTraceId(value: string | undefined): value is string {
 /** CLI args carrying ids only; empty when the session id is missing or invalid. */
 export function traceArgs(trace: Trace): string[] {
 	if (!validTraceId(trace.session)) return [];
-	const args = ["--trace-session", trace.session];
-	if (validTraceId(trace.mission)) args.push("--trace-mission", trace.mission);
-	return args;
+	return ["--trace-session", trace.session];
 }
 
 const PROCESS_SESSION = randomUUID();
 
 function currentTrace(): Trace {
 	const s = process.env.HERDR_SESSION_ID;
-	return { session: s !== undefined && s !== "" ? s : PROCESS_SESSION, mission: process.env.HERDR_MISSION_ID };
+	return { session: s !== undefined && s !== "" ? s : PROCESS_SESSION };
 }
 
 function shouldGate(command: string): boolean {

@@ -3,8 +3,19 @@ worse than missing data."""
 from datetime import timedelta
 
 from herdr_engineering.control_plane import pr_trail
+from tests.control_plane.test_pr_trail import (
+    NOW,
+    T0,
+    handoff,
+    pull,
+    run,
+    session,
+    stamp,
+    trail,
+    view,
+)
+
 TTLCache = getattr(pr_trail, "TTLCache", None)
-from tests.control_plane.test_pr_trail import NOW, T0, handoff, pull, run, session, stamp, trail, view
 
 
 def review(rid="r1", *, at=36, verdict="approved", session_id="s1", kind=None, **extra):
@@ -16,17 +27,17 @@ def merged(out):
     return out["signals"]["merged_without_rework"]
 
 
-# 1 -- mission is a hint, never evidence
-def test_mission_linked_agents_are_inferred_and_reviews_and_handoffs_of_the_mission_do_not_attach():
-    other = review("other-pr", session_id="elsewhere", verdict="changes_requested", mission_id="m1")
-    stray = handoff("h-m", "x", "y", history=[("queued", stamp(1)), ("rejected", stamp(2))], state="rejected", mission="m1")
-    out = trail(pull_requests=[pull(mission="m1")], sessions=[session("s1"), session("m-only", branch="other", start=200, end=210, mission="m1")],
+# Unrelated agents, reviews and handoffs must stay off the trail.
+def test_unrelated_work_never_attaches_to_the_pull_request():
+    other = review("other-pr", session_id="elsewhere", verdict="changes_requested")
+    stray = handoff("h-m", "x", "y", history=[("queued", stamp(1)), ("rejected", stamp(2))], state="rejected")
+    out = trail(pull_requests=[pull()], sessions=[session("s1"), session("unrelated", branch="other", start=200, end=210)],
                 reviews=[other, review()], handoffs=[stray], view=view(run(1, 35)))
     assert [s["session_id"] for s in out["sessions"]] == ["s1"]
-    assert [(s["session_id"], s["inferred"]) for s in out["inferred_sessions"]] == [("m-only", True)]
+    assert "inferred_sessions" not in out
     assert [r["review_id"] for r in out["reviews"]] == ["r1"] and out["handoffs"] == []
     assert merged(out)["value"] is True and out["signals"]["handoff_problems"]["value"] == 0
-    assert "m-only" not in [e["ref"] for e in out["timeline"]]
+    assert "unrelated" not in [e["ref"] for e in out["timeline"]]
 
 
 def test_a_review_that_names_this_pull_request_attaches_without_a_session():
@@ -103,7 +114,7 @@ def test_cost_is_unknown_when_an_agent_has_no_usage_rows_or_the_work_is_older_th
 def test_undated_sessions_do_not_displace_dated_ones_and_inferred_agents_do_not_set_the_duration():
     many = [session(f"s{i}", start=0, end=60) for i in range(2)]
     undated = {**session("u"), "created_at": None}
-    out = trail(pull_requests=[pull(mission="m", merged=100)], sessions=[undated, session("early", branch="z", start=-500, end=-400, mission="m"), *many])
+    out = trail(pull_requests=[pull(merged=100)], sessions=[undated, session("early", branch="z", start=-500, end=-400), *many])
     assert out["signals"]["duration_s"]["value"] is None or out["signals"]["duration_s"]["value"] <= 100 * 60
 
 

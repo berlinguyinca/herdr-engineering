@@ -1991,7 +1991,7 @@ class ControlPlaneRepo:
             pr_id,
             "PullRequestUpdated",
             {
-                k: existing[k]
+                k: existing.get(k)
                 for k in (
                     "mission_id",
                     "repository",
@@ -2007,7 +2007,7 @@ class ControlPlaneRepo:
                     "end_count",
                 )
             },
-            mission_id=existing["mission_id"],
+            mission_id=existing.get("mission_id"),
         )
         if existing["status"] == "merged" and old_status != "merged":
             self._record_pr_merged(pr_id, existing)
@@ -2050,12 +2050,12 @@ class ControlPlaneRepo:
             "PullRequestMerged",
             {
                 "pr_id": pr_id,
-                "mission_id": rec["mission_id"],
+                "mission_id": rec.get("mission_id"),
                 "repository": rec["repository"],
                 "number": rec["number"],
                 "status": rec["status"],
             },
-            mission_id=rec["mission_id"],
+            mission_id=rec.get("mission_id"),
         )
 
     def get_pull_request(self, pr_id):
