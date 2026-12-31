@@ -64,6 +64,46 @@ async def watcher_digest(conn):
         }
 
 
+async def _run_budgets(conn, now):
+    """Use both admission counters with the last recorded window of each agent-target pair."""
+    rows = await conn.fetch(
+        # One index lookup per agent-target pair, for the same reason as in watcher_status.
+        """WITH RECURSIVE pairs AS (
+               (SELECT agent,target FROM watcher_attempt ORDER BY agent,target LIMIT 1)
+               UNION ALL
+               SELECT n.agent,n.target FROM pairs p CROSS JOIN LATERAL (
+                   SELECT a.agent,a.target FROM watcher_attempt a
+                   WHERE (a.agent,a.target)>(p.agent,p.target) ORDER BY a.agent,a.target LIMIT 1) n
+           ), latest AS (
+               SELECT l.* FROM pairs CROSS JOIN LATERAL (
+                   SELECT agent,target,attempt_limit,window_seconds,admitted_at
+                   FROM watcher_attempt WHERE agent=pairs.agent AND target=pairs.target
+                   ORDER BY admitted_at DESC,attempt_id DESC LIMIT 1) l
+           ), page AS (
+               SELECT * FROM latest ORDER BY admitted_at DESC,agent,target LIMIT 101
+           )
+           SELECT p.agent,p.target,p.attempt_limit AS "limit",p.window_seconds,
+               CASE WHEN p.window_seconds IS NOT NULL AND p.admitted_at<=$1 THEN
+                   (SELECT count(*) FROM watcher_attempt a WHERE a.agent=p.agent
+                    AND a.admitted_at>$1::timestamptz-p.window_seconds*interval '1 second'
+                    AND a.admitted_at<=$1)
+               END AS agent_attempts,
+               CASE WHEN p.window_seconds IS NOT NULL AND p.admitted_at<=$1 THEN
+                   (SELECT count(*) FROM watcher_attempt t WHERE t.target=p.target
+                    AND t.admitted_at>$1::timestamptz-p.window_seconds*interval '1 second'
+                    AND t.admitted_at<=$1)
+               END AS target_attempts
+           FROM page p ORDER BY p.admitted_at DESC,p.agent,p.target""",
+        now,
+    )
+    return {
+        "available": True,
+        "as_of": now.isoformat(),
+        "truncated": len(rows) > 100,
+        "items": [dict(row) for row in rows[:100]],
+    }
+
+
 async def watcher_status(conn):
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         now = await conn.fetchval("SELECT transaction_timestamp()")
@@ -110,6 +150,7 @@ async def watcher_status(conn):
         )
         return {
             **dict(state),
+            "run_budgets": await _run_budgets(conn, now),
             "as_of": now.isoformat(),
             "truncated": len(rows) > 100,
             "window_seconds": 86400,

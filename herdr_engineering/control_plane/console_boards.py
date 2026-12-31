@@ -210,6 +210,8 @@ def snapshot(server, lineage, *, operator=False):
                 for p in projects[:LIMIT]
             ],
         }
+    if operator:
+        budget["watchers"] = health["watchers"].pop("run_budgets", {"available": False, "items": []})
     return {
         "as_of": datetime.fromtimestamp(now, UTC).isoformat(),
         "coordination": sessions,
