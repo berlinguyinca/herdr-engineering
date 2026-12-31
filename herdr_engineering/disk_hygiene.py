@@ -127,8 +127,9 @@ def _flag(value: Any, name: str) -> bool:
 
 
 def _number(value: Any, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-        raise ValueError(f"{name} must be a non-negative number, got {value!r}")
+    # The upper bound also rejects .inf, .nan (every comparison with it is false) and ints too big for a float.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= sys.float_info.max:
+        raise ValueError(f"{name} must be a finite non-negative number")
     return float(value)
 
 

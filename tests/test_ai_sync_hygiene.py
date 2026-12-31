@@ -133,6 +133,8 @@ def test_config_defaults_values_and_opt_out() -> None:
     {"ai_sync": "no"}, {"ai_sync": {"enable": False}}, {"ai_sync": {"enabled": "false"}},
     {"ai_sync": {"max_age_days": -1}}, {"ai_sync": {"max_age_days": "7"}}, {"ai_sync": {"keep": -1}},
     {"ai_sync": {"keep": 1.5}}, {"ai_sync": {"keep": True}}, {"ai-sync": False},
+    {"ai_sync": {"max_age_days": float("nan")}}, {"ai_sync": {"max_age_days": float("inf")}},
+    {"worktree_ttl_days": float("nan")}, {"ai_sync": {"max_age_days": 10**400}},
 ])
 def test_bad_config_fails_closed(cfg: dict) -> None:
     p = load_policy(cfg)
