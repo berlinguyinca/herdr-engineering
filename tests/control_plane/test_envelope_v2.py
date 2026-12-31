@@ -359,8 +359,8 @@ def test_invalid_handler_input_is_rejected_before_anything_is_stored():
     conn, repo, s = durable()
     with pytest.raises(ValueError):
         s.ingest({"schema_version": 2, "event_id": "m", "source": "pi", "source_sequence": 0,
-                  "entity_type": "mission", "entity_id": "bad:id", "event_type": "mission.started",
-                  "payload": {}}, PRINCIPAL)
+                  "entity_type": "test_run", "entity_id": "t1", "event_type": "test_run.finished",
+                  "payload": {"passed": -1}}, PRINCIPAL)
     assert conn.rows == [] and repo.ledger.source_states() == []
 
 

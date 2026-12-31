@@ -30,7 +30,7 @@ def _clocked_repo(sink=None):
 
 def _seed(repo, clock):
     repo.record_token_usage("p", "m", 1, 1)        # 20 days old: expires
-    repo.create_mission("old mission")              # 20 days old: not usage, survives
+    repo.create_session(agent_role="coder")              # 20 days old: not usage, survives
     clock[0] = NOW - 15 * DAY
     repo.record_token_usage_row({"schema": 2, "project": "q", "model": "m", "status": 200})
     clock[0] = NOW - 1 * DAY
@@ -56,8 +56,8 @@ def test_sweep_drops_only_expired_usage_records():
     t = repo.token_analytics()["total"]
     assert (t["requests"], t["input_tokens"]) == (1, 2)
     assert ("token_usage", "q") not in repo._events  # an emptied stream goes away
-    assert [m["title"] for m in repo.list_missions()] == ["old mission"]
-    assert any(e[0] == "mission" for e in repo._event_order)
+    assert [s["agent_role"] for s in repo.list_sessions()] == ["coder"]
+    assert any(e[0] == "session" for e in repo._event_order)
     assert sum(1 for e in repo._event_order if e[0] == "token_usage") == 1
     assert sweep_token_usage(repo, raw_retention_days=14) == 0
     repo.record_token_usage("p", "m", 5, 5)  # the stream keeps working after a prune

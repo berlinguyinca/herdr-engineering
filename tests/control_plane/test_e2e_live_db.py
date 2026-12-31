@@ -9,7 +9,7 @@ It exercises the durable round-trip exactly the way the deployed stack does:
 1. **migrations**  - ``Migrator`` applies ``deploy/control-plane/migrations``
    against the live DB (this is what the ``control-plane worker`` does at
    startup with ``--migrations``).
-2. **durable write** - rows are inserted into ``missions`` / ``sessions`` /
+2. **durable write** - rows are inserted into ``sessions`` /
    ``services`` / ``hosts`` / ``fabric_events`` (the shape the fabric gateway
    writes on behalf of agents; the network hop itself is out of scope here).
 3. **bridge**      - ``PostgresSource`` + ``load_into`` hydrate a fresh
@@ -85,14 +85,9 @@ async def _seed(conn) -> None:
         "h1", "bender", "100.64.1.1", "healthy",
     )
     await conn.execute(
-        "INSERT INTO missions (mission_id, title, purpose, status) "
+        "INSERT INTO sessions (session_id, agent_role, model, status) "
         "VALUES ($1, $2, $3, $4)",
-        "m1", "e2e mission", "round-trip", "active",
-    )
-    await conn.execute(
-        "INSERT INTO sessions (session_id, mission_id, agent_role, model, status) "
-        "VALUES ($1, $2, $3, $4, $5)",
-        "s1", "m1", "coder", "gpt-4", "active",
+        "s1", "coder", "gpt-4", "active",
     )
     await conn.execute(
         "INSERT INTO services (service_id, service_name, host_id, port, health) "
@@ -101,18 +96,18 @@ async def _seed(conn) -> None:
     )
     await conn.execute(
         "INSERT INTO fabric_events "
-        "(event_id, sequence, event_type, entity_type, entity_id, mission_id, "
+        "(event_id, sequence, event_type, entity_type, entity_id, "
         " session_id, payload, source_timestamp) "
-        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())",
-        "e1", 0, "MissionCreated", "mission", "m1", "m1", None,
-        json.dumps({"title": "e2e mission"}),
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, now())",
+        "e1", 0, "SessionCreated", "session", "s1", "s1",
+        json.dumps({"title": "e2e session"}),
     )
     await conn.execute(
         "INSERT INTO fabric_events "
-        "(event_id, sequence, event_type, entity_type, entity_id, mission_id, "
+        "(event_id, sequence, event_type, entity_type, entity_id, "
         " session_id, payload, source_timestamp) "
-        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())",
-        "e2", 1, "MissionStageChanged", "mission", "m1", "m1", None,
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, now())",
+        "e2", 1, "SessionUpdated", "session", "s1", "s1",
         json.dumps({"stage": "implementation"}),
     )
 
@@ -144,12 +139,9 @@ def test_migrations_applied_and_round_trip_hydration(seeded_db):
     repo = ControlPlaneRepo()
     source = PostgresSource(dsn=_PG_DSN)
     counts = load_into(repo, source)
-    assert counts == {"missions": 1, "sessions": 1, "services": 1,
+    assert counts == {"sessions": 1, "services": 1,
                       "hosts": 1, "events": 2, "artifacts": 0}
 
-    m = repo.get_mission("m1")
-    assert m["title"] == "e2e mission"
-    assert m["sessions"] == ["s1"]
     s = repo.get_session("s1")
     assert s["model"] == "gpt-4" and s["agent_role"] == "coder"
     h = repo.get_host("h1")
@@ -157,11 +149,11 @@ def test_migrations_applied_and_round_trip_hydration(seeded_db):
     sv = repo.get_service("sv1")
     assert sv["url"] == "http://h1:8080"
 
-    stream = repo.stream("mission", "m1")
-    assert [e["event_type"] for e in stream] == ["MissionCreated",
-                                                 "MissionStageChanged"]
+    stream = repo.stream("session", "s1")
+    assert [e["event_type"] for e in stream] == ["SessionCreated",
+                                                 "SessionUpdated"]
     assert [e["sequence"] for e in stream] == [0, 1]
-    assert repo.recent_events(limit=1)[0]["event_type"] == "MissionStageChanged"
+    assert repo.recent_events(limit=1)[0]["event_type"] == "SessionUpdated"
 
 
 def test_durable_sink_ingest_survives_restart(seeded_db):

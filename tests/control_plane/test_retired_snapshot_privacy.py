@@ -125,3 +125,30 @@ def test_old_snapshot_writes_rejected_before_admission():
     with pytest.raises(ValueError,match="entity type"):
         IngestService(repo).ingest(incoming)
     assert not repo.recent_events(limit=100)
+
+
+@pytest.mark.parametrize("version",[1,2])
+def test_removed_catalog_write_cannot_create_or_update_records(version):
+    repo=ControlPlaneRepo()
+    body={"entity_type":"mission","entity_id":"wK","event_type":"mission.started","payload":{"title":"obsolete"}}
+    if version==2:
+        body.update(schema_version=2,source="pi",event_id="attempt",source_sequence=1)
+    before=repo.export_state()
+    with pytest.raises(ValueError,match="entity type"):
+        IngestService(repo).ingest(body, {"kind":"agent","id":"worker","authenticated_by":"api_key"})
+    assert repo.export_state()==before
+    assert repo.ledger.source_states()==[]
+
+
+@pytest.mark.parametrize("source", ["pi", "herdr"])
+@pytest.mark.parametrize("field", ["mission_id", "mission_source", "mission_key"])
+def test_session_cannot_recreate_removed_bindings(source,field):
+    repo=ControlPlaneRepo()
+    service=IngestService(repo)
+    body={"schema_version":2,"event_id":"e","source":source,"source_sequence":0,"entity_type":"session",
+          "entity_id":"s","event_type":"session.started","payload":{field:"retired-value"}}
+    principal={"kind":"agent","id":"key:a","authenticated_by":"api_key"}
+    assert service.ingest(body,principal)["envelope"]["duplicate"] is False
+    assert field not in repo.get_session("s")
+    assert "retired-value" not in json.dumps(repo.export_state())
+    assert service.ingest(body,principal)["envelope"]["duplicate"] is True

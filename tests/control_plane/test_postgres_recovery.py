@@ -99,7 +99,7 @@ def _reference(db):
 
 
 def _projections(repo):
-    return {key: repo.export_state()[key] for key in ("missions", "sessions", "services", "hosts", "delivery")}
+    return {key: repo.export_state()[key] for key in ("sessions", "services", "hosts", "delivery")}
 
 
 def _inspector_view(repo, sid):
@@ -120,8 +120,7 @@ def test_sink_only_entities_and_partial_history_survive_real_source(db):
     conn = loop.run_until_complete(asyncpg.connect(db.dsn))
     try:
         live = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=loop.run_until_complete))
-        live.upsert_mission("m", title="Persistent mission")
-        live.upsert_session("s", host_id="h", mission_id="m", model="model", cwd="/repo")
+        live.upsert_session("s", host_id="h", workspace_id="w", model="model", cwd="/repo")
         live.upsert_session("s", status="stopped", summary="finished")
         live.upsert_service("h", "api", 8000, session_id="s")
         live.upsert_host("h", "host", "100.64.0.1")
@@ -130,13 +129,13 @@ def test_sink_only_entities_and_partial_history_survive_real_source(db):
     finally:
         loop.run_until_complete(conn.close())
         loop.close()
-    for table in ("missions", "sessions", "services", "hosts"):
+    for table in ("sessions", "services", "hosts"):
         assert db.query(f"SELECT count(*) AS n FROM {table}")[0]["n"] == 0
     expected, original = _reference(db)
     recovered, selected = _source(db)
     assert _projections(recovered) == _projections(expected)
     assert recovered.get_session("s")["status"] == "stopped"
-    assert recovered.get_mission("m")["sessions"] == ["s"]
+    assert recovered.get_session("s")["workspace_id"] == "w"
     assert recovered.stream("ci_fix", "fix") == expected.stream("ci_fix", "fix")
     assert len(selected) == len(original)
 
@@ -144,7 +143,7 @@ def test_sink_only_entities_and_partial_history_survive_real_source(db):
 @pytest.mark.parametrize("seed", range(8))
 def test_random_partial_updates_match_full_replay_and_keep_ledger(db, seed):
     rng = random.Random(seed)
-    rows = [_row("mission", "m", "MissionStarted", {"title": "mission", "stage": "active"}, 0)]
+    rows = [_row("session", "seed", "SessionStarted", {"summary": "seed", "status": "active"}, 0)]
     for n in range(1, 401):
         eid = f"svc-{rng.randrange(4)}"
         p = _snapshot()
@@ -167,7 +166,7 @@ def test_random_partial_updates_match_full_replay_and_keep_ledger(db, seed):
         rows.append(_row("service", eid, event, p, n))
         if n % 11 == 0:
             rows.append(_row("session", "s", "SessionUpdated", {
-                "host_id": "h", "mission_id": "m", "model": "model", "agent_role": "coder",
+                "host_id": "h", "workspace_id": "w", "model": "model", "agent_role": "coder",
                 "status": "stopped" if n > 300 else "active", "commit_sha": None,
                 "interactive_ready": False}, n))
         if n % 17 == 0:
@@ -233,9 +232,9 @@ def test_production_cardinality_snapshot_recovery_and_database_restart(db):
         ("service", "legacy", 565, 174469, "ServiceMetadataObserved", observation),
         ("service", "listener", 3427, 1039182, "ServiceListenerObserved", observation),
         ("service", "legacy", 11, 11, "ServiceRetired", {"retired_at": "2026-10-26T01:00:00+00:00"}),
-        ("session", "session", 391, 399, "SessionStarted", {"host_id": "h", "mission_id": "m", "status": "active"}),
+        ("session", "session", 391, 399, "SessionStarted", {"host_id": "h", "workspace_id": "w", "status": "active"}),
         ("session", "session", 391, 86845, "SessionUpdated", {
-            "host_id": "h", "mission_id": "m", "agent_role": "coder", "model": "model", "status": "stopped"}),
+            "host_id": "h", "workspace_id": "w", "agent_role": "coder", "model": "model", "status": "stopped"}),
         ("host", "host", 4, 12153, "HostHeartbeat", {"host_name": "host", "tailnet_ip": "100.64.0.1", "cpu": 0, "mem": 0}),
     ]
     inspector_counts = dict(tool=86285, usage=38583, message=19582, lifecycle=3228,
@@ -244,7 +243,7 @@ def test_production_cardinality_snapshot_recovery_and_database_restart(db):
         payload = {"kind": kind, "role": "assistant", "text": "captured", "tool": "bash", "call_id": "call",
                    "phase": "end", "output": "complete", "exit_code": 0, "input_tokens": 1,
                    "output_tokens": 1, "path": "a.py", "op": "edit", "diff": "+line", "model": "model",
-                   "mission_id": "m", "reasoning": "none", "run_id": "run", "passed": 1}
+                   "workspace_id": "w", "reasoning": "none", "run_id": "run", "passed": 1}
         specs.append(("inspector", "session", 391, count, f"inspector.{kind}", payload))
     for phase, (kind, prefix, ids, total, event, payload) in enumerate(specs):
         db.query("""
@@ -404,7 +403,7 @@ def test_private_projections_and_mutations_match_full_postgres_replay(db, checkp
               tool("call", "update", event_id="update", output="working"),
               tool("call", "end", event_id="end", exit_code=1, is_error=True),
               {"kind": "usage", "event_id": "usage", "input_tokens": 17, "output_tokens": 9},
-              {"kind": "association", "event_id": "association", "mission_id": "m", "branch": "feature"}]
+              {"kind": "association", "event_id": "association", "handoff_id": "link", "branch": "feature"}]
     try:
         sink = DurableEventSink(conn=conn, run=loop.run_until_complete)
         live = ControlPlaneRepo(sink=sink, now=lambda: 1793059200)
@@ -485,7 +484,7 @@ def test_failed_postgres_read_does_not_publish_partial_recovery(db):
     loop = asyncio.new_event_loop()
     conn = loop.run_until_complete(asyncpg.connect(db.dsn))
     repo = ControlPlaneRepo()
-    repo.upsert_mission("existing", title="not partially replaced")
+    repo.upsert_session("existing", summary="not partially replaced")
     before = repo.export_state()
     try:
         source = PostgresSource(conn, run=loop.run_until_complete, events_table="missing_recovery_table")

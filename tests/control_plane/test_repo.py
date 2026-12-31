@@ -1,31 +1,25 @@
 from herdr_engineering.control_plane import repo
 
 
-def test_mission_create_get_list_stage():
+def test_native_session_lifecycle_preserves_identity():
     r = repo.ControlPlaneRepo()
-    mid = r.create_mission("Dynamic Aliases", purpose="alias resolution")
-    assert mid.startswith("mission_")
-    m = r.get_mission(mid)
-    assert m["title"] == "Dynamic Aliases"
-    assert m["status"] == "ready"
-    assert len(r.list_missions()) == 1
-    r.set_mission_stage(mid, "implementation")
-    assert r.get_mission(mid)["stage"] == "implementation"
-    assert r.get_mission(mid)["status"] == "implementation"
+    key = r.create_session(agent_role="planning")
+    assert r.get_session(key)["status"] == "active"
+    r.upsert_session(key, status="working")
+    assert r.get_session(key)["status"] == "working"
+    assert len(r.list_sessions()) == 1
 
 
-def test_mission_unknown_returns_none():
-    r = repo.ControlPlaneRepo()
-    assert r.get_mission("mission_nope") is None
+def test_unknown_session_returns_none():
+    assert repo.ControlPlaneRepo().get_session("missing") is None
 
 
 def test_session_create_and_list():
     r = repo.ControlPlaneRepo()
-    mid = r.create_mission("m")
-    sid = r.create_session(mission_id=mid, agent_role="implementer", model="gpt-4o")
+    sid = r.create_session(agent_role="implementer", model="gpt-4o")
     assert sid.startswith("session_")
     s = r.get_session(sid)
-    assert s["mission_id"] == mid
+    assert s["agent_role"] == "implementer"
     assert len(r.list_sessions(status="active")) == 1
 
 
@@ -201,7 +195,7 @@ def test_health_reports_self_observability():
     assert h["status"] == "ok"
     # repo-level stats; deployment context (source/version/commit) is overlaid
     # by the HTTP server, not the repo itself
-    assert "events" in h and "missions" in h and "timestamp" in h
+    assert "events" in h and "sessions" in h and "timestamp" in h
     assert "postgres" not in h
     assert h["events"]["ingested"] == 0
 
@@ -306,7 +300,7 @@ def test_identity_survives_ingest_and_durable_event_replay(acknowledged_sink):
     assert rec["herdr_session"] == "eng"
     r.send_message(rec["session_id"], "hello", operation_id="one", dispatcher=lambda *args: {"status": "delivered"})
     r.session_action(rec["session_id"], "stop")
-    _, sessions, _, _, _ = _reconstruct_from_events(r.export_state()["events"])
+    sessions, _, _, _ = _reconstruct_from_events(r.export_state()["events"])
     restored = sessions[rec["session_id"]]
     assert restored["messages"] == 1
     assert restored["status"] == "active"
@@ -438,48 +432,21 @@ def test_recent_events_preserves_distinct_events_with_duplicate_durable_sequence
         'fourth', 'third', 'second', 'other', 'first']
 
 
-def test_stage_analytics_percentiles_bottleneck_and_in_progress():
-    clock = {"t": 1_700_000_000.0}
-    r = repo.ControlPlaneRepo(now=lambda: clock["t"])
-    mid = r.create_mission("stage-a")
-    # implementation: 300ms, review: 600ms (bottleneck). The final 'complete'
-    # transition leaves that stage's run open (in_progress), so it is excluded
-    # from percentiles and stages.
-    r.set_mission_stage(mid, "implementation"); clock["t"] += 0.3
-    r.set_mission_stage(mid, "review");        clock["t"] += 0.6
-    r.set_mission_stage(mid, "complete");      clock["t"] += 0.1
-    # A second mission leaves its current stage open (in_progress).
-    mid2 = r.create_mission("stage-b")
-    r.set_mission_stage(mid2, "implementation"); clock["t"] += 0.2
-    r.set_mission_stage(mid2, "review")
-    a = r.stage_analytics()
-    assert a["bottleneck"] == "review"
-    assert a["stages"]["review"]["p50_ms"] == 600
-    assert a["stages"]["implementation"]["runs"] == 2
-    # Nearest-rank of [200, 300]: p50 = 1st value (200), p95 = 2nd value (300).
-    assert a["stages"]["implementation"]["p50_ms"] == 200
-    assert a["stages"]["implementation"]["p95_ms"] == 300
-    # 'complete' for mid and 'review' for mid2 remain open (in_progress).
-    assert "complete" not in a["stages"]
-    assert a["stages"]["review"]["runs"] == 1
-    assert mid in a["in_progress"] and a["in_progress"][mid] == ["complete"]
-    assert mid2 in a["in_progress"] and a["in_progress"][mid2] == ["review"]
+def test_repeated_reports_count_only_the_current_state():
+    r = repo.ControlPlaneRepo()
+    first = r.create_session()
+    second = r.create_session()
+    for status in ("active","working","working","failed"):
+        r.upsert_session(first,status=status)
+    assert [s["session_id"] for s in r.list_sessions("failed")] == [first]
+    assert [s["session_id"] for s in r.list_sessions("active")] == [second]
 
 
-def test_stage_analytics_tracks_upsert_mission_stage_changes():
-    """Normal ingestion uses upsert_mission; a stage change there must also feed
-    stage analytics (codex P1)."""
-    clock = {"t": 1_700_000_000.0}
-    r = repo.ControlPlaneRepo(now=lambda: clock["t"])
-    r.upsert_mission("pi-1", title="m", stage="ready", source="pi")
-    clock["t"] += 0.25
-    r.upsert_mission("pi-1", title="m", stage="implementation", source="pi")
-    clock["t"] += 0.75
-    r.upsert_mission("pi-1", title="m", stage="complete", source="pi")
-    a = r.stage_analytics()
-    assert a["stages"]["implementation"]["p50_ms"] == 750
-    assert a["bottleneck"] == "implementation"
-    assert a["in_progress"] == {"pi:pi-1": ["complete"]}
+def test_workspace_changes_clear_stale_display_names():
+    r = repo.ControlPlaneRepo()
+    r.upsert_session("s", workspace_id="one", workspace_name="Old name")
+    r.upsert_session("s", workspace_id="two")
+    assert r.get_session("s")["workspace_name"] is None
 
 
 def test_usage_projection_populated_by_legacy_token_usage_writes():
@@ -503,31 +470,11 @@ def test_usage_projection_populated_by_legacy_token_usage_writes():
     assert a2["tokens"]["total"]["output_tokens"] == 2
 
 
-def test_stage_replay_seeds_initial_stage_without_spurious_run():
-    """A mission created via upsert_mission records its initial stage in
-    MissionStarted; an event-only reload must not open a run for that initial
-    stage (codex P1), so a same-stage update stays a no-op."""
-    clock = {"t": 1_700_000_000.0}
-    r = repo.ControlPlaneRepo(now=lambda: clock["t"])
-    r.upsert_mission("pi-1", title="m", stage="ready", source="pi")
-    clock["t"] += 0.1
-    # A same-stage update should NOT open a run in live execution.
-    r.upsert_mission("pi-1", title="m", stage="ready", source="pi")
-    clock["t"] += 0.5
-    r.upsert_mission("pi-1", title="m", stage="implementation", source="pi")
-    clock["t"] += 0.5
-    r.upsert_mission("pi-1", title="m", stage="complete", source="pi")
-    live = r.stage_analytics()
-    # Event-only reload must match: no spurious 'ready' run, one implementation run.
-    state = r.export_state()
-    state.pop("delivery", None)
-    restored = repo.ControlPlaneRepo(now=lambda: clock["t"])
-    restored.import_state(state)
-    replay = restored.stage_analytics()
-    assert "ready" not in live["stages"] and "ready" not in replay["stages"]
-    assert live["stages"]["implementation"]["runs"] == 1
-    assert replay["stages"]["implementation"]["runs"] == 1
-    assert live["stages"]["implementation"]["p50_ms"] == replay["stages"]["implementation"]["p50_ms"]
+def test_restore_does_not_revive_retired_stage_projections():
+    r = repo.ControlPlaneRepo()
+    r.import_state({"version":1,"missions":{"old":{}},"delivery":{"stage_runs":{"old":[{}]}}})
+    assert "missions" not in r.export_state()
+    assert "stage_runs" not in r.export_state()["delivery"]
 
 
 def _pr(r, status, **extra):

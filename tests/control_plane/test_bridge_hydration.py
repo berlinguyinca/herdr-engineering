@@ -54,10 +54,10 @@ class CursorConnection:
 
 def replay_rows(count=2505):
     stamp = "2026-01-01T00:00:00+00:00"
-    return [{"event_id": f"event-{index}", "entity_type": "mission",
-             "entity_id": "pi:M1", "event_type": "MissionUpdated",
+    return [{"event_id": f"event-{index}", "entity_type": "host",
+             "entity_id": "host-one", "event_type": "HostHeartbeat",
              "sequence": index, "source_timestamp": stamp, "ingest_timestamp": stamp,
-             "payload": json.dumps({"title": f"Title {index}", "source": "pi", "stage": "active"})}
+             "payload": json.dumps({"host_name": f"Title {index}", "source": "pi", "stage": "active"})}
             for index in range(count)]
 
 
@@ -68,16 +68,16 @@ def test_cursor_replays_all_rows_then_releases_event_cache_without_refetching_re
     repo = ControlPlaneRepo()
     counts = bridge.load_into(repo, source)
     assert counts["events"] == len(rows)
-    assert [event["event_id"] for event in repo.stream("mission", "pi:M1")] == [
+    assert [event["event_id"] for event in repo._events["host","host-one"]] == [
         row["event_id"] for row in rows]
-    assert repo.get_mission("pi:M1")["title"] == "Title 2504"
+    assert repo.get_host("host-one")["host_name"] == "Title 2504"
     assert conn.transactions == [{"isolation": "repeatable_read", "readonly": True}]
     assert conn.prefetches == [1000]
     assert not conn.in_transaction
     assert "events" not in source._cache
     fetches = list(conn.fetches)
     for _ in range(2):
-        assert source.missions() == source.sessions() == source.services() == source.hosts() == []
+        assert source.sessions() == source.services() == source.hosts() == []
     assert conn.fetches == fetches
     assert len(conn.transactions) == 1
 
@@ -85,7 +85,7 @@ def test_cursor_replays_all_rows_then_releases_event_cache_without_refetching_re
     conn.rows = replay_rows(2506)
     again = ControlPlaneRepo()
     assert bridge.load_into(again, source)["events"] == 2506
-    assert again.get_mission("pi:M1")["title"] == "Title 2505"
+    assert again.get_host("host-one")["host_name"] == "Title 2505"
     assert len(conn.transactions) == 2
     assert "events" not in source._cache
 
@@ -99,7 +99,7 @@ def test_cursor_failure_releases_transaction_and_retry_loads_complete_log():
         bridge.load_into(repo, source)
     assert not conn.in_transaction
     assert source._cache is None
-    assert repo.list_missions() == []
+    assert repo.list_hosts() == []
     conn.fail_at = None
     assert bridge.load_into(repo, source)["events"] == 4
 
@@ -124,7 +124,7 @@ def test_fetch_only_connection_remains_reusable_after_event_cache_release():
     assert len(conn.calls) == calls
     # Explicit event reads refetch the complete snapshot rather than returning an empty log.
     assert len(source.events()) == 3
-    assert len(conn.calls) == calls + 6  # Four resource reads, checkpoint discovery, complete replay.
+    assert len(conn.calls) == calls + 5  # Three resource reads, checkpoint discovery, complete replay.
 
 
 def test_cursor_decodes_once_and_keeps_envelope_fields_and_payload(monkeypatch):
@@ -145,7 +145,7 @@ def test_cursor_decodes_once_and_keeps_envelope_fields_and_payload(monkeypatch):
     cached = source.events()[0]
     assert isinstance(cached["payload"], dict)
     streams, order = bridge._rebuild_events(source.take_events(), reuse=True)
-    event = streams["mission|pi:M1"][0]
+    event = streams["host|host-one"][0]
     assert event is cached
     assert event["payload"] == original_loads(row["payload"])
     assert event["actor"] == original_loads(row["actor"])
@@ -168,9 +168,9 @@ def test_cursor_preserves_full_projection_replay_and_idempotency():
     sink = Sink()
     live = ControlPlaneRepo(sink=sink, now=lambda: 1_800_000_000)
     ingest = IngestService(live)
-    live.upsert_mission("M1", source="pi", title="Old mission", stage="planning")
-    live.set_mission_stage("pi:M1", "implementation")
-    live.set_mission_stage("pi:M1", "review")
+    live.upsert_session("pi:M1", source="pi", summary="Build",status="active")
+    live.upsert_session("pi:M1", status="working")
+    live.upsert_session("pi:M1", status="blocked")
     live.add_token_usage({"request_id": "request1", "mission_id": "pi:M1", "model": "gpt",
                           "input_tokens": 5, "output_tokens": 3})
     live.add_resource_usage({"mission_id": "pi:M1", "kind": "cpu", "value": 7})
@@ -193,8 +193,8 @@ def test_cursor_preserves_full_projection_replay_and_idempotency():
     for _ in range(2):
         restored = ControlPlaneRepo(now=lambda: 1_800_000_000)
         bridge.load_into(restored, source)
-        assert restored.get_mission("pi:M1")["title"] == "Old mission"
-        assert restored.stage_analytics() == live.stage_analytics()
+        assert restored.get_session("pi:M1")["summary"] == "Build"
+        assert restored.get_session("pi:M1")["status"] == live.get_session("pi:M1")["status"]
         assert restored.usage_analytics(mission_id="pi:M1") == live.usage_analytics(mission_id="pi:M1")
         assert restored.get_test_run("run1") == live.get_test_run("run1")
         assert restored.graph.snapshot() == live.graph.snapshot()
@@ -310,7 +310,7 @@ def test_scheduler_policy_replay_does_not_refresh_host_liveness():
          "payload": {"mode": "automatic", "revision": 1}},
     ]
     streams, _ = bridge._rebuild_events(rows)
-    _, _, hosts, _, _ = bridge._reconstruct_from_events(streams)
+    _, hosts, _, _ = bridge._reconstruct_from_events(streams)
     assert hosts["h1"]["status"] == "unavailable"
     assert hosts["h1"]["updated_at"] == "2026-01-01T00:00:00+00:00"
     assert hosts["h1"]["scheduler_policy"] == {"mode": "automatic", "revision": 1}

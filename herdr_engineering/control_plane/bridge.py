@@ -2,7 +2,7 @@
 
 The API/UI serve from the in-memory ``ControlPlaneRepo``. ``load_into``
 hydrates a (typically fresh) repo from a read-only durable view of the Phase-1
-Postgres tables (``missions``, ``sessions``, ``services``, ``hosts``,
+Postgres tables (``sessions``, ``services``, ``hosts``,
 ``fabric_events``), mapping each row into the repo's canonical record shape.
 
 The mapping is a pure function of a ``DurableSource`` (a small read-only
@@ -86,7 +86,7 @@ def _recovery_events_sql(table: str, skip_inspector_upto: int | None = None) -> 
                                     'ownership', 'session_id', 'verified_origin', 'listener_identity',
                                     'metadata_observation', 'metadata_updated_at'])
                             OR (entity_type = 'session' AND event_type = 'SessionUpdated'
-                                AND payload ?& ARRAY['host_id', 'mission_id', 'agent_role', 'model', 'status'])
+                                AND payload ?& ARRAY['host_id', 'agent_role', 'model', 'status'])
                             OR (entity_type = 'host' AND event_type = 'HostHeartbeat'
                                 AND payload ?& ARRAY['host_name', 'tailnet_ip', 'cpu', 'mem'])
                         ) THEN jsonb_build_array(event_type, mission_id, session_id,
@@ -130,9 +130,6 @@ def _iso(value: Any):
 
 class DurableSource:
     """Read-only durable view of control-plane state (sync protocol)."""
-
-    def missions(self) -> list[dict]:
-        raise NotImplementedError
 
     def sessions(self) -> list[dict]:
         raise NotImplementedError
@@ -285,7 +282,6 @@ class PostgresSource(DurableSource):
         conn = self._conn
         recovery_started = time.monotonic()
         snapshot = {
-            "missions": [dict(r) for r in await conn.fetch("SELECT * FROM missions")],
             "sessions": [dict(r) for r in await conn.fetch("SELECT * FROM sessions")],
             "services": [dict(r) for r in await conn.fetch("SELECT * FROM services")],
             "hosts": [dict(r) for r in await conn.fetch("SELECT * FROM hosts")],
@@ -424,9 +420,6 @@ class PostgresSource(DurableSource):
             out.append(event)
         streams, _ = _rebuild_events(out, reuse=True)
         return [e for stream in streams.values() for e in stream]
-
-    def missions(self) -> list[dict]:
-        return self._load()["missions"]
 
     def sessions(self) -> list[dict]:
         return self._load()["sessions"]
@@ -573,17 +566,16 @@ def _ev_payload(event: dict) -> dict:
 
 def _reconstruct_from_events(streams: dict, *, initial_core=None,
                              initial_operator_policies=None) -> tuple[dict, dict, dict, dict, dict]:
-    """Replay the event log to rebuild hosts/missions/sessions/services/artifacts.
+    """Replay the event log to rebuild hosts/sessions/services/artifacts.
 
     ``streams`` is the ``{stream: [events]}`` dict from ``_rebuild_events``.
     Flattened into ingest order, this reconstructs the structured entities that
     the durable write path persists *as events*, so ingestion survives a
     restart even though only ``fabric_events`` is written to. Returns
-    ``(missions, sessions, hosts, services, artifacts)`` dicts keyed by id.
+    ``(sessions, hosts, services, artifacts)`` dicts keyed by id.
     """
     import copy
     seed = initial_core or {}
-    missions: dict = copy.deepcopy(seed.get('missions', {}))
     sessions: dict = copy.deepcopy(seed.get('sessions', {}))
     hosts: dict = copy.deepcopy(seed.get('hosts', {}))
     services: dict = copy.deepcopy(seed.get('services', {}))
@@ -638,39 +630,14 @@ def _reconstruct_from_events(streams: dict, *, initial_core=None,
             h["status"] = "unavailable" if "unavailable" in etype.lower() else p.get("status", "healthy")
             h["last_seen"] = ts
             h["updated_at"] = ts
-        elif et == "mission":
-            source = p.get("source") or (eid.split(":", 1)[0] if ":" in eid else "herdr")
-            mission_id = eid.removeprefix(source + ":") if source != "herdr" else eid
-            m = missions.setdefault(eid, {
-                "mission_id": mission_id, "mission_key": eid, "source": source,
-                "title": eid, "purpose": "",
-                "stage": "active", "status": "active", "created_at": ts,
-                "updated_at": ts, "sessions": [], "cwd": None,
-            })
-            if p.get("title"):
-                m["title"] = p["title"]
-            if p.get("purpose"):
-                m["purpose"] = p["purpose"]
-            if p.get("cwd"):
-                m["cwd"] = p["cwd"]
-            for field in ("repository_id", "commit_sha"):
-                if field in p:
-                    m[field] = p[field]
-            if etype == "MissionStageChanged" and p.get("to"):
-                m["stage"] = m["status"] = p["to"]
-            elif p.get("stage"):
-                m["stage"] = m["status"] = p["stage"]
-            m["updated_at"] = ts
         elif et == "session":
             s = sessions.setdefault(eid, {
-                "session_id": eid, "mission_id": None, "host_id": None,
+                "session_id": eid, "host_id": None,
                 "agent_role": "", "model": "", "status": "active",
                 "created_at": ts, "updated_at": ts, "messages": 0,
                 "tool_calls": 0, "cwd": None, "branch": None, "pid": None,
                 "cmdline": None, "summary": None, "attach": None,
             })
-            if p.get("mission_id"):
-                s["mission_id"] = p["mission_id"]
             if p.get("host_id"):
                 s["host_id"] = p["host_id"]
             if p.get("agent_role"):
@@ -684,7 +651,7 @@ def _reconstruct_from_events(streams: dict, *, initial_core=None,
                 s["workspace_name"] = None
             for k in ("workspace_id", "workspace_name", "pane_id", "terminal_id", "herdr_session", "machine", "agent_session",
                       "revision", "interactive_ready", "launch_pending", "state_change_seq",
-                      "repository_id", "commit_sha", "worktree_id", "mission_key", "mission_source",
+                      "repository_id", "commit_sha", "worktree_id",
                       "transcript", "parent_session_id", "name", "runtime"):
                 if p.get(k) is not None or (k == "commit_sha" and k in p):
                     s[k] = p[k]
@@ -700,14 +667,14 @@ def _reconstruct_from_events(streams: dict, *, initial_core=None,
             s["updated_at"] = ts
         elif et == "artifact":
             a = artifacts.setdefault(eid, {
-                "artifact_id": eid, "session_id": None, "mission_id": None,
+                "artifact_id": eid, "session_id": None,
                 "original_filename": None, "mime_type": None,
                 "size_bytes": 0, "sha256": None, "storage_key": None,
                 "status": "available", "materializations": 0,
                 "artifact_type": "other",
                 "created_at": ts, "updated_at": ts,
             })
-            for k in ("session_id", "mission_id", "mime_type", "size_bytes",
+            for k in ("session_id", "mime_type", "size_bytes",
                       "sha256", "storage_key", "artifact_type", "created_by"):
                 if p.get(k):
                     a[k] = p[k]
@@ -782,11 +749,7 @@ def _reconstruct_from_events(streams: dict, *, initial_core=None,
         host = hosts.setdefault(hid, {'host_id': hid, 'host_name': hid})
         if policy.get('revision', -1) >= (host.get('scheduler_policy') or {}).get('revision', -1):
             host['scheduler_policy'] = policy
-    for sid, s in sessions.items():
-        mid = s.get("mission_key", s.get("mission_id"))
-        if mid and mid in missions and sid not in missions[mid]["sessions"]:
-            missions[mid]["sessions"].append(sid)
-    return missions, sessions, hosts, services, artifacts
+    return sessions, hosts, services, artifacts
 
 
 def load_into(repo, source: DurableSource) -> dict:
@@ -815,28 +778,11 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
         # Refresh a previously consumed snapshot BEFORE reading its tables.
         source.events()
         phase("Postgres fetch and decode (see 'event load' lines above for the split)")
-    missions: dict = {}
-    for row in source.missions():
-        mid = row["mission_id"]
-        created = _iso(row.get("created_at"))
-        missions[mid] = {
-            "mission_id": mid,
-            "title": row.get("title", ""),
-            "purpose": row.get("purpose") or "",
-            "stage": row.get("stage") or row.get("status") or "ready",
-            "status": row.get("status") or row.get("stage") or "ready",
-            "cwd": row.get("cwd"),
-            "created_at": created,
-            "updated_at": _iso(row.get("updated_at") or row.get("created_at")),
-            "sessions": [],
-        }
-
     sessions: dict = {}
     for row in source.sessions():
         sid = row["session_id"]
-        mid = row.get("mission_id")
         sessions[sid] = {
-            "session_id": sid, "mission_id": mid,
+            "session_id": sid,
             "agent_role": row.get("agent_role") or "",
             "model": row.get("model") or "",
             "status": row.get("status") or "active",
@@ -848,8 +794,6 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
             "messages": row.get("messages") or 0,
             "tool_calls": row.get("tool_calls") or 0,
         }
-        if mid in missions:
-            missions[mid]["sessions"].append(sid)
 
     services: dict = {}
     for row in source.services():
@@ -903,20 +847,18 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
                 base[k] = v
 
     if core_override is None:
-        rmissions, rsessions, rhosts, rservices, rartifacts = _reconstruct_from_events(events)
+        rsessions, rhosts, rservices, rartifacts = _reconstruct_from_events(events)
     else:
-        rmissions, rsessions, rhosts, rservices, rartifacts = (
+        rsessions, rhosts, rservices, rartifacts = (
             core_override[name]  # Ownership transfer: core_override is isolated
-            for name in ('missions', 'sessions', 'hosts', 'services', 'artifacts'))
+            for name in ('sessions', 'hosts', 'services', 'artifacts'))
     if capture_event_core:
-        # Capture BEFORE the overlay loop mutates rmissions/rsessions/etc.
+        # Capture BEFORE the overlay loop mutates rsessions/etc.
         # Keep deepcopy here because the overlay loop will mutate these objects.
         repo._checkpoint_event_core = copy.deepcopy(dict(zip(
-            ('missions','sessions','hosts','services','artifacts'),
-            (rmissions,rsessions,rhosts,rservices,rartifacts))))
+            ('sessions','hosts','services','artifacts'),
+            (rsessions,rhosts,rservices,rartifacts))))
     phase("reconstruct entities from events")
-    for mid, m in rmissions.items():
-        _overlay(missions.setdefault(mid, m), m)
     for sid, s in rsessions.items():
         _overlay(sessions.setdefault(sid, s), s)
     for hid, h in rhosts.items():
@@ -965,19 +907,10 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
     artifacts: dict = {}
     for aid, a in rartifacts.items():
         artifacts[aid] = a
-    # Rebuild membership after overlaying event-proven session bindings. A
-    # stale structured row must not leave an association in another namespace.
-    for mission in missions.values():
-        mission["sessions"] = []
-    for sid, s in sessions.items():
-        mid = s.get("mission_key", s.get("mission_id"))
-        if mid in missions and sid not in missions[mid]["sessions"]:
-            missions[mid]["sessions"].append(sid)
-
     restored_state = {
         **(projection_state or {}),
         "version": 1,
-        "missions": missions, "sessions": sessions, "services": services,
+        "sessions": sessions, "services": services,
         "hosts": hosts, "artifacts": artifacts, "blobs": {}, "leases": {},
         "telemetry": (projection_state or {}).get('telemetry', {}),
         "events": events, "event_order": event_order,
@@ -1013,6 +946,6 @@ def _load_full_into(repo, source: DurableSource, *, core_override=None,
     repo.import_state(restored_state)
     # Compact projection recovery must not truncate the raw history API.
     repo._durable_history = source if isinstance(source, PostgresSource) else None
-    return {"missions": len(missions), "sessions": len(sessions),
+    return {"sessions": len(sessions),
             "services": len(services), "hosts": len(hosts),
             "events": len(event_order), "artifacts": len(artifacts)}
