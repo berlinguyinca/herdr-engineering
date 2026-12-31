@@ -24,12 +24,36 @@ PRIVATE_FEED_EVENTS = frozenset({OUTCOME_EVENT, "SummaryReportRequested", "Summa
                                  "SummaryReportFailed", "DeploymentForceRefused", "DeploymentAckRefused"})
 
 
+# The entity types the activity feed and the event history show. Anything else stays in the journal unseen: retired types,
+# and new ones until they are added here (test_activity_event_types.py asks for that decision).
+PUBLIC_TYPES = frozenset("""
+    host session service artifact handoff test_run build review review_finding pull_request
+    task note workspace ledger platform lifecycle repository request span communication
+    ai_sync fleet_rollout token_usage resource_usage skill build_cache llm_key custom_model
+    ci_fix ci_logtests ci_observation ci_pipeline ci_report ci_telemetry
+    dispatch_failed dispatch_launch dispatch_plan dispatch_refused
+    restart_action restart_escalate restart_failed restart_plan restart_refused restart_skipped
+    scheduler_lease scheduler_observation scheduler_reservation
+    peer_expired peer_outcome peer_reclaimed peer_rejected peer_request peer_response
+    deployment_action deployment_alert plannotator_review
+    pr_gate pr_gate_author pr_gate_main pr_gate_notice review_job
+    architecture_snapshot architecture_job architecture_link
+""".split())
+
+
 def private_activity(event):
+    """True for a stored event the activity feed and the event history must not show."""
+    return event.get("entity_type") not in PUBLIC_TYPES or event.get("event_type") in PRIVATE_FEED_EVENTS
+
+
+def private_live_event(event):
+    """The rule for live events, which pages also use as refresh hints. Ingest refuses retired types, so none arrive here."""
     return (str(event.get("entity_type", "")).casefold() in PRIVATE_FEED_STREAMS
             or event.get("event_type") in PRIVATE_FEED_EVENTS)
 
 
 def hidden_history(kind):
+    """True for types left out of the restored event order. Stored checkpoints depend on it, so reads use PUBLIC_TYPES."""
     return kind.casefold() in PRIVATE_TYPES or kind.casefold().startswith('collab')
 
 
@@ -354,10 +378,10 @@ async def recent_public_events(conn, table, limit):
     if type(limit) is not int or limit < 1:
         return []
     predicate = """entity_type <> '' AND entity_id <> ''
-                   AND lower(entity_type)<>ALL($1::text[]) AND lower(entity_type) NOT LIKE 'collab%'
+                   AND entity_type=ANY($1::text[])
                    AND NOT (source_sequence IS NOT NULL AND entity_type=ANY($2::text[]))
                    AND event_type <> ALL($4::text[])"""
-    args = list(PRIVATE_TYPES | PRIVATE_FEED_STREAMS), list(ENVELOPE_ONLY)
+    args = list(PUBLIC_TYPES), list(ENVELOPE_ONLY)
     async with conn.transaction(isolation='repeatable_read', readonly=True):
         rows = list(await conn.fetch(
             f'SELECT * FROM {table} WHERE projection_position IS NOT NULL AND {predicate} '
