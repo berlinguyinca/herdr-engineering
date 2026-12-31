@@ -8,13 +8,16 @@ The answer carries ids, labels and states only. A source that cannot be read is 
 from __future__ import annotations
 
 import re
-from collections import Counter, defaultdict
+from collections import defaultdict
+from datetime import UTC, datetime
+from weakref import WeakKeyDictionary
 
 from . import pr_trail, project_links, review_refs, session_commits
 
 KINDS = ("session", "host", "service", "ci", "review", "pr", "project")
 CAP = 20
 _TEXT = 120
+_RUNS = WeakKeyDictionary()  # repo -> (CI version, usable runs, ambiguous runs)
 
 
 def _text(value, limit=_TEXT):
@@ -331,6 +334,42 @@ def _session_reference(session):
     return session.get("repository_id")
 
 
+def _pipeline_runs(repo):
+    """``(usable, ambiguous)`` retained runs, normalized once per change of the CI records.
+
+    An ID that names runs of two CI providers is ambiguous, and none of its runs is usable.
+    """
+    version = repo.ci_reports_version()  # read first: a later write only causes another read
+    cached = _RUNS.get(repo)
+    if cached and cached[0] == version:
+        return cached[1:]
+    found = defaultdict(list)
+    for row in repo.ci_reports()["pipelines"]:
+        # Steps and other nested details are no evidence; do not keep a copy of them.
+        run = {k: v for k, v in _run_context(row).items() if not isinstance(v, (dict, list))}
+        found[_ci_id(row)].append(run)
+    usable, ambiguous = [], []
+    for same in found.values():
+        # An upgrade can leave the old observation of a run next to
+        # the new one. Anything less certain stays a collision.
+        if len(same) == 2:
+            same = next(([a] for a, b in (same, same[::-1]) if _same_run(a, b)), same)
+        (usable if len(same) == 1 else ambiguous).extend(same)
+    _RUNS[repo] = (version, usable, ambiguous)
+    return usable, ambiguous
+
+
+def _during(session, row):
+    """Whether a run may belong to the time of a session.
+
+    A session without a commit of its own reports its base commit, which older runs and
+    other agents share. A run or session without a time cannot be excluded this way.
+    """
+    at = session_commits._time(row.get("created_at"))
+    window = session_commits._window(session, datetime.now(UTC))
+    return at is None or window is None or window[0] <= at <= window[2]
+
+
 def _repo_match(session, row):
     identity = project_links._identity({**session, "repository_id": _session_reference(session)})
     sha = project_links._commit({"commit_sha": session.get("commit_sha")})
@@ -341,6 +380,7 @@ def _repo_match(session, row):
         and project_links._commit(row) == sha
         and not row.get("repository_identity_conflict")
         and not row.get("commit_identity_conflict")
+        and _during(session, row)
     )
 
 
@@ -366,33 +406,10 @@ def related(repo, kind, entity_id, *, now_llm=True):
             partial.append(name)
             return []
 
-    collisions = set()
-    ambiguous_runs = []
-
-    def pipelines():
-        try:
-            found = defaultdict(list)
-            for row in repo.ci_reports()["pipelines"]:
-                found[_ci_id(row)].append(_run_context(row))
-            rows = []
-            for same in found.values():
-                # An upgrade can leave the old observation of a run next to
-                # the new one. Anything less certain stays a collision.
-                if len(same) == 2:
-                    same = next(([a] for a, b in (same, same[::-1]) if _same_run(a, b)), same)
-                rows.extend(same)
-            counts = Counter(map(_ci_id, rows))
-            if any(count > 1 for count in counts.values()):
-                ambiguous_runs.extend(r for r in rows if counts[_ci_id(r)] > 1)
-                collisions.update(
-                    str(r.get("provider_repo_id")) for r in rows if counts[_ci_id(r)] > 1
-                )
-                partial.append("ci")
-            return [row for row in rows if counts[_ci_id(row)] == 1]
-        except Exception:  # noqa: BLE001
-            if "ci" not in partial:
-                partial.append("ci")
-            return []
+    def name_ci(affected):
+        """Name CI when an ambiguous run would have been part of this answer."""
+        if affected and "ci" not in partial:
+            partial.append("ci")
 
     def llm(**flt):
         if not now_llm:
@@ -416,9 +433,13 @@ def related(repo, kind, entity_id, *, now_llm=True):
         pulls = optional(
             "pull_requests", lambda: [_pull_context(p) for p in repo.list_pull_requests()]
         )
-        runs = pipelines()
+        try:
+            runs, ambiguous_runs = _pipeline_runs(repo)
+        except Exception:  # noqa: BLE001
+            runs, ambiguous_runs = [], []
+            partial.append("ci")
         origins = defaultdict(set)
-        missing = set(partial) - ({"ci"} if ambiguous_runs else set())
+        missing = set(partial)
         for record in [*sessions, *reviews, *pulls, *runs, *ambiguous_runs]:
             ref = pr_trail._key(
                 (
@@ -503,6 +524,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
         except Exception:  # noqa: BLE001
             partial.append("services")
         own_runs = [row for row in runs if _repo_match(s, row)]
+        name_ci(any(_repo_match(s, row) for row in ambiguous_runs))
         own_reviews = [r for r in reviews if r.get("session_id") == entity_id]
         for row in own_runs:
             c.add("ci", _ci_item(row))
@@ -544,7 +566,10 @@ def related(repo, kind, entity_id, *, now_llm=True):
     elif kind == "ci":
         row = next((r for r in runs if _ci_id(r) == entity_id), None)
         if row is None:
-            return None
+            if not any(_ci_id(r) == entity_id for r in ambiguous_runs):
+                return None
+            name_ci(True)
+            row = {}  # known, but nothing says which of the runs is meant
         by_agent = defaultdict(list)
         for review in reviews:
             if isinstance(review.get("session_id"), str):
@@ -570,9 +595,14 @@ def related(repo, kind, entity_id, *, now_llm=True):
             if linked(r, pr):
                 c.add("pr", _pr_item(pr))
         if r.get("session_id") in by_session:
-            for row in runs:
-                if _repo_match(by_session[r["session_id"]], row) and review_matches_run(r, row):
-                    c.add("ci", _ci_item(row))
+            s = by_session[r["session_id"]]
+
+            def reviewed(row):
+                return _repo_match(s, row) and review_matches_run(r, row)
+
+            for row in filter(reviewed, runs):
+                c.add("ci", _ci_item(row))
+            name_ci(any(map(reviewed, ambiguous_runs)))
     elif kind == "pr":
         p = repo.get_pull_request(entity_id)
         if p is None:
@@ -586,6 +616,10 @@ def related(repo, kind, entity_id, *, now_llm=True):
         for row in runs:
             if linked(row, p):
                 c.add("ci", _ci_item(row))
+                for s in sessions:
+                    if _repo_match(s, row):
+                        c.add("agents", _session_item(s))
+        name_ci(any(linked(row, p) for row in ambiguous_runs))
     else:  # project: the repository id
         mine = [s for s in sessions if s.get("repository_id") == entity_id]
 
@@ -607,12 +641,13 @@ def related(repo, kind, entity_id, *, now_llm=True):
         paths = {r.get("repository_id") or r.get("repository") for r in numbered}
         if numbered and (
             len(providers) > 1
-            or entity_id in collisions
+            or any(str(r.get("provider_repo_id")) == entity_id for r in ambiguous_runs)
             or any(r.get("repository_identity_conflict") for r in numbered)
             or (len(paths) > 1 and not all(matches(next(iter(paths)), path) for path in paths))
         ):
             return None
         rows = numbered or [r for r in runs if belongs(r)]
+        name_ci(any(belongs(r) for r in ambiguous_runs))
         prs = [p for p in pulls if belongs(p)]
         project_reviews = [r for r in reviews if belongs(r)]
         if not (mine or rows or prs or project_reviews):

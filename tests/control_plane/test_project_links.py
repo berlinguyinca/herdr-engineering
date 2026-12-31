@@ -320,6 +320,14 @@ def test_single_label_forge_and_missing_commit_handling():
     assert run["language"]=="Rust" and run["related_sessions"]==[]
 
 
+def test_empty_forge_host_of_a_run_counts_as_absent():
+    view=snapshot()
+    view["pipelines"]["org/frontend"][0]["forge_host"]=""
+    row=annotate_ci(view,records([{"session_id":"s","repository_id":"github.com/org/frontend","commit_sha":SHA}]))["pipelines"]["org/frontend"][0]
+    assert not row.get("repository_identity_conflict")
+    assert row["related_sessions"]==[{"session_id":"s"}]
+
+
 def test_explicit_forge_host_conflict_cannot_be_overwritten():
     from herdr_engineering.control_plane.repo import ControlPlaneRepo
     repo=ControlPlaneRepo()
