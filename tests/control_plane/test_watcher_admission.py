@@ -295,6 +295,8 @@ def test_failures_before_a_release_do_not_count_toward_the_next_pause(database):
 
     fail("one")
     fail("two")
+    # The clock may be set back between a failure and the release.
+    run(conn.execute("UPDATE watcher_attempt SET finished_at=finished_at+interval '1 day'"))
     run(gate.resume(_decide(conn, run, "approve"), owner="owner", generation=0))
     fail("three")
     fail("four")
