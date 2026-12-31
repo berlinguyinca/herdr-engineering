@@ -85,7 +85,6 @@ class Src(DurableSource):
     def __init__(self, rows):
         self._rows = rows
 
-    def missions(self): return []
     def sessions(self): return []
     def services(self): return []
     def hosts(self): return []

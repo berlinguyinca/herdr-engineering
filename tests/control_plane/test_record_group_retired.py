@@ -86,8 +86,15 @@ def test_a_v2_sender_is_stored_without_the_identity_and_redelivery_stays_a_dupli
     restarted = IngestService(ControlPlaneRepo(sink=sink))
     for body in bodies:
         assert service.ingest(body, PRINCIPAL)["envelope"]["duplicate"] is True
-        if body["entity_type"] != "review_finding":      # refused before the ledger without its review in memory
-            assert restarted.ingest(body, PRINCIPAL)["envelope"]["duplicate"] is True
+        assert restarted.ingest(body, PRINCIPAL)["envelope"]["duplicate"] is True
+    # The fresh process does not know review r1: a stored finding is a duplicate, changed content a conflict, a new one refused.
+    finding = next(b for b in bodies if b["entity_type"] == "review_finding")
+    again = IngestService(ControlPlaneRepo(sink=sink))
+    with pytest.raises(EnvelopeConflict):
+        again.ingest({**finding, "payload": {"severity": "low", "summary": "other"}}, PRINCIPAL)
+    with pytest.raises(KeyError):
+        again.ingest({**finding, "event_id": "e-new", "source_sequence": 99}, PRINCIPAL)
+    assert len(stored(run, conn)) == len(rows)
     changed = {**bodies[0], "payload": {**bodies[0]["payload"], "mission_id": "different"}}
     with pytest.raises(EnvelopeConflict):
         service.ingest(changed, PRINCIPAL)

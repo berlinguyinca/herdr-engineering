@@ -32,9 +32,6 @@ class Source(DurableSource):
     def __init__(self, rows):
         self.rows = copy.deepcopy(rows)
 
-    def missions(self):
-        return []
-
     def sessions(self):
         return []
 

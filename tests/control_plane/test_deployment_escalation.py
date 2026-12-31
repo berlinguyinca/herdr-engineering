@@ -609,10 +609,10 @@ def test_escalations_survive_a_restart_and_file_no_second_issue(tmp_path, acknow
         w.close()
 
     class Source:
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
         def events(self):
             return list(acknowledged_sink.events)
