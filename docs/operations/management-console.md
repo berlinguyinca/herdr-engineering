@@ -167,9 +167,13 @@ in the audit ledger. Resolving the card alone never resumes a paused target.
    to `/api/v1/watchers/resume`. Use the integer generation from a fresh status
    read. The global STOP must be off. An HTTP 409 means the release did not
    occur. Check for unfinished work, a changed generation or an obsolete card.
+   An attempt abandoned by a dead supervisor also counts as unfinished, even
+   after its window lapsed. It blocks the release until trusted code settles it
+   with `WatcherGate.finish`. No HTTP route does this.
 4. Refresh status. The release records the owner and generation, without
    launching work or clearing charges. If the window still has no capacity,
-   a new attempt will pause the target again.
+   a new attempt will pause the target again. Failures from before the release
+   no longer count toward a repeated-failure pause.
 
 ### Reading status
 
