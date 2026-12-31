@@ -125,6 +125,22 @@ def test_failed_refresh_is_stale_then_unavailable(capture):
     assert third["observed_at"] == first["observed_at"]
 
 
+def test_holds_of_a_cluster_removed_from_the_policy_stay_visible():
+    held = {"jobs": 2, "cpus": 3, "gpus": 0, "memory_mib": 2048}
+    saved = {
+        "policy": {"global_jobs": 5, "clusters": {}},
+        "usage": {"compute": held, "removed": held},
+    }
+    read = {"alias": "compute", "label": "Compute", "status": "fresh"}
+    read |= {"observed_at": None, "observation": None}
+    report = sc.combine([read], saved, datetime(2026, 12, 30, tzinfo=UTC))
+    assert report["global_jobs"] == {"limit": 5, "held": 4}
+    assert [row["alias"] for row in report["clusters"]] == ["compute", "removed"]
+    assert report["clusters"][1]["status"] == "not_configured"
+    for row in report["clusters"]:
+        assert row["reservation"] is None and row["unreserved_holds"] == held
+
+
 def get(server, role="viewer", suffix=""):
     key = next((k for k, v in server._keys.items() if v == role), None)
     request = Request(
@@ -153,6 +169,7 @@ def test_report_joins_observed_capacity_with_the_reservation(decisions, capture)
     assert status == 200 and found["global_jobs"] == {"limit": 2, "held": 1}
     compute, other = found["clusters"]
     assert compute["observation"]["free"]["cpus"] == 32 and compute["status"] == "fresh"
+    assert compute["unreserved_holds"] is None  # these holds are inside the reservation
     assert compute["reservation"] == {
         "window": "always",
         "open": True,
