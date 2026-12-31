@@ -8,7 +8,7 @@ const GROUPS = [
   ['agents', 'Agents', 'session'], ['host', 'Host', 'host'], ['service', 'Services', 'service'],
   ['ci', 'CI runs', 'ci'], ['review', 'Reviews', 'review'], ['pr', 'Pull requests', 'pr'],
 ];
-const SOURCE_NAME = { sessions: 'agents', ci: 'CI', services: 'services', llm: 'LLM usage' };
+const SOURCE_NAME = { sessions: 'agents', ci: 'CI', services: 'services', llm: 'LLM usage', reviews: 'reviews', pull_requests: 'pull requests' };
 
 export const relatedStyles = `<style>.rel{margin:14px 0}.rel h2{font-size:15px;margin:0 0 8px}.rel dl{display:grid;grid-template-columns:minmax(80px,auto) minmax(0,1fr);gap:6px 14px;margin:0}
 .rel dt{color:var(--text-secondary)}.rel dd{margin:0;display:flex;flex-wrap:wrap;gap:4px 12px;overflow-wrap:anywhere}.rel .rel-state{color:var(--text-secondary);font-size:12px}

@@ -93,6 +93,34 @@ def _review_item(r):
     return _item(r["review_id"], r.get("reviewer") or "Review", r.get("verdict") or r.get("status"))
 
 
+def _split_page(link, repositories):
+    """Split a normalized web link into its repository and the page below it.
+
+    A forge has no repository below another one, so every page under a known
+    repository belongs to it. Without one, only a pull request or commit page
+    shows where the repository path ends.
+    """
+    for repository in repositories:
+        if repository and link.startswith(repository + "/"):
+            return repository, link[len(repository) + 1 :]
+    match = re.fullmatch(
+        r"([^/]+/[^/]+/.+?)/((?:-/)?(?:merge_requests|pulls?|commit)/[^/]+(?:/.*)?)", link
+    )
+    return match.groups() if match else (link, "")
+
+
+def _same_run(scoped, legacy):
+    """Whether an observation without a provider address repeats a provider-scoped one."""
+    commit = project_links._commit(scoped)
+    return bool(
+        scoped.get("provider_url")
+        and not legacy.get("provider_url")
+        and scoped.get("repository") == legacy.get("repository")
+        and commit
+        and commit == project_links._commit(legacy)
+    )
+
+
 def _run_context(row):
     """Normalize provider run links before comparing session and PR evidence."""
     run = dict(row)
@@ -175,25 +203,37 @@ def _run_context(row):
     if url and not link:
         run["repository_identity_conflict"] = True
     if link:
-        match = re.fullmatch(r"([^/]+/[^/]+/.+?)/(?:-/)?(merge_requests|pull|commit)/([^/]+)", link)
-        if match:
-            link, kind, ref = match.groups()
-            if kind == "commit":
-                commits = {
-                    project_links._commit({key: row.get(key)})
-                    for key in ("commit_sha", "commit", "revision")
-                }
-                commits.discard(None)
-                if not project_links._commit({"commit_sha": ref}) or (
-                    commits and commits != {ref.lower()}
-                ):
-                    run["commit_identity_conflict"] = True
-                elif not commits:
-                    run["commit_sha"] = ref.lower()
-            elif not re.fullmatch("[1-9][0-9]{0,9}", ref) or (numbers and numbers != {int(ref)}):
+        paths = [qualified, transport, project_links.canonical_repository(row.get("repository"))]
+        if host and isinstance(row.get("repository"), str):
+            paths.append(
+                project_links.canonical_repository(
+                    f"https://{host}/{row['repository'].strip().strip('/')}"
+                )
+            )
+        link, page = _split_page(link, paths)
+        reference = re.match(r"(?:-/)?(merge_requests|pulls?|commit)/([^/]+)", page)
+        kind, ref = reference.groups() if reference else (None, "")
+        sha = project_links._PAGE_COMMIT.search(page)
+        if sha:
+            commits = {
+                project_links._commit({key: row.get(key)})
+                for key in ("commit_sha", "commit", "revision")
+            }
+            commits.discard(None)
+            if commits and commits != {sha[1].lower()}:
+                run["commit_identity_conflict"] = True
+            elif not commits:
+                run["commit_sha"] = sha[1].lower()
+        elif kind == "commit":
+            run["commit_identity_conflict"] = True
+        if kind in ("merge_requests", "pull", "pulls"):
+            if re.fullmatch("[1-9][0-9]{0,9}", ref):
+                if numbers and numbers != {int(ref)}:
+                    run["repository_identity_conflict"] = True
+                else:
+                    run["pull_request_number"] = int(ref)
+            elif kind != "pulls":  # "pulls/<name>" is a filtered list, not a reference
                 run["repository_identity_conflict"] = True
-            else:
-                run["pull_request_number"] = int(ref)
         run["forge_url"] = "https://" + link
         run["forge_host"] = link.split("/", 1)[0]
         if (
@@ -325,7 +365,16 @@ def related(repo, kind, entity_id, *, now_llm=True):
 
     def pipelines():
         try:
-            rows = [_run_context(row) for row in repo.ci_reports()["pipelines"]]
+            found = defaultdict(list)
+            for row in repo.ci_reports()["pipelines"]:
+                found[_ci_id(row)].append(_run_context(row))
+            rows = []
+            for same in found.values():
+                # An upgrade can leave the old observation of a run next to
+                # the new one. Anything less certain stays a collision.
+                if len(same) == 2:
+                    same = next(([a] for a, b in (same, same[::-1]) if _same_run(a, b)), same)
+                rows.extend(same)
             counts = Counter(map(_ci_id, rows))
             if any(count > 1 for count in counts.values()):
                 ambiguous_runs.extend(r for r in rows if counts[_ci_id(r)] > 1)

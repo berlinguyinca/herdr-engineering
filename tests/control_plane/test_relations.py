@@ -742,3 +742,82 @@ def test_clone_disambiguates_repeated_dotted_forge_namespace():
     for kind, key, group in [("session", "s", "agents"), ("pr", "p", "pr")]:
         assert _ids(relations.related(repo, kind, key), "ci") == {"7:1"}
         assert _ids(relations.related(repo, "ci", "7:1"), group) == {key}
+
+
+@pytest.mark.parametrize("qualified", [True, False])
+@pytest.mark.parametrize(
+    ("identity", "page", "linked"),
+    [
+        ("github.com/org/frontend", "releases/tag/v1.2.0", True),
+        ("github.com/org/frontend", "tree/main", True),
+        ("github.com/org/frontend", "actions/runs/12", True),
+        ("github.com/org/frontend", "pull/8/commits/" + "a" * 40, True),
+        ("github.com/org/frontend", "pull/8/commits/" + "1" * 40, False),
+        ("github.com/org/frontend", "commit/not-a-commit", False),
+        ("git.example/org/app", "pulls/7", True),
+        ("git.example/org/app", "releases/tag/v1", True),
+        ("gitlab.com/group/nested/app", "-/tags/v1", True),
+        ("gitlab.com/group/nested/app", "-/commit/abc", False),
+    ],
+)
+def test_run_pages_inside_the_repository_link_like_the_ci_page(identity, page, linked, qualified):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id=identity, commit_sha="a" * 40)
+    repo.observe_ci_pipeline(
+        {
+            "repository": identity if qualified else identity.split("/", 1)[1],
+            "provider_repo_id": 9,
+            "run_number": 1,
+            "forge_url": f"https://{identity}/{page}",
+            "revision": "a" * 40,
+        }
+    )
+    assert _ids(relations.related(repo, "session", "s"), "ci") == ({"9:1"} if linked else set())
+
+
+def test_a_repository_whose_name_only_starts_the_same_is_another_repository():
+    for url in (
+        "https://git.example/org/app2/pulls/7",
+        "https://git.example/org/app-old/releases/tag/v1",
+    ):
+        run = relations._run_context({"repository_id": "git.example/org/app", "forge_url": url})
+        assert run["repository_identity_conflict"], url
+
+
+def test_gitea_pull_request_url_links_its_review_and_run():
+    repo = ControlPlaneRepo()
+    repo.upsert_pull_request(
+        "p", repository="org/app", number=7, url="https://git.example/org/app/pulls/7"
+    )
+    repo.upsert_review("r", repository="git.example/org/app", pull_request_number=7)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "git.example/org/app",
+            "provider_repo_id": 9,
+            "run_number": 1,
+            "forge_url": "https://git.example/org/app/pulls/7",
+        }
+    )
+    found = relations.related(repo, "pr", "p")
+    assert _ids(found, "review") == {"r"} and _ids(found, "ci") == {"9:1"}
+
+
+@pytest.mark.parametrize(
+    ("legacy", "collapsed"),
+    [({}, True), ({"revision": "b" * 40}, False), ({"revision": None}, False)],
+)
+def test_only_an_equal_legacy_observation_yields_to_its_provider_scoped_run(legacy, collapsed):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/app", commit_sha="a" * 40)
+    row = {
+        "repository": "github.com/org/app",
+        "provider_repo_id": 7,
+        "run_number": 1,
+        "revision": "a" * 40,
+    }
+    repo.observe_ci_pipeline({**row, **legacy})
+    repo.observe_ci_pipeline({**row, "provider_url": "https://ci.test"})
+    found = relations.related(repo, "session", "s")
+    assert _ids(found, "ci") == ({"7:1"} if collapsed else set())
+    assert ("ci" in found["partial"]) is not collapsed
+    assert (relations.related(repo, "ci", "7:1") is not None) is collapsed
