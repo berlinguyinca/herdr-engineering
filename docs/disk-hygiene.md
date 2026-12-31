@@ -173,6 +173,30 @@ and fail closed.
   belongs to another kind of process; an unreadable pid file keeps it), nothing under it changed for
   `tmp.min_age_hours`, and no process has it as cwd, open file or argument. Dry run reports
   `would_remove` under `stale_postgres`. Part of the `tmp.postgres` switch.
+- Idle pytest basetemps (`pytest --basetemp=DIR`, which pytest never cleans up after the run) under the
+  directories you list in `tmp.basetemp_roots`. Opt-in; the default `[]` does nothing:
+
+  ```yaml
+  disk_hygiene:
+    tmp:
+      basetemp_roots: ["~/.cache/hpt"]   # absolute or ~ paths, user config only
+      basetemp_idle_hours: 24
+  ```
+
+  Only a directory recognised by its content as a basetemp is removed, so scripts, logs and checkouts next to
+  or above it stay. It is recognised when it is not empty and either every entry is a real `popen-gw<N>`
+  directory (xdist), or every entry is a directory whose name ends in a digit or a `<name>current` symlink
+  with an absolute target `<name><N>` in the same directory, at least one of which points at an existing
+  directory. One other entry (a file, `.git`, a lock file a test put next to the worker dirs, any other name)
+  keeps it. The roots are searched 4 levels deep, never through a symlink, never inside a directory that holds
+  `.git` (file or directory) and never inside a basetemp; a configured root is never removed, and a missing
+  one is ignored. It goes when nothing under it changed for `tmp.basetemp_idle_hours` (24) and no process has
+  it as cwd, open file or argument. Rows are reported under `basetemp`.
+
+  A basetemp can hold hundreds of thousands of files. The job has no run-time limit (systemd `oneshot`,
+  launchd) and a new run does not start while one is running. A removal that is stopped or fails half way
+  leaves a directory that is still recognised (the `current` links and what they point at go last); it counts
+  as changed, so a later run finishes it after another idle period.
 
 **`xcode`** (hourly, macOS only; a clean no-op elsewhere)
 
@@ -232,7 +256,8 @@ disk_hygiene:            # every key optional; default is on
   min_idle_hours: 2
   pr_source: gh          # gh | git
   worktrees: {enabled: true}
-  tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true}
+  tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true,
+        basetemp_roots: [], basetemp_idle_hours: 24}   # pytest --basetemp dirs; opt-in
   xcode: {enabled: true, min_idle_days: 2}      # macOS only
   lowdisk: {enabled: true, min_free_gb: 15}     # macOS only
   ai_sync: {enabled: true, max_age_days: 7, keep: 20}
