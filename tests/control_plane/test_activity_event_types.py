@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -25,7 +26,7 @@ asyncpg = pytest.importorskip("asyncpg")
 PACKAGE = Path(__file__).parents[2] / "herdr_engineering"
 VISIBLE = ("pr_gate", "pr_gate_notice", "pr_gate_author", "pr_gate_main", "review_job",
            "architecture_snapshot", "architecture_job", "architecture_link", "session", "note")
-HIDDEN = ("mission", "mission_activity", "mission_activity_store", "Mission", "never_approved", "review_request", "collab")
+HIDDEN = ("mission", "mission_activity", "mission_activity_store", "Mission", "never_approved", "review_request", "collab", "team")
 
 
 def fill(repo):
@@ -101,13 +102,34 @@ def test_the_stored_feed_hides_old_rows_without_deleting_them(pg):
         loop.close()
 
 
+# record_event calls that pass on a type chosen by their caller, by file: ingest checks it against INGEST_ENTITY_TYPES.
+FORWARDED = {"ingest.py": 2}
+# Files that add rows to the journal with their own SQL, and the types they write.
+SQL_WRITERS = {"work_graph_store.py": {"team"}}
+# Room rows: a feed shared by all readers must not show them. The team routes check who may read them.
+ROOM_TYPES = {"team"}
+
+
+def string_constants(tree):
+    return {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+            and isinstance(n.value.value, str) for t in n.targets if isinstance(t, ast.Name)}
+
+
+def imported_constants(tree, by_module):
+    return {a.asname or a.name: by_module[n.module.rsplit(".", 1)[-1]][a.name]
+            for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module for a in n.names
+            if a.name in by_module.get(n.module.rsplit(".", 1)[-1], {})}
+
+
 def recorded_types():
-    """The entity type of every record_event call: a literal, or a constant of the same module."""
-    found = {}
-    for path in PACKAGE.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        names = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
-                 for t in n.targets if isinstance(t, ast.Name)}
+    """The entity type of every record_event call (literal, own or imported constant), and a count of the others by file."""
+    trees = {path: ast.parse(path.read_text(encoding="utf-8")) for path in PACKAGE.rglob("*.py")}
+    by_module = {}
+    for path, tree in trees.items():
+        by_module.setdefault(path.stem, {}).update(string_constants(tree))
+    found, unresolved = {}, {}
+    for path, tree in trees.items():
+        names = {**imported_constants(tree, by_module), **string_constants(tree)}
         for call in ast.walk(tree):
             if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "record_event"
                     and len(call.args) >= 3):
@@ -116,13 +138,21 @@ def recorded_types():
             value = kind.value if isinstance(kind, ast.Constant) else names.get(getattr(kind, "id", None))
             if isinstance(value, str):
                 found.setdefault(value, f"{path.name}:{call.lineno}")
-    return found
+            else:
+                unresolved[path.name] = unresolved.get(path.name, 0) + 1
+    return found, unresolved
 
 
 def test_every_type_the_control_plane_writes_is_either_approved_or_private():
-    writers = {**dict.fromkeys(INGEST_ENTITY_TYPES, "ingest"), **recorded_types()}
-    assert {"pr_gate", "architecture_job", "session"} <= set(writers), "the scan must see constant and literal types"
-    private = PRIVATE_TYPES | PRIVATE_FEED_STREAMS | {"collab"}
+    recorded, unresolved = recorded_types()
+    assert unresolved == FORWARDED, "a record_event type this scan cannot read: use a constant, or list it in FORWARDED"
+    in_sql = {path.name for path in PACKAGE.rglob("*.py")
+              if re.search(r"INSERT INTO fabric_events[ (]", path.read_text(encoding="utf-8"))}
+    assert in_sql == set(SQL_WRITERS), "list the types this file writes in SQL_WRITERS"
+    writers = {**dict.fromkeys(INGEST_ENTITY_TYPES, "ingest"), **recorded,
+               **{kind: name for name, kinds in SQL_WRITERS.items() for kind in kinds}}
+    assert {"pr_gate", "architecture_job", "session", "deployment_alert", "deployment_action"} <= set(writers)
+    private = PRIVATE_TYPES | PRIVATE_FEED_STREAMS | ROOM_TYPES | {"collab"}
     assert not PUBLIC_TYPES & private
     undecided = {kind: where for kind, where in writers.items() if kind not in PUBLIC_TYPES | private}
     assert not undecided, f"add these to PUBLIC_TYPES or to the private types: {undecided}"

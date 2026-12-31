@@ -26,6 +26,7 @@ PRIVATE_FEED_EVENTS = frozenset({OUTCOME_EVENT, "SummaryReportRequested", "Summa
 
 # The entity types the activity feed and the event history show. Anything else stays in the journal unseen: retired types,
 # and new ones until they are added here (test_activity_event_types.py asks for that decision).
+# `team` is left out on purpose: its rows belong to one room, and the team routes check who may read them.
 PUBLIC_TYPES = frozenset("""
     host session service artifact handoff test_run build review review_finding pull_request
     task note workspace ledger platform lifecycle repository request span communication
