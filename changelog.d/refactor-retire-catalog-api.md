@@ -4,4 +4,4 @@ The operator API no longer serves the retired catalog, story, outcome, delivery 
 
 Usage analytics can now be filtered by the exact session ID with `?session=`. Empty, repeated and unsupported filters are rejected. The obsolete stage-duration page and its API are removed.
 
-The `control_plane.missions` configuration section is retired. It is no longer read or validated, so an existing section has no effect and can be deleted.
+The `control_plane` configuration section for the retired catalog is no longer read or validated, so an existing section has no effect and can be deleted.
