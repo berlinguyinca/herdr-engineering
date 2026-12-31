@@ -1,0 +1,219 @@
+"""Write earlier file contents back into a checkout without losing the present ones.
+
+Only the named files are touched: never git's branch, index, stash or objects. Before anything is written, the present content
+of every target is saved to a private folder, so ``apply(root, saved(folder), ...)`` brings it back. Folders are opened one by
+one without following symlinks, so no path leaves the checkout.
+"""
+from __future__ import annotations
+
+import errno
+import hashlib
+import json
+import os
+import secrets
+import stat
+import subprocess
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from pathlib import Path, PurePosixPath
+
+MAX_FILE_BYTES = 5 * 1024 * 1024
+_SECRET = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc",
+           ".npmrc", ".pypirc", "*credential*", "*secret*", "*token*.json", "*.tfstate*")
+
+
+class Unrestorable(Exception):
+    """What a person may read: why this cannot be done. Nothing was changed."""
+
+
+class ApplyFailed(Exception):
+    def __init__(self, reason: str, rolled_back: bool = True) -> None:
+        super().__init__(reason)
+        self.rolled_back = rolled_back
+
+
+def git_env() -> dict[str, str]:
+    return {"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
+
+
+def _ignored(root: Path, names: Iterable[str]) -> set[str]:
+    wanted = list(names)
+    if not wanted:
+        return set()
+    done = subprocess.run(["git", "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"], cwd=root, env=git_env(),
+                          input=b"".join(os.fsencode(n) + b"\0" for n in wanted), capture_output=True, timeout=10, check=False)
+    if done.returncode not in (0, 1):
+        raise Unrestorable("Git could not say which files are ignored.")
+    return {os.fsdecode(n) for n in done.stdout.split(b"\0") if n}
+
+
+def _parts(name: str) -> tuple[str, ...]:
+    path = PurePosixPath(name)
+    if not name or "\0" in name or path.is_absolute() or ".." in path.parts or any(p.lower() == ".git" for p in path.parts):
+        raise Unrestorable(f"{name!r} is not a file of the checkout.")
+    return path.parts
+
+
+def refused(root: Path, names: Iterable[str]) -> dict[str, str]:
+    """Of ``names`` (relative to ``root``, or absolute) those that are never read or written, each with the reason."""
+    out: dict[str, str] = {}
+    rest = []
+    for name in names:
+        lowered = PurePosixPath(name).name.lower()
+        if name.startswith("/") or ".." in PurePosixPath(name).parts:
+            out[name] = "outside the checkout"
+            continue
+        try:
+            parts = _parts(name)
+        except Unrestorable:
+            out[name] = "git's own files"
+            continue
+        if any(PurePosixPath(lowered).match(pattern) for pattern in _SECRET):
+            out[name] = "may hold a secret"
+        elif any((root.joinpath(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1)):
+            out[name] = "a symbolic link"
+        elif (root / name).exists() and not (root / name).is_file():
+            out[name] = "not a regular file"
+        elif (root / name).is_file() and (root / name).stat().st_size > MAX_FILE_BYTES:
+            out[name] = "too large"
+        else:
+            rest.append(name)
+    out.update({name: "ignored by git" for name in _ignored(root, rest)})
+    return out
+
+
+@contextmanager
+def _folder(root: Path, parts: tuple[str, ...], make: bool) -> Iterator[int | None]:
+    """The folder that holds ``parts[-1]``, opened without following any symlink; None when it does not exist."""
+    held = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts[:-1]:
+            try:
+                below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=held)
+            except FileNotFoundError:
+                if not make:
+                    yield None
+                    return
+                os.mkdir(part, dir_fd=held)
+                below = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=held)
+            os.close(held)
+            held = below
+        yield held
+    finally:
+        os.close(held)
+
+
+def read(root: Path, name: str) -> tuple[bytes, int] | None:
+    """The content and mode of a file of the checkout, None when there is none."""
+    parts = _parts(name)
+    with _folder(root, parts, False) as folder:
+        if folder is None:
+            return None
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode):
+                raise OSError(errno.EINVAL, "not a regular file")
+            data = stream.read(MAX_FILE_BYTES + 1)
+    if len(data) > MAX_FILE_BYTES:
+        raise OSError(errno.EFBIG, "file too large")
+    return data, stat.S_IMODE(meta.st_mode)
+
+
+def _write(root: Path, name: str, data: bytes | None, mode: int | None) -> None:
+    parts = _parts(name)
+    with _folder(root, parts, data is not None) as folder:
+        if folder is None:
+            return
+        if data is None:
+            try:
+                os.unlink(parts[-1], dir_fd=folder)
+            except FileNotFoundError:
+                pass
+            return
+        temporary = f".herdr-restore-{secrets.token_hex(8)}"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                if mode is not None:
+                    os.fchmod(stream.fileno(), mode)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, parts[-1], src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=folder)
+            except FileNotFoundError:
+                pass
+            raise
+
+
+def private_write(path: Path, data: bytes) -> None:
+    """Replace ``path`` with a file only its owner can read, durably."""
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(6)}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+
+
+def saved(folder: Path) -> dict[str, tuple[bytes, int] | None]:
+    """What ``apply`` saved there, as targets for ``apply``."""
+    listed = json.loads((folder / "manifest.json").read_bytes())
+    return {row["path"]: None if row["blob"] is None else ((folder / row["blob"]).read_bytes(), row["mode"]) for row in listed}
+
+
+def apply(root: Path, targets: dict[str, bytes | tuple[bytes, int] | None], folder: Path) -> list[str]:
+    """Make each file of ``targets`` what it says (None: absent) and return those that changed.
+
+    The present state of all of them is saved in ``folder`` first. A file that changes meanwhile, or any failure, puts the
+    ones already written back.
+    """
+    wanted: dict[str, tuple[bytes, int | None] | None] = {
+        name: (value, None) if isinstance(value, bytes) else value for name, value in targets.items()}
+    folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+    try:
+        before = {name: read(root, name) for name in wanted}
+    except (OSError, Unrestorable) as exc:
+        raise ApplyFailed("A file could not be read; nothing was changed.") from exc
+    listed = []
+    for index, (name, present) in enumerate(before.items()):
+        blob = None
+        if present is not None:
+            blob = f"{index}.blob"
+            private_write(folder / blob, present[0])
+        listed.append({"path": name, "blob": blob, "mode": present[1] if present else None,
+                       "sha256": hashlib.sha256(present[0]).hexdigest() if present else None})
+    private_write(folder / "manifest.json", json.dumps(listed).encode())
+    changed = [name for name, value in wanted.items()
+               if (value is None) != (before[name] is None) or (value is not None and before[name] is not None
+                                                                 and value[0] != before[name][0])]
+    done: list[str] = []
+    try:
+        for name in changed:
+            if read(root, name) != before[name]:
+                raise OSError(errno.EBUSY, "changed while restoring")
+            value, present = wanted[name], before[name]
+            done.append(name)
+            if value is None:
+                _write(root, name, None, None)
+            else:
+                _write(root, name, value[0], present[1] if present else value[1])
+    except (OSError, Unrestorable) as exc:
+        left = []
+        for name in reversed(done):
+            present = before[name]
+            try:
+                if read(root, name) != present:
+                    _write(root, name, present[0] if present else None, present[1] if present else None)
+            except (OSError, Unrestorable):
+                left.append(name)
+        raise ApplyFailed("The files could not be written.", rolled_back=not left) from exc
+    return changed
