@@ -894,10 +894,10 @@ def test_full_restart_path_through_durable_source(env):
         def __init__(self, rows):
             self.rows = rows
 
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
         def events(self):
             return self.rows

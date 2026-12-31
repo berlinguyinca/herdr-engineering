@@ -445,10 +445,10 @@ def test_force_requests_survive_a_restart(tmp_path, acknowledged_sink):
         w.close()
 
     class Source:
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
         def events(self):
             return list(acknowledged_sink.events)
@@ -784,10 +784,10 @@ def test_an_ack_survives_a_restart(tmp_path, acknowledged_sink):
         w.close()
 
     class Source:
-        def missions(self):
+        def sessions(self):
             return []
 
-        sessions = services = hosts = missions
+        services = hosts = sessions
 
         def events(self):
             return list(acknowledged_sink.events)

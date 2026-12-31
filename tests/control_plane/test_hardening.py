@@ -239,7 +239,6 @@ def test_rate_limit_api_returns_429(monkeypatch):
 # ------------------------------------------------- postgres-source health
 def test_health_reports_postgres_when_source_present():
     class _EmptySource:
-        def missions(self): return []
         def sessions(self): return []
         def services(self): return []
         def hosts(self): return []

@@ -14,9 +14,6 @@ class FakeSource:
     def __init__(self, events):
         self._e = list(events)
 
-    def missions(self):
-        return []
-
     def sessions(self):
         return []
 

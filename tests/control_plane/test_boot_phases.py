@@ -18,7 +18,6 @@ def test_load_into_logs_how_long_each_load_stage_takes(caplog):
     from herdr_engineering.control_plane.bridge import DurableSource, load_into
 
     class Empty(DurableSource):
-        def missions(self): return []
         def sessions(self): return []
         def services(self): return []
         def hosts(self): return []

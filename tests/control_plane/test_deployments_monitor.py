@@ -394,9 +394,6 @@ def test_events_survive_a_new_repo_over_the_same_sink(acknowledged_sink):
     before = repo.deployments.snapshot()
 
     class Source:
-        def missions(self):
-            return []
-
         def sessions(self):
             return []
 

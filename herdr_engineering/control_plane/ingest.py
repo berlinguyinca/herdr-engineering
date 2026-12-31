@@ -433,7 +433,8 @@ class IngestService:
         with ledger.lock:
             if ledger.check(env) == "duplicate":
                 return {**head, "envelope": {**ack, "duplicate": True}}
-            if entity_type == "session":
+            unknown_review = entity_type == "review_finding" and self.repo.get_review(entity_id) is None
+            if entity_type == "session" or unknown_review:
                 lookup = getattr(getattr(self.repo, "_sink", None), "stored_envelope_identity", None)
                 if callable(lookup):
                     receipt = lookup(env["event_id"], (env.get("actor") or {}).get("id") or "")
@@ -443,6 +444,10 @@ class IngestService:
                             raise EnvelopeConflict("event_id already stored with different content")
                         ledger.commit(env)
                         return {**head, "envelope": {**ack, "duplicate": True}}
+                if unknown_review:
+                    # A finding attaches to the review named by ``entity_id``. Refused before the row is stored, so a
+                    # forged or unknown review never consumes the source sequence of a report that is rejected.
+                    raise KeyError(entity_id)
                 self._check_session_origin(entity_type, entity_id, payload)
             if entity_type == "lineage":
                 if valid is not None and not valid():
@@ -564,11 +569,6 @@ class IngestService:
                 raise ValueError("severity is required")
             if not isinstance(payload.get("summary"), str):
                 raise ValueError("summary is required")
-            # The finding attaches to the review named by ``entity_id``; the
-            # review must already exist so a forged/unknown review can never
-            # consume the source sequence of a report that will be rejected.
-            if self.repo.get_review(entity_id) is None:
-                raise KeyError(entity_id)
         elif entity_type == "token_usage":
             if event_type not in {'token_usage.recorded', 'TokenUsageRecorded'}:
                 raise ValueError('token usage event type is not accepted')
