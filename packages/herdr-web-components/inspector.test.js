@@ -124,3 +124,9 @@ test('prefs form reflects current values', () => {
   assert.match(html, /data-pref="show_reasoning" checked/);
   assert.match(html, /value="7"/);
 });
+
+test('association events include the recorded parent agent and handoff',()=>{
+ const html=renderEvent(ev({kind:'association',data:{parent_session_id:'parent<x>',handoff_id:'h1'}}));
+ assert.match(html,/parent_session_id: parent&lt;x&gt;/);
+ assert.match(html,/handoff_id: h1/);
+});

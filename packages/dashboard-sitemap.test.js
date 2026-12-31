@@ -51,7 +51,7 @@ test('the committed sitemap files are exactly what the generator writes now', as
   assert.equal(committed('dashboard-sitemap.md'), md, 'docs/dashboard-sitemap.md is stale: run node scripts/gen-dashboard-sitemap.mjs');
 });
 
-test('usage routes describe distinct session, model, token, host, stage and resource views', () => {
+test('usage routes describe distinct session, model, token, host and resource views', () => {
   const subpages = routes.filter((r) => r.startsWith('/analytics/')).sort();
-  assert.deepEqual(subpages, ['hosts', 'models', 'sessions', 'stages', 'tokens', 'usage'].map((page) => '/analytics/' + page));
+  assert.deepEqual(subpages, ['hosts', 'models', 'sessions', 'tokens', 'usage'].map((page) => '/analytics/' + page));
 });

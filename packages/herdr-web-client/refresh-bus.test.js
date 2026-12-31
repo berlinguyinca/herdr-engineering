@@ -46,7 +46,7 @@ test('hint is the latest matching event',()=>{
 test('events outside interests do not refresh',()=>{
   const {bus,advance}=harness();const a=view(['HostHeartbeat']),b=view();
   bus.register(a);bus.register(b);
-  bus.dispatch({event_type:'MissionStageChanged'});advance(10000);
+  bus.dispatch({event_type:'SessionUpdated'});advance(10000);
   assert.equal(a.calls.length,0);assert.equal(b.calls.length,1);
   bus.dispatch({event_type:'HostHeartbeat'});advance(10000);
   assert.equal(a.calls.length,1);

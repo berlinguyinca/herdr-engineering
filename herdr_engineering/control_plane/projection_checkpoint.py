@@ -40,7 +40,9 @@ from .stream_policy import CORE_TYPES
 PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: recurring tracker receipts use a separate private table outside journal replay.
 # NO_STATE_CHANGE: pause reviews use the existing console database separately from projection replay.
+# NO_STATE_CHANGE: an empty forge host affects the admission of new session events only. Rejected events were never stored.
 # NO_STATE_CHANGE: watcher cancellation and settlement reports use dedicated policy tables.
+# NO_STATE_CHANGE: retiring the outcome writer and usage dimensions affects new events and reads only. Earlier events replay unchanged.
 # NO_STATE_CHANGE: the weekly remediation report folds watcher receipts from SQL on request. Replay never calls it.
 # NO_STATE_CHANGE: provider scope validation affects new admissions only. Stored events replay unchanged.
 # NO_STATE_CHANGE: weekly history reads journal columns without changing replay or checkpoint state.
@@ -48,6 +50,7 @@ PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.
 # NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
+# NO_STATE_CHANGE: forge identity checks run on admission and CI evidence on view. Replay copies stored repository IDs.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: approval class changes live in dedicated SQL storage outside fabric event replay.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.
@@ -58,6 +61,7 @@ PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: private replay rows are released after recovery. Export reconstructs the same private history.
 # NO_STATE_CHANGE: the standalone snapshot helper and unused worker step are outside projection checkpoints.
 # NO_STATE_CHANGE: session analytics counts the existing session records without changing stored state.
+# NO_STATE_CHANGE: the usage filter reads existing session IDs without changing records or reducers.
 # NO_STATE_CHANGE: optional account exports read existing events without changing replay.
 # NO_STATE_CHANGE: live pruning follows recovery and leaves the checkpoint replay windows intact.
 # NO_STATE_CHANGE: Build tracing uses its own local SQLite registry and is outside control-plane replay.

@@ -7,7 +7,8 @@ import json
 import threading
 from datetime import UTC, datetime, timedelta
 
-from .mission_outcome import EVENT as OUTCOME_EVENT
+# The writer is retired. Previously private event types remain private on replay.
+OUTCOME_EVENT = "MissionOutcome"
 
 PRIVATE_TYPES = frozenset({'lineage', 'review_request', 'inspector', 'host_metrics',
                            'agent_identity', 'agent_summary', 'deployment', 'deployment_plan',
