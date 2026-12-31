@@ -9,11 +9,11 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
-from .watcher_admission import Action
+from .watcher_admission import INTERRUPTED, Action
 
 Owners = Mapping[str, tuple[str, str]]
 _DIAGNOSIS = {
-    "repeated_failure": "Two consecutive attempts ended with the same failure.",
+    "repeated_failure": "Two consecutive attempts, not counting interruptions, ended with the same failure.",
     "cap_exhausted": "The rolling attempt limit was reached.",
 }
 
@@ -56,7 +56,7 @@ async def claim(
         # Include only fixed action names, UTC times and outcomes. Never copy
         # a runtime failure string, a terminal preview or a target identifier.
         attempts = await conn.fetch(
-            """SELECT action,admitted_at,finished_at,failure_code IS NOT NULL AS failed
+            """SELECT action,admitted_at,finished_at,failure_code
             FROM watcher_attempt WHERE project=$1 AND target=$2 AND admitted_at<=$3
             ORDER BY admitted_at DESC,attempt_id LIMIT 5""",
             row["project"],
@@ -74,8 +74,10 @@ async def claim(
             state = (
                 "unsettled"
                 if not attempt["finished_at"]
+                else "interrupted"
+                if attempt["failure_code"] in INTERRUPTED
                 else "failed"
-                if attempt["failed"]
+                if attempt["failure_code"] is not None
                 else "settled"
             )
             lines.append(f"- {stamp}  {Action(attempt['action']).value}  {state}")

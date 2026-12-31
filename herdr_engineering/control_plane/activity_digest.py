@@ -494,12 +494,16 @@ def preview_activity(
 def remediation_digest(rows, *, policies, seen_targets, now):
     """Fold one complete week of settled admission receipts, keeping failures separate."""
     from .policy_classes import audit_digest
+    from .watcher_admission import INTERRUPTED
 
     settlements = {}
-    for audit, failed in rows:
+    for audit, code in rows:
         name = audit["class"]
         counts = settlements.setdefault(name, {"class": name, "succeeded": 0, "failed": 0})
-        counts["failed" if failed else "succeeded"] += 1
+        if code in INTERRUPTED:
+            counts["interrupted"] = counts.get("interrupted", 0) + 1
+        else:
+            counts["failed" if code is not None else "succeeded"] += 1
     result = audit_digest((audit for audit, _ in rows), classes=policies, seen_targets=seen_targets, now=now)
     result["settlements"] = [settlements[name] for name in sorted(settlements)]
     result["anomalies"].extend(

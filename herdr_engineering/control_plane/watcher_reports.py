@@ -25,7 +25,7 @@ async def watcher_digest(conn):
         )
         if len(attempts) > MAX_DIGEST_ROWS:
             return {"available": False, "reason": "weekly audit exceeds report limit"}
-        rows = [(json.loads(row["audit"]), row["failure_code"] is not None) for row in attempts]
+        rows = [(json.loads(row["audit"]), row["failure_code"]) for row in attempts]
         names = sorted({entry["class"] for entry, _ in rows})
         changes = await conn.fetch(
             """SELECT * FROM console_policy_change WHERE tenant_id=$1 AND name=ANY($2::text[])
@@ -94,6 +94,7 @@ async def watcher_status(conn):
                      WHEN l.finished_at IS NULL AND (c.stopped OR c.generation<>l.generation) THEN 'stopped'
                      WHEN l.finished_at IS NULL AND l.expires_at>$1 THEN 'fixing'
                      WHEN l.finished_at IS NULL THEN 'unknown'
+                     WHEN l.failure_code IN ('revoked','cancelled') THEN 'stopped'
                      WHEN l.failure_code IS NOT NULL THEN 'failed'
                      ELSE 'settled' END AS state,
                 (SELECT count(*) FROM watcher_attempt w WHERE w.target=coalesce(e.target,l.target)
