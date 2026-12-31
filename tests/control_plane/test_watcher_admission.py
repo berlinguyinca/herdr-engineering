@@ -207,10 +207,98 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
         assert call(owner, {"stopped": True, "actor": "other"})[0] == 400
         assert not call(viewer)[1]["stopped"]
         assert run(conn.fetchval("SELECT count(*) FROM watcher_stop_audit")) == 2
+
+        # A closed inbox item alone never restarts automation. The configured
+        # owner must release the specific pause against the observed generation.
+        for index in range(2):
+            row = run(gate.reserve(rule, f"broken-{index}"))
+            run(gate.finish(row.attempt_id, failure_code="lost"))
+        [target_row] = call(operator, path="status")[1]["targets"]
+        assert target_row["state"] == "needs_decision"
+        key = target_row["decision_id"]
+        body = {"decision_id": key, "generation": 2, "confirmed": True}
+        assert call(viewer, body, "resume")[0] == 403
+        assert call(operator, body, "resume")[0] == 403
+        assert call(owner, body, "resume")[0] == 409
+        assert call(owner, {**body, "confirmed": 1}, "resume")[0] == 400
+        assert call(owner, {**body, "target": "other"}, "resume")[0] == 400
+        request = Request(
+            f"http://127.0.0.1:{server.port}/api/v1/decisions/{key}/resolve",
+            data=json.dumps({"resolution": "approve", "via": "tap"}).encode(),
+            headers={"Content-Type": "application/json", "X-API-Key": owner},
+        )
+        with urlopen(request, timeout=5) as response:
+            assert response.status == 200
+        assert run(gate.reserve(rule, "after-card")).reason == "repeated_failure"
+        assert call(operator, {"stopped": True})[0] == 200
+        assert call(owner, {**body, "generation": 3}, "resume")[0] == 409
+        assert call(owner, {"stopped": False, "generation": 3})[0] == 200
+        assert call(owner, body, "resume")[0] == 409
+        body["generation"] = 4
+        assert call(owner, body, "resume")[0] == 200
+        assert call(owner, body, "resume")[0] == 409
+        assert run(conn.fetchval("SELECT resolved_by FROM watcher_escalation")) == owner_id
+        # The cap is still exhausted, so admission creates a new decision.
+        assert run(gate.reserve(rule, "after-card")).reason == "cap_exhausted"
+        [fresh] = call(operator, path="status")[1]["targets"]
+        assert fresh["decision_id"] != key
+        assert call(owner, body, "resume")[0] == 409
     finally:
         server.shutdown()
         thread.join(timeout=5)
         source.close()
+
+
+def _decide(conn, run, resolution):
+    """Resolve the card of the open pause the way the decision API stores it."""
+    key = run(
+        conn.fetchval(
+            """SELECT d.decision_id FROM console_decision d JOIN watcher_escalation e
+            ON d.source_ref='watcher:'||e.escalation_id::text WHERE e.resolved_at IS NULL"""
+        )
+    )
+    run(
+        conn.execute(
+            """INSERT INTO console_resolution
+            (tenant_id,decision_id,actor,resolution,via_voice,snapshot,resolved_at)
+            SELECT tenant_id,decision_id,'owner',$2,false,snapshot,clock_timestamp()
+            FROM console_decision WHERE decision_id=$1""",
+            key,
+            resolution,
+        )
+    )
+    return key
+
+
+def test_a_denied_card_never_releases_a_pause(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database, limit=5)
+    for index in range(2):
+        row = run(gate.reserve(rule, f"broken-{index}"))
+        run(gate.finish(row.attempt_id, failure_code="lost"))
+    key = _decide(conn, run, "deny")
+    with pytest.raises(ValueError):
+        run(gate.resume(key, owner="owner", generation=0))
+    assert run(gate.reserve(rule, "after-denial")).reason == "repeated_failure"
+
+
+def test_failures_before_a_release_do_not_count_toward_the_next_pause(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database, limit=9)
+
+    def fail(name):
+        row = run(gate.reserve(rule, name))
+        assert row.admitted, row.reason
+        run(gate.finish(row.attempt_id, failure_code="lost"))
+
+    fail("one")
+    fail("two")
+    run(gate.resume(_decide(conn, run, "approve"), owner="owner", generation=0))
+    fail("three")
+    fail("four")
+    assert run(gate.reserve(rule, "five")).reason == "repeated_failure"
 
 
 def test_repeat_stops_unfinished_work_and_fails_closed_for_actor_changes(database):

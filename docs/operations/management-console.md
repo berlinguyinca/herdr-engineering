@@ -154,6 +154,28 @@ one nonurgent remediation decision in the same transaction as the pause.
 Review the interruption and its recorded reason. Routine admissions remain
 in the audit ledger. Resolving the card alone never resumes a paused target.
 
+### Releasing a single pause
+
+1. On `GET /api/v1/watchers/status`, match the target and its current
+   `decision_id`. Inspect the private log and verify that outstanding actions
+   have settled. If a tracker issue exists, reconcile it with this incident.
+2. Resolve the corresponding decision through the authenticated
+   [decision API](decision-inbox.md). A denial leaves the pause in force.
+3. After approval, the configured `watcher_stop_owner` can post
+   `{"decision_id":"<current decision ID>","generation":<observed generation>,"confirmed":true}`
+   to `/api/v1/watchers/resume`. Use the integer generation from a fresh status
+   read. The global STOP must be off. An HTTP 409 means the release did not
+   occur. Check for unfinished work, a changed generation or an obsolete card.
+   An attempt abandoned by a dead supervisor also counts as unfinished, even
+   after its window lapsed. It blocks the release until trusted code settles it
+   with `WatcherGate.finish`. No HTTP route does this.
+4. Refresh status. The release records the owner and generation, without
+   launching work or clearing charges. If the window still has no capacity,
+   a new attempt will pause the target again. Failures from before the release
+   no longer count toward a repeated-failure pause.
+
+### Reading status
+
 Operators can read `GET /api/v1/watchers/status` for up to 100 targets.
 The 24-hour total is separate from the last admitted limit and rolling
 attempt count. Earlier receipts show an unknown limit. Check the

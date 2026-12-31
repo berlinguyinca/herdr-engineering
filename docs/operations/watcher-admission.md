@@ -47,8 +47,9 @@ Do not accept a client-supplied policy or attempt count.
 
 Each escalation adds one decision to the operator inbox in the same
 transaction. Resolving that decision does not resume the target. Delivery to
-a GitHub tracker and release of a resolved escalation require separate
-integration. No automatic external notifications are sent.
+a GitHub tracker requires separate integration. No automatic external
+notifications are sent. Migration 0077 records the owner and generation for
+[explicit pause release](management-console.md#releasing-a-single-pause).
 
 ## Supervised actions
 

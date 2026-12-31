@@ -38,6 +38,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: the pipeline record command writes only the accounting SQL tables, never the journal.
 # v5 restricts inspector associations to session, checkout, handoff and review context.
 PROJECTION_SCHEMA_VERSION = 5
+# NO_STATE_CHANGE: pause reviews use the existing console database separately from projection replay.
 # NO_STATE_CHANGE: an empty forge host no longer marks a CI run as conflicting in CI views. Replay never annotates runs.
 # NO_STATE_CHANGE: an empty forge host affects the admission of new session events only. Rejected events were never stored.
 # NO_STATE_CHANGE: watcher cancellation and settlement reports use dedicated policy tables.

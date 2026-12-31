@@ -85,7 +85,7 @@ async def watcher_status(conn):
                     window_seconds AS duration
                 FROM watcher_attempt WHERE target=names.target
                 ORDER BY admitted_at DESC,settlement_id DESC,attempt_id DESC LIMIT 1) a)
-            SELECT coalesce(e.target,l.target) AS target,l.action,l.admitted_at,e.reason,
+            SELECT coalesce(e.target,l.target) AS target,l.action,l.admitted_at,e.reason,d.decision_id,
                 l.attempt_limit AS "limit",l.duration AS window_seconds,
                 CASE WHEN l.duration IS NOT NULL THEN
                   (SELECT count(*) FROM watcher_attempt h WHERE h.target=l.target
@@ -101,10 +101,12 @@ async def watcher_status(conn):
                 (SELECT count(*) FROM watcher_attempt w WHERE w.target=coalesce(e.target,l.target)
                    AND w.admitted_at>$1::timestamptz-interval '24 hours') AS attempts
             FROM latest l FULL JOIN (SELECT * FROM watcher_escalation WHERE resolved_at IS NULL) e USING(target)
+            LEFT JOIN console_decision d ON d.tenant_id=$3 AND d.source_ref='watcher:'||e.escalation_id::text
             CROSS JOIN watcher_control c
             ORDER BY (e.target IS NOT NULL) DESC,l.admitted_at DESC,coalesce(e.target,l.target) LIMIT 101""",
             now,
             sorted(INTERRUPTED),
+            TENANT,
         )
         return {
             **dict(state),
