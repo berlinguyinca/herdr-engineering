@@ -20,15 +20,16 @@ class GhError(Exception):
 class GhApi:
     """Every GitHub call goes through the gh CLI. Bodies are sent on stdin (--input -), never in argv."""
 
-    def __init__(self, gh: Sequence[str] = ("gh",), error: type[Exception] = GhError):
+    def __init__(self, gh: Sequence[str] = ("gh",), error: type[Exception] = GhError, timeout: float = 300):
         self.gh = tuple(gh)
         self.error = error
+        self.timeout = timeout
 
     def run(self, args: list[str], body: dict | None = None) -> bytes:
         inp = json.dumps(body).encode() if body is not None else None
         if body is not None:
             args = [*args, "--input", "-"]
-        p = subprocess.run([*self.gh, *args], input=inp, capture_output=True, timeout=300)
+        p = subprocess.run([*self.gh, *args], input=inp, capture_output=True, timeout=self.timeout)
         if p.returncode != 0:
             raise self.error(
                 f"gh {' '.join(args[:3])} failed: {p.stderr.decode(errors='replace')[-300:]}"
