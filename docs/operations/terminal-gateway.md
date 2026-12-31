@@ -146,6 +146,19 @@ work unattended, with a key that needs no passphrase and a host key that is alre
 the overview every few seconds, so let SSH share a connection for that host (`ControlMaster auto`, `ControlPath`,
 `ControlPersist` in `~/.ssh/config`); terminals always use their own. While the neighbour is off, the host cannot be reached.
 
+### Approve from another device
+
+A device that may only watch can ask to type, and a device that may type already allows or declines it in the app. No command
+and no restart: the approval counts at once, open terminals stay open, and `disallow` takes it back.
+
+- Only a login in `users` can ask. The device is the one Tailscale names for the connection, never one the client names.
+- Only a device that may type can see or answer requests. It could run `allow` on this computer anyway.
+- Requests are kept in memory: 10 minutes each, at most 16, none after a restart.
+- An approval is written into the config that `install` wrote. If that file was edited, or the gateway serves any other
+  config (by hand, or several files), nothing changes: use `allow`, or edit the file.
+- The audit log has `typing.allow` and `typing.decline` with the approving device and `device`, the one that asked. Without an
+  audit log nothing changes.
+
 ## Revoke a device
 
 Run `herdr-eng terminal-gateway disallow DEVICE` (by hand: remove it from `control_nodes` and restart the gateway), or
@@ -157,6 +170,9 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | Request | Answer |
 |---|---|
 | `GET /v1/whoami` | `{user, node, access}`; access is `observe` or `control` |
+| `POST /v1/typing-requests` | no body; 202 `{state: "waiting", seconds_left}`, or 200 `{state: "allowed"}` if this device may type already |
+| `GET /v1/typing-requests` | `{state, requests}`; `state` is this device's: `allowed`, `waiting`, `declined` or `none`; `requests` (`{node, user, seconds_left}`) is empty without `control` |
+| `POST /v1/typing-requests/{node}` | `{allow}`, `control` only; 200 `{state: "allowed"}` or `{state: "declined"}` |
 | `GET /v1/panes` | this host's panes with agent and status |
 | `GET /v1/panes/{pane}/terminal` (WebSocket) | query: `mode=observe\|control`, `cols`, `rows`, `takeover=1` |
 | `GET /v1/overview` | workspaces, tabs, layouts, panes with model, provider, last write and subagents |
@@ -173,7 +189,10 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `POST /v1/panes/{pane}/split` | `{direction: right\|down, agent}` |
 | `DELETE /v1/panes/{pane}`, `DELETE /v1/tabs/{tab}` | `{closed: true}`; 404 if already gone |
 
-Every `POST` and `DELETE` needs `control`, and all but `/v1/files` a JSON body (`Content-Type: application/json`). A `POST` answers 201
+Every `POST` and `DELETE` needs `control`, except asking to type, and all but that and `/v1/files` a JSON body
+(`Content-Type: application/json`). Errors of the typing requests: 400 the body is not exactly one boolean `allow`; 403 the
+device may only watch, has no tailnet name, or a web page (a request with `Origin`) asks; 404 no such request, or it expired;
+409 the config cannot be changed here; 415 not JSON; 429 16 devices are waiting; 503 the audit log is not writable. A `POST` that creates answers 201
 `{workspace_id, tab_id, pane_id, terminal_id, warning}`. `agent` is `claude`, `codex`, `pi` or `opencode`; if it does not
 start (allow up to 40 s) the pane stays and `warning` says so. The new shell starts where `from_pane` or the split pane
 is. Nothing moves the focus of the person at the computer, except that closing the focused pane has to. Changes run one
@@ -194,7 +213,7 @@ Files go to `~/.local/share/herdr-engineering/terminal-gateway-files/`, readable
 removed after a week, when the next one is stored. An agent that asks before it reads outside its project asks for these too.
 
 `features` in the overview lists what this gateway can do beyond the first version: `answer`, `conversation`, `events`,
-`files`, `message`, `text`, `tunnel`.
+`files`, `message`, `text`, `tunnel`. `typing_requests_v1` says that this gateway can keep an approval.
 
 `fabric` in the overview is `{domain, aliases}`, or null. It comes from `fabric` in the configuration of the computer the
 agents run on ([fabric names](fabric-public-names.md)): `domain` is `acme_domain`, else `url_base` if that is a name;

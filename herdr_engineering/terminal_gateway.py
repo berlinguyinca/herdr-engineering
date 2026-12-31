@@ -24,6 +24,9 @@ sounds and texts agents want heard (``terminal_gateway_events``, ``device_outbox
 to a port on the loopback of the agents' computer (``terminal_gateway_tunnel``). ``GET /v1/host`` says how this computer is
 doing (``host_metrics``); only devices that may type learn which processes use it.
 
+A device that may only watch can ask to type (``terminal_gateway_typing``). A device that may type already answers, and an
+approval is written to the config that ``install`` wrote and counts at once.
+
 With ``ssh_host`` set it serves the Herdr of that host instead of this one's: every Herdr command then runs there over SSH.
 That is for a host whose firewall lets SSH in but not the gateway. Who may do what is still decided here.
 
@@ -38,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import dataclasses
 import hashlib
 import ipaddress
 import json
@@ -84,6 +88,7 @@ from .terminal_gateway_sessions import (
     save_file,
 )
 from .terminal_gateway_tunnel import Tunnels
+from .terminal_gateway_typing import TooManyRequests, TypingRequests, node_name
 
 log = logging.getLogger(__name__)
 
@@ -401,6 +406,8 @@ class Gateway:
     env: Mapping[str, str] | None = None  # environment of the herdr children (tests point it at a private server)
     streams: int = 0
     stopping: asyncio.Event = field(default_factory=asyncio.Event)
+    # Writes a device into the typing list of the config and returns the list; None: the config cannot be changed here.
+    remember: Callable[[str], frozenset[str]] | None = None
 
     def __post_init__(self) -> None:
         self.whois = self.whois or self.cfg.lookup
@@ -417,10 +424,14 @@ class Gateway:
         self.tunnels = Tunnels(self)
         self.events = Events(self)
         self.jobs = Jobs()
+        self.requests = TypingRequests()
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_INPUT_BYTES)
         app.router.add_get("/v1/whoami", self._whoami)
+        app.router.add_get("/v1/typing-requests", self._typing_requests)
+        app.router.add_post("/v1/typing-requests", self._ask_typing)
+        app.router.add_post("/v1/typing-requests/{node}", self._answer_typing)
         app.router.add_get("/v1/panes", self._panes)
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
         app.router.add_get("/v1/overview", self._overview)
@@ -494,6 +505,76 @@ class Gateway:
     # -- JSON routes ---------------------------------------------------------------------------------------------------
     async def _whoami(self, request: web.Request) -> web.Response:
         return web.json_response({"user": request["ident"].user, "node": request["ident"].node, "access": request["level"]})
+
+    # -- devices that ask to type --------------------------------------------------------------------------------------
+    async def _ask_typing(self, request: web.Request) -> web.Response:
+        if "Origin" in request.headers:  # a page could send this without asking first, in the name of the device that shows it
+            return web.json_response({"error": "a web page cannot ask to type"}, status=403)
+        if request["level"] == "control":
+            return web.json_response({"state": "allowed"})
+        if not node_name(request["ident"].node or ""):
+            return web.json_response({"error": "this device has no tailnet name, so it cannot be let type"}, status=403)
+        if self.remember is None:
+            return web.json_response({"error": "the typing list cannot be changed here; run terminal-gateway allow"}, status=409)
+        try:
+            left = self.requests.ask(request["ident"])
+        except TooManyRequests:
+            return web.json_response({"error": "too many devices are waiting; try again later"}, status=429)
+        return web.json_response({"state": "waiting", "seconds_left": left}, status=202)
+
+    async def _typing_requests(self, request: web.Request) -> web.Response:
+        control = request["level"] == "control"
+        state = "allowed" if control else self.requests.state(node_name(request["ident"].node or ""))
+        return web.json_response({"state": state, "requests": self.requests.waiting() if control else []},
+                                 headers={"Cache-Control": "no-store"})
+
+    async def _answer_typing(self, request: web.Request) -> web.Response:
+        """Allow or decline a waiting device. Only a JSON body counts: a web page cannot send one without asking first."""
+        watching = {"error": "this device may watch but not type, so it cannot answer"}
+        if request["level"] != "control":
+            return web.json_response(watching, status=403)
+        if request.content_type != "application/json":
+            return web.json_response({"error": "send Content-Type: application/json"}, status=415)
+        try:
+            body = json.loads(await _body(request, MAX_BODY_BYTES))
+        except (ValueError, RecursionError):
+            body = None
+        if not isinstance(body, dict) or set(body) != {"allow"} or type(body["allow"]) is not bool:
+            return web.json_response({"error": "send {allow: true} or {allow: false}"}, status=400)
+        node, allow = node_name(request.match_info["node"]), body["allow"]
+        async with self._changes:  # everything is looked at only now: it may have changed while this waited
+            if (await self._identify(request["peer"]))[1] != "control":
+                return web.json_response(watching, status=403)
+            if node in self.cfg.control_nodes:  # somebody else was quicker
+                return web.json_response({"state": "allowed"})
+            asker = self.requests.get(node)
+            if asker is not None and (asker.user or "").lower() not in self.cfg.users:
+                self.requests.take(node)
+                asker = None
+            if asker is None:
+                if not allow and self.requests.state(node) == "declined":
+                    return web.json_response({"state": "declined"})
+                return web.json_response({"error": "no such request, or it has expired"}, status=404)
+
+            async def approve() -> tuple[int, dict[str, Any]]:
+                refused = {"error": "the typing list cannot be changed here; run terminal-gateway allow"}
+                if self.remember is None:
+                    return 409, refused
+                try:
+                    nodes = await asyncio.to_thread(self.remember, node)
+                except Exception as exc:  # noqa: BLE001 - whatever failed, nobody new may type
+                    log.warning("%s may not type, the config was not changed: %s", node, exc)
+                    return 409, refused
+                self.cfg = dataclasses.replace(self.cfg, control_nodes=nodes)  # only after the file
+                self.requests.take(node)
+                return 200, {"state": "allowed"}
+
+            async def decline() -> tuple[int, dict[str, Any]]:
+                self.requests.decline(node)
+                return 200, {"state": "declined"}
+
+            return await self._recorded(request, "typing.allow" if allow else "typing.decline", {"device": node},
+                                        approve if allow else decline)
 
     def _command(self) -> list[str]:
         return [self.cfg.herdr_bin, *(["--session", self.cfg.herdr_session] if self.cfg.herdr_session else [])]
@@ -608,6 +689,8 @@ class Gateway:
             features.append("host_metrics_v1")
         if request["level"] == "control":
             features.append("scoped_answer_v1")
+        if self.remember is not None:
+            features.append("typing_requests_v1")
         if self.can_delegate(request["level"]):
             features.append("reviewed_handover_v1")
         if request["level"] == "control" and not self.cfg.ssh_host:
@@ -1341,10 +1424,10 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
         await proc.wait()
 
 
-def serve(cfg: GatewayConfig) -> None:
+def serve(cfg: GatewayConfig, remember: Callable[[str], frozenset[str]] | None = None) -> None:
     context = None
     if cfg.tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cfg.tls_cert, cfg.tls_key)
-    web.run_app(Gateway(cfg).app(), host=cfg.bind, port=cfg.port, ssl_context=context, access_log=None, shutdown_timeout=5)
+    web.run_app(Gateway(cfg, remember=remember).app(), host=cfg.bind, port=cfg.port, ssl_context=context, access_log=None, shutdown_timeout=5)

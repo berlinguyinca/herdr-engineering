@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from .errors import InvalidError
@@ -90,6 +91,17 @@ def _service_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def _remember(state: Path) -> Callable[[str], frozenset[str]] | None:
+    """How an approval is kept: only when the gateway serves one config, exactly as ``install`` wrote it. Merged or hand-written
+    settings are never rewritten."""
+    from . import terminal_gateway_install as service
+    env = os.environ.get("HERDR_ENGINEERING_CONFIG", "")
+    paths = [env] if Path(env).is_file() else [p for p in env.split(os.pathsep) if p]  # as load_config reads it
+    if len(paths) != 1 or service._state(path := Path(paths[0]).absolute()) != "ours":
+        return None
+    return lambda node: service.remember_typing(path, node, state_dir=state)
+
+
 def _cmd(args: argparse.Namespace) -> int:
     try:
         from .terminal_gateway import Gateway, GatewayConfigError, HerdrError, parse_config, serve
@@ -120,5 +132,5 @@ def _cmd(args: argparse.Namespace) -> int:
                           "may_watch": sorted(cfg.users), "may_type_from": sorted(cfg.control_nodes), "audit_log": str(cfg.audit_log),
                           **({"ssh_host": cfg.ssh_host} if cfg.ssh_host else {})}, indent=2))
         return 1 if problem else 0
-    serve(cfg)
+    serve(cfg, _remember(state))
     return 0

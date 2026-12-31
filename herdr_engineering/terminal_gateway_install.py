@@ -447,6 +447,22 @@ def set_typing(home: Path, names: Sequence[str], *, add: bool, platform: str | N
         print("Done. The gateway is not running; the list counts when it starts.", file=out)
 
 
+def remember_typing(path: Path, node: str, *, state_dir: Path) -> frozenset[str]:
+    """Add the device a running gateway approved to the typing list in the file, as it is now, and return that list. Only a file
+    exactly as ``install`` or ``allow`` wrote it is changed."""
+    try:
+        if (state := _state(path)) != "ours":
+            raise InstallError(f"{path} is {state}, not as install wrote it")
+        document = yaml.safe_load(path.read_text())
+        section = document["terminal_gateway"]
+        section["control_nodes"] = sorted(parse_config(section, state_dir=state_dir).control_nodes | {node.lower().rstrip(".")})
+        nodes = parse_config(section, state_dir=state_dir).control_nodes
+        _write(path, _stamp(yaml.safe_dump(document, sort_keys=False)), 0o600)
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:  # GatewayConfigError is a ValueError
+        raise InstallError(f"{path} was not changed: {exc}") from None
+    return nodes
+
+
 def uninstall(home: Path, *, platform: str | None = None, force: bool = False, activate: bool = True,
               name: str | None = None, out: TextIO | None = None) -> None:
     """Stop the service and remove the two files install wrote. Edited ones are kept unless ``force``."""

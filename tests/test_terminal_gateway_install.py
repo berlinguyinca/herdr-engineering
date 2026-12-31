@@ -30,14 +30,16 @@ UNIT = ".config/systemd/user/herdr-eng-terminal-gateway.service"
 PLIST = "Library/LaunchAgents/com.herdr-engineering.terminal-gateway.plist"
 
 
-def localapi(sock: str, *, tags: list[str] | None = None, login: str = "Alice@Example.com"):
+def localapi(sock: str, *, tags: list[str] | None = None, login: str = "Alice@Example.com", peers: tuple[str, ...] | list[str] = ()):
     class H(socketserver.StreamRequestHandler):
         def handle(self):
             path = self.rfile.readline().decode().split()[1]
             while self.rfile.readline() not in (b"\r\n", b""):
                 pass
             if path.startswith("/localapi/v0/status"):
-                data = {"Self": {"TailscaleIPs": ["fd7a:115c:a1e0::7", IP]}}
+                data = {"Self": {"TailscaleIPs": ["fd7a:115c:a1e0::7", IP]},
+                        "Peer": {p: {"DNSName": f"{p}.tail1.ts.net.", "UserID": 1} for p in peers},
+                        "User": {"1": {"LoginName": login}}}
             else:
                 data = {"Node": {"Name": NAME + ".", "Tags": tags},
                         "UserProfile": {"LoginName": "tagged-devices" if tags else login}}
