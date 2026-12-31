@@ -170,7 +170,7 @@ class Plane:
 
     keys:    {label: role} -> generated API keys (role viewer | ingest | operator)
     users:   [names]       -> generated HCN bearer tokens (static-token authenticator)
-    scopes:  {label: {rooms: [...], missions: [...]}} -> control_plane.lineage_key_scopes (keys resolved at start)
+    scopes:  {label: {rooms: [...]}} -> control_plane.lineage_key_scopes (keys resolved at start)
     quorum:  control_plane.review_quorum; `@label` entries become that key's principal id
     collab:  extra control_plane.collab settings (merged over the defaults below)
     pg_dsn:  durable store (scenario 6); omitted = in-memory repo

@@ -41,6 +41,8 @@ from .stream_policy import CORE_TYPES
 # v7 drops mission state: replay and checkpoints rebuild no mission stores and skip old mission rows.
 # v8 drops the same retired id from delivery, usage, handoff and event records; usage is bucketed by kind alone.
 PROJECTION_SCHEMA_VERSION = 8
+# NO_STATE_CHANGE: the retired graph scope and node kind are refused on new events and gated at read time. Stored
+# events replay to the same labels, and the envelope id no longer stored for lineage is one no replay reads.
 # NO_STATE_CHANGE: paired attempt counts read the admission ledger outside journal replay.
 # NO_STATE_CHANGE: proposal terms are private decision snapshots outside projection replay.
 # NO_STATE_CHANGE: recurring tracker receipts use a separate private table outside journal replay.

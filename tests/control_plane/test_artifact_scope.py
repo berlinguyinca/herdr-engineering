@@ -55,12 +55,12 @@ def test_id_mapping():
     assert artifact_id_of("pr:github.com/o/r#1") is None
 
 
-def test_gated_scope_is_org_or_the_named_room_or_mission_and_ungated_stays_private():
+def test_gated_scope_is_org_or_the_named_room_and_ungated_stays_private():
     assert visibility_fields(gated=False, room_id="r1") == {"visibility_scope": "private"}
     assert visibility_fields(gated=True) == {"visibility_scope": "org"}
     assert visibility_fields(gated=True, room_id="r1") == {"visibility_scope": "room", "room_id": "r1"}
-    assert visibility_fields(gated=True, room_id="r1", mission_id="m1") == {
-        "visibility_scope": "mission", "room_id": "r1", "mission_id": "m1"}
+    with pytest.raises(TypeError):
+        visibility_fields(gated=True, room_id="r1", mission_id="m1")
     assert install_gate(ControlPlaneRepo().graph, None) is None
 
 
@@ -105,7 +105,7 @@ def test_revoke_and_expiry_narrow_on_the_next_read_and_after_rebuild():
 
 def test_neighborhood_and_edges_do_not_leak_an_unreadable_artifact():
     w = World()
-    w.commit(1)                                         # produced edge from mission:m1
+    w.commit(1)                                         # the producer edge, when there is one
     assert w.repo.graph.neighborhood(OWNER, "artifact:art_1", depth=1)["nodes"]
     with pytest.raises(KeyError):
         w.repo.graph.neighborhood(STRANGER, "artifact:art_1", depth=1)

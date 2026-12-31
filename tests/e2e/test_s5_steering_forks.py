@@ -22,7 +22,7 @@ import yaml
 from tests.e2e.harness import Plane
 
 H0, H1, H2, BASE = "a" * 40, "b" * 40, "d" * 40, "c" * 40
-EVERY = {"rooms": ["*"], "missions": ["*"]}
+EVERY = {"rooms": ["*"]}
 
 
 class World:

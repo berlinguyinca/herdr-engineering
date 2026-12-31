@@ -5216,17 +5216,21 @@ def _cmd_cp_web(args) -> int:
             return _store.secure_section("control_plane").get("federation")     # raises while the file is unusable
         raw_scopes = cp.get("lineage_key_scopes") or {}
         if not isinstance(raw_scopes, dict):
-            raise SystemExit("fleet config control_plane.lineage_key_scopes must map an api key to {rooms: [...], missions: [...]}")
+            raise SystemExit("fleet config control_plane.lineage_key_scopes must map an api key to {rooms: [...]}")
         for key, allow in raw_scopes.items():
+            # `missions` is a retired key: an existing file must still start, and it grants nothing
             if (str(key) not in (api_keys or {}) or not isinstance(allow, dict) or set(allow) - {"rooms", "missions"}
-                    or not all(isinstance(allow.get(n, []), list) and all(isinstance(v, str) and v for v in allow.get(n, []))
-                               for n in ("rooms", "missions"))):
+                    or not isinstance(allow.get("rooms", []), list)
+                    or not all(isinstance(v, str) and v for v in allow.get("rooms", []))):
                 raise SystemExit("fleet config control_plane.lineage_key_scopes: each entry must name a configured api key "
-                                 "and hold only rooms/missions lists of non-empty strings")
+                                 "and hold only a rooms list of non-empty strings")
         if any((api_keys or {}).get(str(k)) == "operator" for k in raw_scopes):
             raise SystemExit("fleet config control_plane.lineage_key_scopes: an entry names an operator-role key; operator keys "
                              "are not restricted, so the entry would silently do nothing. Remove it or use a non-operator key")
-        lineage_key_scopes = {str(k): v for k, v in raw_scopes.items()}
+        if any("missions" in allow for allow in raw_scopes.values()):
+            print("warning: fleet config control_plane.lineage_key_scopes: `missions` is ignored and grants nothing; "
+                  "remove it", file=sys.stderr)
+        lineage_key_scopes = {str(k): {n: v for n, v in allow.items() if n != "missions"} for k, allow in raw_scopes.items()}
     # Opt-in: reflect organization-visible session/repo/trace lifecycle events into the running
     # lineage graph (system-graph spec P2-P4). Off by default.
     system_graph = bool(cp.get("system_graph")) or bool(getattr(args, "system_graph", False))

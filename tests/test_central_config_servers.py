@@ -635,7 +635,7 @@ def test_lineage_key_scopes_reach_the_server_and_bad_entries_stop_startup(tmp_pa
     keys = {ing: "ingest", op: "operator"}
     ok = make_file(tmp_path, api_keys=keys, lineage_key_scopes={ing: {"rooms": ["r1"], "missions": ["m1"]}})
     seen = _run_web(monkeypatch, ok)
-    assert seen["server_kw"]["lineage_key_scopes"] == {ing: {"rooms": ["r1"], "missions": ["m1"]}}
+    assert seen["server_kw"]["lineage_key_scopes"] == {ing: {"rooms": ["r1"]}}
     for name, bad in (("operator", {op: {"rooms": ["r1"]}}), ("unknown", {"no-" + "such": {"rooms": ["r1"]}}),
                       ("shape", {ing: {"rooms": "r1"}}), ("extra", {ing: {"admin": True}})):
         d = tmp_path / name
@@ -648,6 +648,17 @@ def test_lineage_key_scopes_reach_the_server_and_bad_entries_stop_startup(tmp_pa
     with pytest.raises(SystemExit) as e:
         _run_web(monkeypatch, make_file(d, api_keys=keys, lineage_key_scopes={op: {"rooms": ["r1"]}}))
     assert "operator" in str(e.value)
+
+
+@pytest.mark.parametrize("retired", [["m1"], "anything", []], ids=["list", "scalar", "empty"])
+def test_lineage_key_scopes_ignore_the_retired_key_with_one_warning(tmp_path, monkeypatch, old_env, capsys, retired):
+    first, second = "in-" + "k1", "in-" + "k2"
+    scopes = {first: {"rooms": ["r1"], "missions": retired}, second: {"missions": retired}}
+    path = make_file(tmp_path, api_keys={first: "ingest", second: "ingest"}, lineage_key_scopes=scopes)
+    seen = _run_web(monkeypatch, path)
+    assert seen["server_kw"]["lineage_key_scopes"] == {first: {"rooms": ["r1"]}, second: {}}
+    err = capsys.readouterr().err
+    assert err.count("`missions` is ignored") == 1 and first not in err and second not in err
 
 
 # ------------------------------------------------- T11 delegation kill switch (YAML only, default off)

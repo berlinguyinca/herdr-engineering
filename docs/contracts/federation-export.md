@@ -108,7 +108,7 @@ Only the `message` type exists in P2:
 shares and people. NOT exported: user ids, emails, display names, owner ids, sender keys, mentions, context references,
 idempotency keys, room, project and workspace ids, grants, fingerprints, any secret, member rosters, terminal bytes,
 reasoning, usage. `in_reply_to` is set only when the target is itself exported (same room, after the grant).
-Scope: only `room` scope messages leave; `org`, `private`, `mission` and every non-message feed event never do.
+Scope: only `room` scope messages leave; every other scope and every non-message feed event never do.
 History from before the grant is never exported (the cursor floor is the grant's log sequence).
 
 ## 6. Consent: when is a room exported to a peer?

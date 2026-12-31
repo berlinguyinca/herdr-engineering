@@ -6,8 +6,10 @@ from chat text, pane layout, or timing.
 
 ## Node ids
 Stable, prefixed, opaque: `<kind>:<id>`. Kinds: `room workspace plan task agent attempt session tab pane handoff
-thread message decision approach worktree commit pr ci review finding artifact gate issue`. The retired kind `mission` is
-still accepted so older emitters and stored events do not fail; new emitters must not use it.
+thread message decision approach worktree commit pr ci review finding artifact gate issue`.
+The `mission` kind is retired: a `node.upsert`, `node.state` or `edge.add` naming a `mission:` id is refused (400) for
+every writer and nothing is stored. Stored events of that kind still replay; their nodes, and every edge touching them,
+are readable by operators only, whatever scope the events carried. A stored edge may still be removed.
 `issue` ids are repo-qualified: `issue:github.com/<owner>/<repo>#<n>`; `pr` likewise (`pr:github.com/o/r#n`).
 `agent:<id>` is the LOGICAL agent and survives session rollover and host migration; `attempt:<id>` is one worker run;
 `session:<id>` one model session. A rollover adds a new `session` under the same `attempt`/`agent`; it never changes ids.
@@ -125,6 +127,10 @@ commutative merge that trusts stored events. A refused event is not persisted an
 - Every mutable field (label, state, each attr key, an edge's add, an edge's remove) is a last-writer-wins register per
   (source, actor): inside one (source, actor) the higher `source_sequence` wins. Between different writers the winners are
   compared by admission number, so a client-chosen sequence can never beat another principal, even on a shared source name.
+- The `mission` scope is retired: a lineage event that asks for it is refused (400) for every writer, peers included,
+  before anything is stored or sequenced. Stored events keep it as a label readable by operators only, and it still
+  narrows: `private` < `mission` < `room` < `org`. A `mission_id` on a lineage envelope with another scope is accepted
+  and not stored; the content hash covers the event as sent, so a redelivery is still a `duplicate`.
 - `visibility_scope` of a node/edge is the NARROWEST scope of any event that defined it; never widens. Only node events define
   a node; an edge to a node with no `node.upsert`/`node.state` yet creates an invisible placeholder, and edge events never
   alter a node's scope, owner or event ids. Producers must upsert endpoints.
@@ -300,9 +306,8 @@ A historical parent link cannot grant room access.
   `lineage_forbidden`. Keep the list narrow and avoid wildcard grants.
   For example, under `control_plane.lineage_key_scopes` a writer entry can
   specify `rooms: ["<room id>"]`. The key must be configured in `api_keys`.
-  The retired `missions` list and `mission` scope are still accepted and enforced: a non-operator key needs both a
-  listed `room_id` and a listed `mission_id` to write that scope. What it writes is readable by operators only; no
-  room membership or link opens it to a person.
+  An entry holds only `rooms`. The retired `missions` key is ignored with one startup warning and grants nothing;
+  any other unknown key stops startup.
 
 - **Trust.** The room/workspace named on an event is whatever the (authenticated) ingest key put in its envelope, now
   limited to what the operator listed for that key (above). Residue:

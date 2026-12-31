@@ -32,7 +32,7 @@ class _Anyone:
 
     @staticmethod
     def get(_id, default=None):
-        return {"rooms": ("*",), "missions": ("*",)}
+        return {"rooms": ("*",)}
 
 
 def cfg(enabled=True, peer_enabled=True, room=ROOM, pub=PUB, peer="acme"):
@@ -84,7 +84,7 @@ def stored_meta(world, node_id):
 
 
 # ===================================================================== (a) the clamp
-@pytest.mark.parametrize("asked", ["org", "private", "mission", "room", "bogus", None])
+@pytest.mark.parametrize("asked", ["org", "private", "room", "bogus", None])
 def test_a_peer_event_is_rewritten_to_room_in_the_mirror_room_whatever_it_asked(w, asked):
     w.node("peer:acme.task-1", scope=asked) if asked else w.svc.ingest(
         {k: v for k, v in w.body("node.upsert", {"node_type": "peer", "node_id": "peer:acme.task-1"}).items()
@@ -100,7 +100,8 @@ def test_a_peer_cannot_choose_its_room_or_any_local_id(w):
     ev, meta = stored_meta(w, "peer:acme.t")
     assert ev["room_id"] == ROOM
     assert all(ev.get(k) is None for k in ("mission_id", "workspace_id", "org_id", "project_id", "task_id", "agent_id"))
-    assert meta["claimed_ids"]["room_id"] == OTHER_ROOM and meta["claimed_ids"]["mission_id"] == "m-9"
+    assert meta["claimed_ids"]["room_id"] == OTHER_ROOM and meta["claimed_ids"]["task_id"] == "t"
+    assert "m-9" not in repr(ev)            # the retired id is not kept even as a claim
 
 
 def test_origin_is_kept_only_as_claimed_provenance(w):
@@ -207,7 +208,7 @@ def test_a_peer_is_checked_like_a_non_operator_in_both_lineage_checks(w):
     w.svc._check_reserved_nodes(op, "node.upsert", {"node_id": "task:hcn-delegation.1"})
 
 
-@pytest.mark.parametrize("scope,room", [("org", ROOM), ("private", ROOM), ("mission", ROOM), ("room", OTHER_ROOM),
+@pytest.mark.parametrize("scope,room", [("org", ROOM), ("private", ROOM), ("room", OTHER_ROOM),
                                         ("room", None), ("room", "*")])
 def test_a_peer_must_be_in_room_scope_in_its_own_mirror_room(w, scope, room):
     refused(w.svc._check_lineage_scope, {"actor": PEER, "visibility_scope": scope, "room_id": room})
@@ -217,7 +218,7 @@ def test_a_peer_must_be_in_room_scope_in_its_own_mirror_room(w, scope, room):
 def test_a_wildcard_key_scope_never_opens_a_peer(w):
     """key_scopes is _Anyone here (every id is '*'): a peer is still limited to its YAML mirror room."""
     refused(w.svc._check_lineage_scope, {"actor": PEER, "visibility_scope": "room", "room_id": OTHER_ROOM})
-    w.svc.key_scopes = {PEER["id"]: {"rooms": frozenset({"*"}), "missions": frozenset({"*"})}}
+    w.svc.key_scopes = {PEER["id"]: {"rooms": frozenset({"*"})}}
     refused(w.svc._check_lineage_scope, {"actor": PEER, "visibility_scope": "room", "room_id": OTHER_ROOM})
 
 

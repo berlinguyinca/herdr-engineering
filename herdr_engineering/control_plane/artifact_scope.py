@@ -5,7 +5,7 @@ widen, lineage-events.md "Visibility is per writer"). An ACL, by contrast, chang
 mapping has two halves, neither of which widens anything:
 
 * ``visibility_fields``: the label stamped on the artifact's events. With the read gate installed it is ``org`` (readable
-  by fleet keys, never by a signed-in person) or, when the caller knows the room/mission the artifact belongs to, that
+  by fleet keys, never by a signed-in person) or, when the caller knows the room the artifact belongs to, that
   contextual label. Without the gate it is ``private`` (the committer alone), which is the pre-existing fail-closed default.
 * ``ArtifactGraphGate``: a read-time check, evaluated per request like room membership, that ANDs the artifact's ACL
   ``read`` permission onto the label. A revoke or an expired grant therefore hides the node (and its edges, whose
@@ -158,12 +158,10 @@ def install_gate(graph, acl) -> ArtifactGraphGate | None:
     return gate
 
 
-def visibility_fields(*, gated: bool, room_id: str | None = None, mission_id: str | None = None) -> dict:
+def visibility_fields(*, gated: bool, room_id: str | None = None) -> dict:
     """Envelope fields for an artifact event. Never wider than the gate can narrow back down."""
     if not gated:
         return dict(PRIVATE)
-    if room_id and mission_id:
-        return {"visibility_scope": "mission", "room_id": room_id, "mission_id": mission_id}
     if room_id:
         return {"visibility_scope": "room", "room_id": room_id}
     return {"visibility_scope": "org"}
