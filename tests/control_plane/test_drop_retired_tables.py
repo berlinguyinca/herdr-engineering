@@ -1,4 +1,5 @@
 """The held-back SQL that drops the retired tables, run through the real Migrator on a private Postgres."""
+import ast
 import asyncio
 import re
 import shutil
@@ -15,7 +16,29 @@ MIGRATIONS = ROOT / "deploy/control-plane/migrations"
 DROP = ROOT / "deploy/control-plane/manual/drop_retired_tables.sql"
 NAME = "9999_drop_retired_tables.sql"
 RETIRED = ("missions", "mission_events", "mission_stage_runs")
-SQL_USE = re.compile(rf"\b(FROM|INTO|UPDATE|JOIN|TRUNCATE|TABLE)\s+({'|'.join(RETIRED)})\b", re.I)
+SQL_USE = re.compile(
+    rf"""\b(?:FROM|INTO|UPDATE|JOIN|TRUNCATE|TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?
+         (?:"?(?:\w+|\{{\}})"?\s*\.\s*)?"?(?:{'|'.join(RETIRED)})\b""", re.I | re.X)
+
+
+def retired_queries(source):
+    """Line numbers of the string literals in ``source`` that query a retired table, however the literal is written.
+
+    Comments are not strings, so they never count. A placeholder of an f-string is kept as ``{}``.
+    """
+    tree = ast.parse(source)
+    parts = {id(v) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for v in node.values}
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in parts:
+            text = node.value
+        else:
+            continue
+        if SQL_USE.search(text):
+            found.append(node.lineno)
+    return found
 
 
 @pytest.fixture(scope="module")
@@ -88,8 +111,34 @@ def test_an_unknown_reference_stops_the_drop_and_changes_nothing(migrated):
     on_a_copy(migrated, "unknown_reference", body)
 
 
+@pytest.mark.parametrize("source", [
+    'q = "SELECT * FROM missions"',
+    'q = "select 1 from public.missions"',
+    """q = 'DELETE FROM "missions"'""",
+    """q = 'SELECT 1 FROM "public"."mission_events"'""",
+    'q = """SELECT *\n  FROM\n    missions"""',
+    'q = ("INSERT INTO "\n     "mission_events (a) VALUES (1)")',
+    'q = "DROP TABLE IF EXISTS missions"',
+    'q = "CREATE TABLE IF NOT EXISTS mission_stage_runs (a int)"',
+    'q = f"SELECT {cols} FROM missions WHERE a = 1"',
+    'q = f"SELECT 1 FROM {schema}.missions"',
+    """q = f'SELECT 1 FROM "{schema}".missions'""",
+])
+def test_the_scan_finds_every_way_to_write_a_query(source):
+    assert retired_queries(source) == [1]
+
+
+@pytest.mark.parametrize("source", [
+    "# SELECT * FROM missions",
+    'q = "SELECT mission_id FROM sessions"',
+    'q = "SELECT * FROM missions_archive"',
+    'q = f"SELECT * FROM {table}"',
+])
+def test_the_scan_ignores_everything_else(source):
+    assert retired_queries(source) == []
+
+
 def test_no_code_queries_the_retired_tables():
     used = [f"{path.relative_to(ROOT)}:{n}" for folder in ("herdr_engineering", "herdr_artifact_host", "scripts")
-            for path in (ROOT / folder).rglob("*.py")
-            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if SQL_USE.search(line)]
+            for path in (ROOT / folder).rglob("*.py") for n in retired_queries(path.read_text(encoding="utf-8"))]
     assert not used
