@@ -21,7 +21,8 @@ sends a path or a command: it names a file, the gateway places it.
 
 For the person holding the device it also gives a pane's conversation as text (``terminal_gateway_conversation``), sends the
 sounds and texts agents want heard (``terminal_gateway_events``, ``device_outbox``) and, for devices that may type, tunnels
-to a port on the loopback of the agents' computer (``terminal_gateway_tunnel``).
+to a port on the loopback of the agents' computer (``terminal_gateway_tunnel``). ``GET /v1/host`` says how this computer is
+doing (``host_metrics``); only devices that may type learn which processes use it, and it is not offered with ``ssh_host``.
 
 With ``ssh_host`` set it serves the Herdr of that host instead of this one's: every Herdr command then runs there over SSH.
 That is for a host whose firewall lets SSH in but not the gateway. Who may do what is still decided here.
@@ -52,6 +53,7 @@ import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from .answer_target import AnswerTarget
 from .control_plane.browser_guard import host_ok
 from .fabric_access import Identity
+from .host_metrics import DEFAULT_AGENT_BINARIES, HostSampler
 from .native_handover import DestinationChanged, Jobs
 from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
@@ -112,6 +115,9 @@ _ANSWER_KEYS = ("up", "down", "left", "right", "enter", "esc", "space", "tab", "
 FILE_SECONDS = 120  # to store a file, over SSH too
 FEATURES = ("answer", "conversation", "events", "files", "message", "text", "tunnel")  # so that a client knows without trying
 MAX_QUEUED_CHANGES = 8
+HOST_REUSE_SECONDS = 5.0  # a reading of this computer younger than this answers again
+HOST_STALE_SECONDS = 60.0  # CPU and network are rates since the last reading; after this long it is read twice
+HOST_PRIME_SECONDS = 1.0  # between those two
 _PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
          "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "native_handover", "review_records", "review_roots", "worktree_roots", "launch_profiles"}
@@ -373,6 +379,25 @@ def control_command(text: str) -> dict[str, Any]:
     raise ValueError("unknown message type")
 
 
+def _agent_binaries() -> tuple[str, ...]:
+    """The process names that count as agents: ``fabric.agent_binaries``, as the fabric agent reads it."""
+    try:
+        from .config import load_config
+        from .fabric_agent import parse_agent_binaries
+
+        return parse_agent_binaries((load_config().get("fabric") or {}).get("agent_binaries"))
+    except Exception as exc:  # noqa: BLE001 - a broken fabric section never hides this computer's numbers
+        log.warning("fabric.agent_binaries could not be read: %s", type(exc).__name__)
+        return DEFAULT_AGENT_BINARIES
+
+
+def _present(value: Any) -> Any:
+    """``value`` without what is unknown (``None``) and without the sampler's own ``_`` keys."""
+    if isinstance(value, dict):
+        return {k: _present(v) for k, v in value.items() if v is not None and not k.startswith("_")}
+    return [_present(v) for v in value] if isinstance(value, list) else value
+
+
 class Audit:
     """Append-only JSONL, mode 0600: who opened which pane, how, and how many bytes were typed. Never what was typed."""
 
@@ -400,6 +425,9 @@ class Gateway:
         self.audit = Audit(self.cfg.audit_log, **({"ssh_host": self.cfg.ssh_host} if self.cfg.ssh_host else {}))
         self.sessions = SessionReader(Path((self.env or os.environ).get("HOME") or Path.home()))
         self._reading: asyncio.Task[dict[str, list]] | None = None  # the overview being read, shared by whoever asks now
+        self._sampler: HostSampler | None = None
+        self._host: tuple[float, dict[str, Any]] | None = None  # the last reading of this computer, and when
+        self._sampling: asyncio.Task[dict[str, Any]] | None = None  # the one being taken, shared like the overview
         self._changes = asyncio.Lock()  # one change at a time
         self._queued = 0
         self._answering: dict[str, tuple[asyncio.Lock, int]] = {}  # per pane, only while somebody answers or waits to
@@ -414,6 +442,7 @@ class Gateway:
         app.router.add_get("/v1/panes", self._panes)
         app.router.add_get("/v1/panes/{pane}/terminal", self._terminal)
         app.router.add_get("/v1/overview", self._overview)
+        app.router.add_get("/v1/host", self._host_metrics)
         app.router.add_post("/v1/launch", self._launch)
         app.router.add_post("/v1/handovers", self._delegation)
         app.router.add_get("/v1/handovers/{job}", self._delegation)
@@ -591,6 +620,8 @@ class Gateway:
         except HerdrError:
             return web.json_response({"error": "herdr did not answer on this host"}, status=502)
         features = [*FEATURES, *self.layout_features(request["level"])]
+        if not self.cfg.ssh_host:
+            features.append("host_metrics_v1")
         if request["level"] == "control":
             features.append("scoped_answer_v1")
         if self.can_delegate(request["level"]):
@@ -611,6 +642,38 @@ class Gateway:
                 if "accounts" in report:
                     features.append("usage_v1")
         return web.json_response({**found, "access": request["level"], "features": features})
+
+    # -- this computer -------------------------------------------------------------------------------------------------
+    def _sample_host(self) -> dict[str, Any]:
+        """One reading, in a worker thread: it runs programs and reads files. Only one runs at a time (``_sampling``)."""
+        if self._sampler is None:
+            self._sampler = HostSampler(agent_binaries=_agent_binaries())
+        if self._host is None or time.monotonic() - self._host[0] >= HOST_STALE_SECONDS:
+            self._sampler.prime()
+            time.sleep(HOST_PRIME_SECONDS)
+        found = self._sampler.sample()
+        if not found:
+            raise RuntimeError("nothing could be read")
+        found = _present({**found, "at": datetime.now(UTC).isoformat(), "cores": os.cpu_count()})
+        self._host = (time.monotonic(), found)
+        return found
+
+    async def _host_metrics(self, request: web.Request) -> web.Response:
+        if self.cfg.ssh_host:  # the agents run on another computer: these numbers would be about the wrong one
+            raise web.HTTPNotFound()
+        if self._host is not None and time.monotonic() - self._host[0] < HOST_REUSE_SECONDS:
+            found = self._host[1]
+        else:
+            if self._sampling is None or self._sampling.done():
+                self._sampling = asyncio.create_task(asyncio.to_thread(self._sample_host))
+            try:
+                found = await asyncio.shield(self._sampling)  # as for the overview
+            except Exception as exc:  # noqa: BLE001 - whatever failed, there is no reading
+                log.warning("this computer could not be read: %s", type(exc).__name__)
+                return web.json_response({"error": "this host's performance could not be read"}, status=502)
+        if request["level"] != "control":  # names and users of processes
+            found = {k: v for k, v in found.items() if k != "top"}
+        return web.json_response({"host": found}, headers={"Cache-Control": "no-store"})
 
     @staticmethod
     def layout_features(level: str) -> tuple[str, ...]:

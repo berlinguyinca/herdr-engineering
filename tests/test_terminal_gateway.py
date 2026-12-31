@@ -6,12 +6,14 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
 import signal
 import socket
 import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -157,7 +159,7 @@ def test_unidentified_callers_get_nothing(tmp_path):
         raise OSError("tailscaled down")
 
     async def refused(client):
-        for path in ("/v1/whoami", "/v1/panes", "/v1/panes/w1:p1/terminal"):
+        for path in ("/v1/whoami", "/v1/panes", "/v1/panes/w1:p1/terminal", "/v1/host"):
             assert (await client.get(path, headers={"X-Forwarded-For": "100.64.0.1", "Tailscale-User-Login": "alice@example.com"})).status == 403
     for whois in (lambda ip: None, lambda ip: GUEST, broken):
         drive(Gateway(config(tmp_path), whois=whois), refused)
@@ -468,9 +470,80 @@ def test_only_agents_whose_program_is_on_the_path_are_offered(tmp_path, monkeypa
 
     async def scenario(client):
         assert await (await client.get("/v1/overview")).json() == {
-            "access": "observe", "features": ["answer", "conversation", "events", "files", "message", "text", "tunnel"], "fabric": None, "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
+            "access": "observe", "features": ["answer", "conversation", "events", "files", "message", "text", "tunnel", "host_metrics_v1"], "fabric": None, "agent_kinds": ["codex", "pi"], "workspaces": [], "tabs": [], "layouts": [], "panes": []}
     drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: PHONE, env={"PATH": str(tmp_path), "HOME": str(tmp_path)}),
           scenario)
+
+
+# -------------------------------------------------------------------------------------------------- this computer's numbers
+@pytest.fixture
+def samples(tmp_path, monkeypatch):
+    """Count the real readings: each runs ``ps`` once. The sampler's ``sudo -n`` probe is refused, so no test uses sudo."""
+    folder, runs = tmp_path / "host-bin", tmp_path / "ps-runs"
+    folder.mkdir()
+    for name, script in (("ps", f'echo x >> {shlex.quote(str(runs))}\nexec {shutil.which("ps")} "$@"'), ("sudo", "exit 1")):
+        (folder / name).write_text(f"#!/bin/sh\n{script}\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return lambda: len(runs.read_text().split()) if runs.exists() else 0
+
+
+def test_a_device_that_may_type_gets_every_number_and_a_watcher_no_processes(samples, tmp_path):
+    seen = {}
+
+    async def scenario(client):
+        response = await client.get("/v1/host")
+        assert response.status == 200 and response.headers["Cache-Control"] == "no-store"
+        body = await response.json()
+        assert list(body) == ["host"]
+        seen.update(body["host"])
+
+    drive(Gateway(config(tmp_path), whois=lambda ip: IPAD), scenario)
+    control = dict(seen)
+    seen.clear()
+    drive(Gateway(config(tmp_path), whois=lambda ip: PHONE), scenario)
+    # the first answer of a gateway already has the rates, which need two readings
+    assert {"at", "cores", "cpu", "load1", "load5", "load15", "mem", "mem_used_b", "mem_total_b", "disk", "uptime_s",
+            "net_rx_bps", "net_tx_bps", "mounts", "agents_running"} <= set(control)
+    assert control["cores"] == os.cpu_count()
+    assert datetime.fromisoformat(control["at"]).utcoffset() == timedelta(0)
+    assert control["top"]["cpu"] and control["top"]["mem"]
+    assert set(seen) >= {"at", "cpu", "mem", "agents_running"} and "top" not in seen
+    assert not any(key.startswith("_") or value is None for found in (control, seen) for part in found.get("mounts", [])
+                   for key, value in part.items())
+
+
+def test_a_reading_is_shared_and_reused_for_a_while(samples, tmp_path, monkeypatch):
+    async def scenario(client):
+        async def read() -> dict:
+            return (await (await client.get("/v1/host")).json())["host"]
+
+        first = await asyncio.gather(*(read() for _ in range(5)))
+        assert len({host["at"] for host in first}) == 1 and samples() == 1  # one reading for all five
+        assert await read() == first[0] and samples() == 1  # younger than 5 s
+        monkeypatch.setattr(terminal_gateway, "HOST_REUSE_SECONDS", 0)
+        later = await read()
+        assert later["at"] > first[0]["at"] and samples() == 2 and "cpu" in later
+        monkeypatch.setattr(terminal_gateway, "HOST_STALE_SECONDS", 0)
+        monkeypatch.setattr(terminal_gateway, "HOST_PRIME_SECONDS", 5)
+        start = time.monotonic()
+        assert "cpu" in await read() and time.monotonic() - start >= 5  # too old to take rates from: read twice again
+        assert samples() == 3
+
+    drive(Gateway(config(tmp_path), whois=lambda ip: IPAD), scenario)
+
+
+def test_the_numbers_of_another_computer_are_not_offered(samples, tmp_path):
+    env = ssh_stub(tmp_path, 'print(json.dumps({"agent_kinds": [], "workspaces": [], "tabs": [], "layouts": [], "panes": []}))')
+
+    async def scenario(client):
+        assert (await client.get("/v1/host")).status == 404
+        assert "host_metrics_v1" not in (await (await client.get("/v1/overview")).json())["features"]
+
+    for who in (IPAD, PHONE):
+        drive(Gateway(config(tmp_path, ssh_host="far"), whois=lambda ip, who=who: who, env=env), scenario)
+    assert samples() == 0
 
 
 # ------------------------------------------------------------------------------------- overview and changes on a real Herdr
