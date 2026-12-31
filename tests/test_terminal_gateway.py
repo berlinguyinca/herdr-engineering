@@ -535,16 +535,54 @@ def test_a_reading_is_shared_and_reused_for_a_while(samples, tmp_path, monkeypat
     drive(Gateway(config(tmp_path), whois=lambda ip: IPAD), scenario)
 
 
-def test_the_numbers_of_another_computer_are_not_offered(samples, tmp_path):
+def test_an_older_far_end_cannot_measure_its_computer(samples, tmp_path):
     env = ssh_stub(tmp_path, 'print(json.dumps({"agent_kinds": [], "workspaces": [], "tabs": [], "layouts": [], "panes": []}))')
 
     async def scenario(client):
-        assert (await client.get("/v1/host")).status == 404
         assert "host_metrics_v1" not in (await (await client.get("/v1/overview")).json())["features"]
 
     for who in (IPAD, PHONE):
         drive(Gateway(config(tmp_path, ssh_host="far"), whois=lambda ip, who=who: who, env=env), scenario)
     assert samples() == 0
+
+
+def test_the_far_end_says_that_it_can_measure(tmp_path):
+    env = ssh_stub(tmp_path, 'print(json.dumps({"host_metrics": True, "agent_kinds": [], "workspaces": [], "tabs": [], "layouts": [], "panes": []}))')
+
+    async def scenario(client):
+        body = await (await client.get("/v1/overview")).json()
+        assert "host_metrics_v1" in body["features"] and "host_metrics" not in body
+
+    drive(Gateway(config(tmp_path, ssh_host="far"), whois=lambda ip: PHONE, env=env), scenario)
+
+
+def test_the_numbers_of_the_agents_computer_come_over_ssh(samples, tmp_path):
+    env = {**ssh_stub(tmp_path), "PYTHONPATH": str(Path(__file__).parents[1])}
+    seen = []
+
+    async def scenario(client):
+        answers = await asyncio.gather(*(client.get("/v1/host") for _ in range(3)))
+        assert [r.status for r in answers] == [200] * 3
+        seen.append((await answers[0].json())["host"])
+        assert (await (await client.get("/v1/host")).json())["host"] == seen[-1]  # reused
+
+    for who in (IPAD, PHONE):
+        drive(Gateway(config(tmp_path, ssh_host="far", ssh_python=sys.executable), whois=lambda ip, who=who: who, env=env), scenario)
+    assert {"at", "cores", "cpu", "mem", "disk", "net_rx_bps", "agents_running"} <= set(seen[0])  # rates too, from one call
+    assert seen[0]["top"]["cpu"] and "top" not in seen[1]
+    calls = [json.loads(line) for line in (tmp_path / "ssh-calls").read_text().splitlines()]
+    assert len(calls) == 2 and all(call[-2] == "far" and call[-1].endswith("terminal_gateway_sessions host") for call in calls)
+
+
+def test_a_far_end_that_does_not_measure_is_an_error(tmp_path):
+    for body in ("sys.exit(255)", "print('{}')", "print('[]')"):
+        folder = tmp_path / str(abs(hash(body)))
+        folder.mkdir()
+
+        async def scenario(client):
+            assert (await client.get("/v1/host")).status == 502
+
+        drive(Gateway(config(folder, ssh_host="far"), whois=lambda ip: IPAD, env=ssh_stub(folder, body)), scenario)
 
 
 # ------------------------------------------------------------------------------------- overview and changes on a real Herdr

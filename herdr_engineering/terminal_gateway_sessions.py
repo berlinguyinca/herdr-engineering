@@ -8,7 +8,7 @@ harness's own store, after resolving symlinks; a large record is only read at it
 
 A gateway that reaches its host over SSH runs this module there: ``overview HERDR...`` prints the overview, because the
 records are there, ``stream COMMAND...`` runs a terminal that must end with the connection, ``save NAME`` stores its
-input as a file, and ``size PANE HERDR...`` prints how large a terminal is. ``conversation``, ``tunnel PORT`` and
+input as a file, and ``size PANE HERDR...`` prints how large a terminal is. ``conversation``, ``host``, ``tunnel PORT`` and
 ``outbox`` are the far ends of the gateway's other routes.
 """
 from __future__ import annotations
@@ -440,15 +440,21 @@ def _print_overview(herdr: list[str]) -> int:
         sys.stderr.buffer.write(done.stderr)  # Herdr's own error object, which the gateway understands
         return 1
     snapshot = json.loads(done.stdout)["result"]["snapshot"]
-    print(json.dumps({"agent_kinds": agent_kinds(), "fabric": fabric_names(), **overview(snapshot, SessionReader(Path.home()))}))
+    print(json.dumps({"host_metrics": True, "agent_kinds": agent_kinds(), "fabric": fabric_names(), **overview(snapshot, SessionReader(Path.home()))}))
     return 0
 
 
 def _run_action(action: str, arguments: list[str]) -> int:
-    from . import device_outbox, terminal_gateway_conversation, terminal_gateway_relay
+    from . import (
+        device_outbox,
+        terminal_gateway_conversation,
+        terminal_gateway_host,
+        terminal_gateway_relay,
+    )
 
     return {"overview": _print_overview, "stream": _stream, "save": _save, "size": _size, "outbox": device_outbox.watch,
-            "conversation": terminal_gateway_conversation.command, "tunnel": terminal_gateway_relay.relay}[action](arguments)
+            "conversation": terminal_gateway_conversation.command, "tunnel": terminal_gateway_relay.relay,
+            "host": terminal_gateway_host.command}[action](arguments)
 
 
 if __name__ == "__main__":

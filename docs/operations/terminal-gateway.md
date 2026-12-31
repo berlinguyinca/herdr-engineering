@@ -160,7 +160,7 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `GET /v1/panes` | this host's panes with agent and status |
 | `GET /v1/panes/{pane}/terminal` (WebSocket) | query: `mode=observe\|control`, `cols`, `rows`, `takeover=1` |
 | `GET /v1/overview` | workspaces, tabs, layouts, panes with model, provider, last write and subagents |
-| `GET /v1/host` | `{host}`: how this computer is doing, see below; 404 with `ssh_host` |
+| `GET /v1/host` | `{host}`: how this computer is doing, see below |
 | `GET /v1/panes/{pane}/text` | `{text}`: the pane as plain text to copy from; the last 2000 lines with `control`, else what is on the screen |
 | `POST /v1/panes/{pane}/message` | `{text}`: text and Return for the agent in the pane, up to 64 KB; 409 while the agent waits for a decision |
 | `POST /v1/panes/{pane}/answer` | `{screen, keys}` or `{screen, text}`: keys, or a line and Return, for the question the pane shows; 409 if the screen has changed |
@@ -254,7 +254,8 @@ serving one computer both watch its outbox, and whichever takes an item first se
 `top` (`cpu` and `mem`: the five processes that use most, with their users; only for devices that may type). What could not be
 read is absent. `mounts` leaves out read-only file systems other than `/`, and Apple's helper volumes. It is read only when asked for; a reading younger than 5 s is given again, and the first one after a minute
 takes a second longer, because CPU and network are rates. `overview` lists the feature `host_metrics_v1`. With `ssh_host`
-there is neither, as the agents run elsewhere. On a Mac the GPU's use is absent, because reading it needs root,
+the numbers are those of the computer the agents run on, read there over SSH; if `herdr_engineering` there is too old to read
+them, the feature is absent. On a Mac the GPU's use is absent, because reading it needs root,
 which the gateway never asks for.
 
 ## Conversation
