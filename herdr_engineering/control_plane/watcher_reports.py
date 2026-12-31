@@ -9,6 +9,7 @@ from .activity_digest import remediation_digest
 from .class_lifecycle import _rebuild
 from .policy_classes import MAX_DIGEST_ROWS, PolicyClassError
 from .project_planning import TENANT
+from .watcher_admission import INTERRUPTED
 
 
 async def watcher_digest(conn):
@@ -94,7 +95,7 @@ async def watcher_status(conn):
                      WHEN l.finished_at IS NULL AND (c.stopped OR c.generation<>l.generation) THEN 'stopped'
                      WHEN l.finished_at IS NULL AND l.expires_at>$1 THEN 'fixing'
                      WHEN l.finished_at IS NULL THEN 'unknown'
-                     WHEN l.failure_code IN ('revoked','cancelled') THEN 'stopped'
+                     WHEN l.failure_code=ANY($2::text[]) THEN 'stopped'
                      WHEN l.failure_code IS NOT NULL THEN 'failed'
                      ELSE 'settled' END AS state,
                 (SELECT count(*) FROM watcher_attempt w WHERE w.target=coalesce(e.target,l.target)
@@ -103,6 +104,7 @@ async def watcher_status(conn):
             CROSS JOIN watcher_control c
             ORDER BY (e.target IS NOT NULL) DESC,l.admitted_at DESC,coalesce(e.target,l.target) LIMIT 101""",
             now,
+            sorted(INTERRUPTED),
         )
         return {
             **dict(state),

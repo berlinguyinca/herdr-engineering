@@ -35,5 +35,9 @@ draft. Never accept this mapping from a worker or request body.
   This reader does not authorize restore, deletion or an unscheduled backup.
 
 The receipt table prevents repeated publication for a single escalation.
+Migration 0075, which creates it, also adds the `watcher_settled_target` index.
+That index serves `WatcherGate.finish`, which reads the two latest settled
+attempts of a target to detect a repeated failure. The issue handoff does not
+use it.
 Finding open issues across separate incidents and delivering to GitHub still
 require the authorized tracker integration.

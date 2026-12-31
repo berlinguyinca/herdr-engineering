@@ -245,31 +245,69 @@ def test_an_interruption_between_two_equal_failures_does_not_reset_the_streak(
     assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"
 
 
-def test_work_that_outlives_its_window_counts_as_a_failure_of_the_target(database):
+def outlive(database, key, change, *, rule=None, finish=False):
+    """Supervise one operation whose attempt is changed while it is running."""
     _, conn, run = database
-    rule = approved(database)
-    gate = WatcherGate(conn)
+    rule = approved(database) if rule is None else rule
     socket = run(conn.fetchval("SHOW unix_socket_directories"))
 
-    async def hang(key):
+    async def exercise():
         clock = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
 
         async def perform(current, attempt):
-            # The shortest window is a minute, so end this one early.
-            await clock.execute(
-                "UPDATE watcher_attempt SET expires_at=clock_timestamp() WHERE attempt_id=$1",
-                attempt,
-            )
-            await asyncio.sleep(30)
+            await clock.execute(change)
+            if not finish:
+                await asyncio.sleep(30)
             return Outcome.SUCCEEDED
 
         try:
-            return await asyncio.wait_for(supervise(gate, key, lambda: rule, perform), 5)
+            work = supervise(WatcherGate(conn), key, lambda: rule, perform)
+            return (await asyncio.wait_for(work, 5)).outcome
         finally:
             await clock.close()
 
+    return run(exercise())
+
+
+# The shortest window is a minute, so move the open attempt back in time.
+WINDOW_OVER = """UPDATE watcher_attempt SET expires_at=clock_timestamp(),
+    admitted_at=clock_timestamp()-window_seconds*interval '1 second' WHERE finished_at IS NULL"""
+APPROVAL_OVER = "UPDATE watcher_attempt SET expires_at=clock_timestamp() WHERE finished_at IS NULL"
+
+
+def test_work_that_outlives_its_window_counts_as_a_failure_of_the_target(database):
+    _, conn, run = database
+    rule = approved(database)
     for key in ("one", "two"):
-        assert run(hang(key)).outcome == Outcome.EXPIRED
+        assert outlive(database, key, WINDOW_OVER, rule=rule) == Outcome.EXPIRED
     assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"
     [settled] = run(watcher_digest(conn))["settlements"]
     assert settled["failed"] == 2 and "interrupted" not in settled
+
+
+@pytest.mark.parametrize(
+    ("change", "finish"),
+    [
+        (APPROVAL_OVER, False),
+        (WINDOW_OVER + "; UPDATE watcher_control SET generation=generation+1", False),
+        (WINDOW_OVER, True),
+    ],
+    ids=["approval-window-closed", "also-revoked", "already-finished"],
+)
+def test_only_running_approved_work_can_expire(database, change, finish):
+    assert outlive(database, "one", change, finish=finish) == Outcome.REVOKED
+
+
+def test_repeated_loss_of_the_authority_pauses_the_target(database):
+    _, conn, run = database
+    rule = approved(database)
+
+    async def perform(current, attempt):
+        await asyncio.sleep(30)
+        return Outcome.SUCCEEDED
+
+    for key in ("one", "two"):
+        reads = iter([rule, rule])  # The third read raises, as an unreadable policy would.
+        result = run(supervise(WatcherGate(conn), key, lambda: next(reads), perform))
+        assert result.outcome == Outcome.UNVERIFIED
+    assert run(conn.fetchval("SELECT failure_code FROM watcher_escalation")) == "unverified"
