@@ -1,6 +1,7 @@
 """Host metrics core sampler tests."""
 import os
 import platform
+import time
 from pathlib import Path
 
 from herdr_engineering import host_metrics
@@ -177,3 +178,13 @@ def test_net_rate_and_counter_reset(monkeypatch):
     clock[0], state["rx"], state["tx"] = 104.0, 10, 10
     out = s.sample()
     assert "net_rx_bps" not in out and "net_tx_bps" not in out
+
+
+def test_after_priming_the_first_real_sample_has_the_rates():
+    """Real readings of this computer: ``prime`` takes what CPU and network rates are computed from."""
+    s = HostSampler()
+    s.prime()
+    time.sleep(1.0)
+    out = s.sample()
+    assert {"cpu", "net_rx_bps", "net_tx_bps"} <= set(out)
+

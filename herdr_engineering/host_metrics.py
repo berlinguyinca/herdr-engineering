@@ -260,6 +260,17 @@ class HostSampler:
                 g["vram_used_b"], g["vram_total_b"] = out["mem_used_b"], out["mem_total_b"]
         return out
 
+    def prime(self) -> None:
+        """Only the first of the two readings CPU and network rates need, so that the next ``sample()`` has them.
+
+        macOS takes its CPU figure from ``top`` in one go; only the network needs a reading before."""
+        steps = [self._mac_net] if platform.system() == "Darwin" else [self._linux_cpu, self._linux_net]
+        for step in steps:
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - as in sample(): the field is then omitted
+                pass
+
     # -- shared ----------------------------------------------------------
     def _cpu_delta(self, cur: tuple[int, int]) -> dict:
         prev, self._prev_cpu = self._prev_cpu, cur
