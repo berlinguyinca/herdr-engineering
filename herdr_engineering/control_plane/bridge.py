@@ -89,7 +89,7 @@ def _recovery_events_sql(table: str, skip_inspector_upto: int | None = None) -> 
                                 AND payload ?& ARRAY['host_id', 'agent_role', 'model', 'status'])
                             OR (entity_type = 'host' AND event_type = 'HostHeartbeat'
                                 AND payload ?& ARRAY['host_name', 'tailnet_ip', 'cpu', 'mem'])
-                        ) THEN jsonb_build_array(event_type, mission_id, session_id,
+                        ) THEN jsonb_build_array(event_type, session_id,
                             CASE WHEN entity_type = 'service' THEN
                                 payload - ARRAY['metadata_updated_at', 'updated_at']
                                   #- '{{metadata_observation,observed_at}}'
@@ -534,13 +534,14 @@ def _rebuild_events(rows: list[dict], *, reuse: bool = False) -> tuple[dict, lis
             "source_timestamp": _iso(row.get("source_timestamp")),
             "ingest_timestamp": _iso(row.get("ingest_timestamp")),
             "entity_type": etype, "entity_id": eid,
-            "mission_id": row.get("mission_id"),
             "session_id": row.get("session_id"),
             "sequence": seq, "event_type": row.get("event_type"),
             "payload": _ev_payload(row),     # asyncpg yields jsonb as str; every consumer expects a dict
             **{name: _v2_value(name, row.get(name))
                for name in V2_COLUMNS if row.get(name) is not None},
         }
+        if etype == "lineage" and row.get("mission_id") is not None:
+            event["mission_id"] = row["mission_id"]      # part of a stored retired label (graph.scope_label); dropping it could widen a read
         if reuse:
             row.clear()
             row.update(event)

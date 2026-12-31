@@ -85,7 +85,7 @@ def row_from_node(node):
             "source": {"harness": "pi", "agent_id": None, "session_id": _bare(attrs.get("from_session_id"))},
             "target": {"harness": "pi", "agent_id": None, "session_id": _bare(attrs.get("to_session_id")), "model_hint": to_model},
             "completed": [], "remaining": [], "decisions": [], "risks": [], "validation": [], "artifact_refs": [],
-            "provenance": provenance, "mission_id": _text(attrs.get("mission_id")), "room_id": None, "history": [],
+            "provenance": provenance, "room_id": None, "history": [],
             "cause": cause, "from_model": from_model, "to_model": to_model, "model_change": change,
             "checkpoint": _text(attrs.get("checkpoint_sha")), "handoff_kind": _text(attrs.get("handoff_kind")),
             "lineage_visibility": _text(node.get("visibility_scope"), 80)}

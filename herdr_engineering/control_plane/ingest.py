@@ -179,6 +179,10 @@ GENERIC_ENTITY_TYPES = frozenset({"task", "note", "workspace", "ledger", "platfo
 INGEST_ENTITY_TYPES = DISPATCHED_ENTITY_TYPES | GENERIC_ENTITY_TYPES
 # Retired identities that senders in the field still put on session events: dropped, never stored or projected.
 RETIRED_SESSION_FIELDS = frozenset({"mission_id", "mission_key", "mission_source", "instance_id"})
+# The same for test run, build, review, pull request and usage records.
+RETIRED_DELIVERY_FIELDS = RETIRED_SESSION_FIELDS - {"instance_id"}
+DELIVERY_ENTITY_TYPES = frozenset({"test_run", "build", "review", "review_finding", "pull_request",
+                                   "token_usage", "resource_usage"})
 # Event types the server itself writes for an allowed entity type: receipts other code trusts as idempotency
 # markers (repo.send_message, ci_debug, bridge). A client may not name them.
 SERVER_OWNED_EVENT_TYPES = {
@@ -386,6 +390,8 @@ class IngestService:
             raise ValueError("entity type is not accepted by generic ingestion")
         if entity_type in ("token_usage", "resource_usage") and not payload:
             raise ValueError("token_usage/resource_usage payload is not accepted without usage fields")
+        if entity_type in DELIVERY_ENTITY_TYPES:      # after the content hash input is fixed: ``body`` is unchanged
+            payload = {k: v for k, v in payload.items() if k not in RETIRED_DELIVERY_FIELDS}
         if event_type in SERVER_OWNED_EVENT_TYPES.get(entity_type, ()) and not server_owned:
             raise ValueError("event type is reserved for the server")
         clamp = self._peer_clamp(principal, entity_type)
@@ -550,9 +556,6 @@ class IngestService:
             _git_identity(payload)
         if entity_type in ("test_run", "build"):
             self._validate_test_counts(payload)
-            self._delivery_mission_key(payload.get("mission_id"), source)
-        elif entity_type == "review":
-            self._delivery_mission_key(payload.get("mission_id"), source)
         elif entity_type == "review_finding":
             severity = payload.get("severity")
             if not isinstance(severity, str) or not severity:
@@ -564,8 +567,6 @@ class IngestService:
             # consume the source sequence of a report that will be rejected.
             if self.repo.get_review(entity_id) is None:
                 raise KeyError(entity_id)
-        elif entity_type == "pull_request":
-            self._delivery_mission_key(payload.get("mission_id"), source)
         elif entity_type == "token_usage":
             if event_type not in {'token_usage.recorded', 'TokenUsageRecorded'}:
                 raise ValueError('token usage event type is not accepted')
@@ -673,12 +674,10 @@ class IngestService:
             # An already-persisted schema-v2 envelope row must not be recorded a
             # second time by the projection (record_generic is False there), or
             # an event-only reload would replay (and double-count) both records.
-            payload = {**payload, "mission_id": self._delivery_mission_key(payload.get("mission_id"), source)}
             rec = self.repo.add_token_usage(payload, record_event=record_generic)
             return {"entity_type": "token_usage", "entity_id": entity_id,
                     "event_type": event_type, "usage": rec}
         if entity_type == "resource_usage":
-            payload = {**payload, "mission_id": self._delivery_mission_key(payload.get("mission_id"), source)}
             rec = self.repo.add_resource_usage(payload, record_event=record_generic)
             return {"entity_type": "resource_usage", "entity_id": entity_id,
                     "event_type": event_type, "usage": rec}
@@ -692,25 +691,11 @@ class IngestService:
     # ------------------------------------------------------ delivery entities
     # Test runs, builds, reviews, review findings and pull requests are stored
     # in the repo's delivery collections (issue #32). They mirror the SQL table
-    # shapes, are idempotent on entity_id, and attach to a source-namespaced
-    # mission key (issue #26), so a pi report for raw mission_id ``M1`` is kept as ``pi:M1``.
-    def _delivery_mission_key(self, mission_id, source):
-        if mission_id is None:
-            return None
-        if not isinstance(mission_id, str) or not mission_id:
-            raise ValueError("mission_id must be a non-empty string")
-        if ":" in mission_id:
-            namespace, raw = mission_id.split(":", 1)
-            if not raw or ":" in raw or (source != "herdr" and namespace != source):
-                raise ValueError("mission identity conflicts with its source")
-            return mission_id
-        return mission_id if source == "herdr" else f"{source}:{mission_id}"
-
+    # shapes and are idempotent on entity_id.
     def _ingest_test_run(self, entity_id, event_type, payload, source, kind="test") -> dict:
         self._validate_test_counts(payload)
         return self.repo.upsert_test_run(
             entity_id, kind=kind,
-            mission_id=self._delivery_mission_key(payload.get("mission_id"), source),
             session_id=payload.get("session_id"),
             repository=payload.get("repository"),
             status=payload.get("status"),
@@ -725,7 +710,7 @@ class IngestService:
 
     def _ingest_review(self, entity_id, event_type, payload, source) -> dict:
         return self.repo.upsert_review(
-            entity_id, mission_id=self._delivery_mission_key(payload.get("mission_id"), source),
+            entity_id,
             session_id=payload.get("session_id"),
             reviewer=payload.get("reviewer"),
             status=payload.get("status"),
@@ -760,7 +745,7 @@ class IngestService:
 
     def _ingest_pull_request(self, entity_id, event_type, payload, source) -> dict:
         return self.repo.upsert_pull_request(
-            entity_id, mission_id=self._delivery_mission_key(payload.get("mission_id"), source),
+            entity_id,
             repository=payload.get("repository"),
             number=payload.get("number"),
             url=payload.get("url"),

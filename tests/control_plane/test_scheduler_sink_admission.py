@@ -31,8 +31,8 @@ class RecordedConnection:
             return [{"max": maximum}]
         if sql.startswith("SELECT source, source_sequence"):
             for row in self.inserts:
-                if row[0] == args[0] and json.loads(row[15])["id"] == args[1]:
-                    return [{"source": row[11], "source_sequence": row[12]}]
+                if row[0] == args[0] and json.loads(row[14])["id"] == args[1]:
+                    return [{"source": row[10], "source_sequence": row[11]}]
             return []
         if "SELECT DISTINCT ON (entity_id)" in sql:
             if self.fail_on == "read":
@@ -176,9 +176,9 @@ def test_scheduler_resequencing_preserves_v2_envelope_and_duplicate_identity(sin
     sink.record_required(event)
     stored = connection.inserts[0]
     assert stored[1] == 0
-    assert stored[10] == 2
-    assert json.loads(stored[7]) == event["payload"]
-    saved_envelope = dict(zip(V2_COLUMNS, stored[11:], strict=True))
+    assert stored[9] == 2
+    assert json.loads(stored[6]) == event["payload"]
+    saved_envelope = dict(zip(V2_COLUMNS, stored[10:], strict=True))
     for key in ("actor", "evidence_refs"):
         saved_envelope[key] = json.loads(saved_envelope[key])
     assert saved_envelope == envelope

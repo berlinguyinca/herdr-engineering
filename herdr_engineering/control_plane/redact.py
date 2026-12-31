@@ -197,7 +197,7 @@ _DELIVERY_VALUE_KEYS = frozenset({
     "passed", "failed", "skipped", "total", "url", "status", "verdict",
     "reviewer", "repository", "branch", "base", "number", "severity",
     "summary", "detail", "label", "kind", "test_run_id", "review_id",
-    "pr_id", "finding_id", "mission_id", "session_id", "started_at",
+    "pr_id", "finding_id", "session_id", "started_at",
     "ended_at", "created_at", "updated_at", "completed_at",
 })
 

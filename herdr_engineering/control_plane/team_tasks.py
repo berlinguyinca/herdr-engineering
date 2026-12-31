@@ -12,7 +12,7 @@ What this adds on top of the P01 broker (``workspace_contracts``):
   once, only from the holder of the live token; a crashed worker's lease expires and a successor gets a higher
   token, so the stale worker is rejected; an aborted or expired lease authorizes nothing.
 
-Nothing in the control plane calls this yet; routes, persistence and Pi mission admission come next.
+Nothing in the control plane calls this yet; routes, persistence and Pi work admission come next.
 """
 from __future__ import annotations
 

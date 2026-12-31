@@ -156,11 +156,11 @@ def test_an_old_journal_with_missions_restores_sessions_and_keeps_the_rows(datab
     run(conn.execute("INSERT INTO sessions(session_id,mission_id,model) VALUES ('s1','old-mission','m')"))
     old = ControlPlaneRepo(sink=sink)
     old.record_event("mission", "pi:old-mission", "MissionStarted", {"title": "old", "stage": "active"},
-                     mission_id="old-mission", require_durable=True)
+                     require_durable=True)
     old.record_event("mission", "pi:old-mission", "MissionStageChanged", {"from": "active", "to": "testing"},
-                     mission_id="old-mission", require_durable=True)
-    old.record_event("session", "s1", "SessionUpdated", OLD_SESSION, mission_id="old-mission",
-                     session_id="s1", require_durable=True)
+                     require_durable=True)
+    old.record_event("session", "s1", "SessionUpdated", OLD_SESSION, session_id="s1", require_durable=True)
+    run(conn.execute("UPDATE fabric_events SET mission_id='old-mission'"))       # as the previous release wrote them
     recovered = ControlPlaneRepo()
     totals = load_into(recovered, PostgresSource(conn, run=run, use_checkpoints=False))
     assert "missions" not in totals

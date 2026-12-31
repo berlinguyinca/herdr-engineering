@@ -9,7 +9,8 @@ Stable, prefixed, opaque: `<kind>:<id>`. Kinds: `room workspace plan task agent 
 thread message decision approach worktree commit pr ci review finding artifact gate issue`.
 The `mission` kind is retired: a `node.upsert`, `node.state` or `edge.add` naming a `mission:` id is refused (400) for
 every writer and nothing is stored. Stored events of that kind still replay; their nodes, and every edge touching them,
-are readable by operators only, whatever scope the events carried. A stored edge may still be removed.
+are readable by operators only, whatever scope the events carried. A stored edge may still be removed
+(`edge.remove`) by an operator, or by its owner if that key also wrote the retired node.
 `issue` ids are repo-qualified: `issue:github.com/<owner>/<repo>#<n>`; `pr` likewise (`pr:github.com/o/r#n`).
 `agent:<id>` is the LOGICAL agent and survives session rollover and host migration; `attempt:<id>` is one worker run;
 `session:<id>` one model session. A rollover adds a new `session` under the same `attempt`/`agent`; it never changes ids.

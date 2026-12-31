@@ -5016,7 +5016,7 @@ def _self_report_services(repo, *, host_id, web_port, dsn=None,
     """Register the control-plane's own stack services (idempotent).
 
     The Services page is otherwise dead in production: the herdr plugin emits
-    only host/mission/session events and nothing reports services. Self-
+    only host/session events and nothing reports services. Self-
     reporting the stack makes the page show real data, and ``upsert_service``
     keys by (host, name) so restarting the web never duplicates a row.
     """

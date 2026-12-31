@@ -351,7 +351,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "acknowledged"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_delegate",
@@ -400,7 +399,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "failed"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_return",
@@ -449,7 +447,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "acknowledged"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_delegate",
@@ -498,7 +495,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "failed"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_return",
@@ -547,7 +543,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "acknowledged"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_delegate",
@@ -596,7 +591,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "committed"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_return",
@@ -645,7 +639,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "acknowledged"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_delegate",
@@ -694,7 +687,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "committed"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_return",
@@ -743,7 +735,6 @@
         "to_model": "google/gemini-3-flash",
         "lineage_state": "acknowledged"
       },
-      "mission_id": null,
       "room_id": null,
       "history": [],
       "cause": "vision_delegate",

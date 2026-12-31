@@ -28,7 +28,7 @@ _PAGE = 20000
 _KEYS = {"enabled", "interval_seconds"}
 MIN_INTERVAL_SECONDS = 60
 DEFAULT_INTERVAL_SECONDS = 600.0
-_COLUMNS = ("event_id, schema_version, source_timestamp, ingest_timestamp, entity_type, entity_id, mission_id, "
+_COLUMNS = ("event_id, schema_version, source_timestamp, ingest_timestamp, entity_type, entity_id, "
             "session_id, sequence, event_type, payload")
 _VALID = "entity_type = 'inspector' AND entity_id IS NOT NULL AND entity_id <> ''"
 _LIVE = "fabric_events"
@@ -41,7 +41,7 @@ _JOURNAL_ONLY = f"""{_VALID} AND (event_type='inspector.preferences'
     AND NOT EXISTS (SELECT 1 FROM inspector_events d
         WHERE d.sequence=a.sequence AND d.event_id=a.event_id)"""
 TABLE_SOURCE = f"""(SELECT event_id, 1 AS schema_version, source_timestamp, ingest_time AS ingest_timestamp,
-    'inspector'::text AS entity_type, session_id AS entity_id, NULL::text AS mission_id,
+    'inspector'::text AS entity_type, session_id AS entity_id,
     session_id, sequence, 'inspector.' || event_kind AS event_type, payload FROM inspector_events
     UNION ALL SELECT {_COLUMNS} FROM fabric_events a WHERE {_JOURNAL_ONLY}
     UNION ALL SELECT {_COLUMNS} FROM fabric_events_archive a WHERE {_JOURNAL_ONLY}

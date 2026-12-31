@@ -26,7 +26,7 @@ def test_history_retention_is_opt_in_and_keeps_operational_state():
         finally:
             server.shutdown()
         assert len(repo.list_telemetry("host")) == (1 if enabled else 2)
-        assert len(repo._resource_usage[(None, "cpu")]) == (1 if enabled else 2)
+        assert len(repo._resource_usage["cpu"]) == (1 if enabled else 2)
         assert repo.get_artifact_data(artifact) == (None if enabled else b"old")
         assert repo.get_artifact(artifact)
     repo.add_resource_usage({"kind": "cpu", "value": 3})

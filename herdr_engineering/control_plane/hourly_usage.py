@@ -29,16 +29,13 @@ _SELECT = """
         date_trunc('hour',source_timestamp AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket,
         source_timestamp, payload,
         jsonb_build_object('project',payload->>'project', 'model',payload->>'model',
-            'mission_id',CASE WHEN source IS NULL OR source='herdr' OR position(':' in mid)>0
-                              THEN mid ELSE source||':'||mid END,
             'session_id',coalesce(nullif(payload->>'session_id',''),session_id),
             'source',coalesce(payload->>'source','llm-proxy'),
             'usage_known',coalesce(jsonb_typeof(payload->'input_tokens')='number'
                 AND jsonb_typeof(payload->'output_tokens')='number'
                 AND (payload->>'schema' IS DISTINCT FROM '2' OR payload->'usage_known'='true'::jsonb),false),
             'error_class',payload->>'error_class') AS dimensions
-    FROM (SELECT *, coalesce(payload->>'mission_id',mission_id) AS mid,
-                 row_number() OVER () AS ordinal FROM source_rows) r
+    FROM (SELECT *, row_number() OVER () AS ordinal FROM source_rows) r
     ORDER BY coalesce(nullif(payload->>'request_id',''),''),
         CASE WHEN coalesce(payload->>'request_id','')='' THEN ordinal END,
         source_timestamp, ingest_timestamp, event_id
@@ -56,7 +53,7 @@ _MOVE = f"""
         ORDER BY source_timestamp,ingest_timestamp,event_id LIMIT 5000 FOR UPDATE
     ), source_rows AS (
         DELETE FROM fabric_events e USING batch b WHERE e.tableoid=b.tableoid AND e.ctid=b.ctid
-        RETURNING e.event_id,e.source_timestamp,e.ingest_timestamp,e.payload,e.session_id,e.mission_id,e.source
+        RETURNING e.event_id,e.source_timestamp,e.ingest_timestamp,e.payload,e.session_id
     ), ranked AS ({_SELECT}), accepted AS (
         INSERT INTO llm_usage_seen(request_id,bucket)
         SELECT rid,bucket FROM ranked WHERE rid IS NOT NULL
@@ -71,7 +68,7 @@ _MOVE = f"""
 """
 _READ = f"""
     WITH source_rows AS (
-        SELECT event_id,source_timestamp,ingest_timestamp,payload,session_id,mission_id,source FROM fabric_events
+        SELECT event_id,source_timestamp,ingest_timestamp,payload,session_id FROM fabric_events
         WHERE entity_type='token_usage'
     ), ranked AS ({_SELECT}), eligible AS (
         SELECT * FROM ranked WHERE ($1::timestamptz IS NULL OR source_timestamp >= $1)
@@ -83,7 +80,6 @@ _READ = f"""
     )
     SELECT bucket,dimensions,{_COLUMNS} FROM combined
     WHERE ($2::text IS NULL OR dimensions->>'project'=$2)
-      AND ($3::text IS NULL OR dimensions->>'mission_id'=$3)
     ORDER BY bucket
 """
 
@@ -110,7 +106,7 @@ class HourlyUsage:
         finally:
             await conn.close(timeout=2)
 
-    def read(self, *, since=None, project=None, mission_id=None):
+    def read(self, *, since=None, project=None):
         if (
             since
             and len(since) > 10
@@ -122,15 +118,16 @@ class HourlyUsage:
         stamp = datetime.fromisoformat(since) if since else None
         if stamp is not None and stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=UTC)
-        return self.run(self._read(stamp, project, mission_id))
+        return self.run(self._read(stamp, project))
 
-    async def _read(self, stamp, project, mission_id):
+    async def _read(self, stamp, project):
         conn = await asyncpg.connect(self.dsn, timeout=4, command_timeout=8)
         try:
-            rows = await conn.fetch(_READ, stamp, project, mission_id)
+            rows = await conn.fetch(_READ, stamp, project)
             return [
                 {
-                    **json.loads(r["dimensions"]),
+                    # Rows rolled up before the retirement keep their old dimension; it is not reported.
+                    **{k: v for k, v in json.loads(r["dimensions"]).items() if k != "mission_id"},
                     **{k: int(r[k]) for k in _COUNTERS},
                     "day": r["bucket"].astimezone(UTC).date().isoformat(),
                 }
