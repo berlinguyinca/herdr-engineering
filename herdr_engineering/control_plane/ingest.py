@@ -29,7 +29,7 @@ from .federation import (
     peer_of,
     policy_from_source,
 )
-from .graph import validate_lineage
+from .graph import RETIRED_SCOPE, validate_lineage
 from .host_metrics_store import STATE_KEYS, clean_metrics, clean_state
 from .project_links import (
     _anchored_origin,
@@ -200,9 +200,9 @@ class IngestService:
 
     def __init__(self, repo, key_scopes=None, system_graph: bool = False):
         self.repo = repo
-        # Per-key room/mission allow-lists for lineage addressed to a room or mission (operator YAML
+        # Per-key room allow-lists for lineage addressed to a room (operator YAML
         # `control_plane.lineage_key_scopes`, resolved by the server to principal ids):
-        # {principal_id: {"rooms": set, "missions": set}}. A key with no entry may write only
+        # {principal_id: {"rooms": set}}. A key with no entry may write only
         # org/private scopes. "*" in a set is an explicit operator opt-in for every id (and for bare, id-less scopes).
         self.key_scopes = key_scopes if key_scopes is not None else {}
         # T10: node ids inside an external agent's namespace belong to that agent alone. Set by the server
@@ -267,10 +267,13 @@ class IngestService:
             raise PermissionError("not permitted to modify this lineage object")
 
     def _check_lineage_scope(self, env: dict) -> None:
-        """Fail closed: a non-operator key may address a room or mission only if the operator listed it.
+        """Fail closed: a non-operator key may address a room only if the operator listed it.
         Refused with the same PermissionError (HTTP 403, reason lineage_forbidden) as any lineage refusal,
-        before anything is persisted or sequenced."""
+        before anything is persisted or sequenced. The retired scope is a ValueError (400) for every writer,
+        whether it is the effective scope or one a clamped (peer) writer asked for."""
         scope = env.get("visibility_scope")
+        if RETIRED_SCOPE in (scope, env.get("claimed_visibility_scope")):
+            raise ValueError("this visibility_scope is retired; use private, room or org")
         actor = env.get("actor") or {}
         if is_peer_actor(actor):
             # a peer is checked like a non-operator key, whatever scope it asked for (the clamp made it `room`):
@@ -280,19 +283,12 @@ class IngestService:
                     or env.get("room_id") != policy.mirror_room):
                 raise PermissionError("not permitted to modify this lineage object")
             return
-        if scope not in ("room", "mission") or (
+        if scope != "room" or (
                 actor.get("kind") == "operator" and actor.get("authenticated_by") not in (None, "none")):
             return
-        allowed = self.key_scopes.get(actor.get("id")) or {}
-        rooms, missions = allowed.get("rooms") or (), allowed.get("missions") or ()
-
-        def ok(value, allow):
-            return "*" in allow or (isinstance(value, str) and bool(value) and value in allow)
-        if scope == "room":
-            good = ok(env.get("room_id"), rooms)
-        else:       # a mission is bound to the room that linked it: both must be addressed and allowed
-            good = ok(env.get("room_id"), rooms) and ok(env.get("mission_id"), missions)
-        if not good:
+        rooms = (self.key_scopes.get(actor.get("id")) or {}).get("rooms") or ()
+        room = env.get("room_id")
+        if not ("*" in rooms or (isinstance(room, str) and bool(room) and room in rooms)):
             raise PermissionError("not permitted to modify this lineage object")
 
     def _check_evidence_namespace(self, env: dict, event_type: str, payload: dict) -> None:
@@ -417,8 +413,8 @@ class IngestService:
                     return self._dispatch(entity_type, entity_id, event_type, payload, source)
             return self._dispatch(entity_type, entity_id, event_type, payload, source)
         env["entity_type"] = entity_type
-        if entity_type == "session":
-            env["mission_id"] = None     # already part of content_hash; never stored for a session
+        if entity_type in ("session", "lineage"):
+            env["mission_id"] = None     # retired: already part of content_hash, never stored for these
         if server_owned and "agent_ops" in env:
             env["agent_ops"]["operator_action"] = True    # server-stamped: the projection honours a tombstone only with it
         ledger = self.repo.ledger
@@ -505,9 +501,9 @@ class IngestService:
             "event_id": env["event_id"], "source": env["source"],
             "source_sequence": env["source_sequence"], "event_type": event_type,
             "payload": payload, "visibility_scope": env["visibility_scope"],
-            # the room/mission/workspace context a `room`/`mission` scope is resolved against
+            # the room/workspace context a `room` scope is resolved against
             # (the same fields a rebuild reads back from the stored row)
-            "room_id": env.get("room_id"), "mission_id": env.get("mission_id"),
+            "room_id": env.get("room_id"),
             "workspace_id": env.get("workspace_id"),
             "actor": env.get("actor"), "ingest_timestamp": env["received_at"],
             "source_timestamp": env["occurred_at"] or env["received_at"],

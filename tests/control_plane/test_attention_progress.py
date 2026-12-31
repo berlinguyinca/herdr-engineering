@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 
 import pytest
 
@@ -376,7 +377,7 @@ def test_review_quorum_counts_as_verified_only_when_configured_and_satisfied(fx)
 
 def test_retired_groups_never_inflate_room_totals(fx):
     f = fx
-    node(f.feed, "task:hidden", state="done", scope="mission", room_id=f.room, mission_id="old")
+    stored_retired(f, "task:hidden", "done")
     merged_task(f,7)
     for who in (f.alice,f.bob,f.carol):
         out = prog(f,who)
@@ -792,19 +793,28 @@ def test_marks_survive_a_restart_identically_and_never_reach_the_feed_audit_or_l
 
 
 # =============================================================================================== leaks: hidden nodes, differencing
+def stored_retired(f, nid, state):
+    """A row stored under the retired scope (live ingest refuses it now), applied as a rebuild applies it."""
+    f.repo.graph.apply({
+        "event_id": f"old-{nid}", "source": "old", "source_sequence": 1, "event_type": "node.upsert",
+        "payload": {"node_type": nid.split(":")[0], "node_id": nid, "state": state}, "visibility_scope": "mission",
+        "room_id": f.room, "mission_id": "m-secret", "actor": WRITER,
+        "ingest_timestamp": datetime.fromtimestamp(f.s.clock.t, UTC).isoformat(), "lineage_seq": f.repo.graph.next_seq()})
+
+
 def hidden_noise(f):
     """Things bob and carol must not be able to see, in every shape the graph knows."""
     node(f.feed, "task:h-private", state="blocked", scope="private")
     node(f.feed, "ci:h-private", state="failed", scope="private")
     node(f.feed, "task:h-room2", state="blocked", room_id=f.room2)
     node(f.feed, "ci:h-room2", state="failed", room_id=f.room2)
-    node(f.feed, "attempt:h-mission", state="expired", scope="mission", room_id=f.room, mission_id="m-secret")
-    node(f.feed, "task:h-mission", state="done", scope="mission", room_id=f.room, mission_id="m-secret")
+    stored_retired(f, "attempt:h-mission", "expired")
+    stored_retired(f, "task:h-mission", "done")
     node(f.feed, "approach:h", state="selected", scope="private")
     node(f.feed, PR2, state="merged", room_id=f.room2, principal=OPERATOR)
     edge(f.feed, "produced", "task:h-room2", PR2, room_id=f.room2, principal=OPERATOR)
     for i in range(8):
-        node(f.feed, f"task:h-more{i}", state="done", scope="mission", room_id=f.room, mission_id="m-secret")
+        stored_retired(f, f"task:h-more{i}", "done")
 
 
 def test_hidden_nodes_change_no_number_no_item_and_no_count(fx):
@@ -957,7 +967,7 @@ def test_cost_is_self_reported_totalled_and_suppressed_when_few_report(fx):
 def test_retired_groups_stay_suppressed_even_above_the_minimum_size(fx):
     f=fx
     for i in range(8):
-        node(f.feed,f"task:s{i}",state="running",scope="mission",room_id=f.room,mission_id="retired")
+        stored_retired(f, f"task:s{i}", "running")
         assert stats(f,f.bob)["milestones"] == []
         assert prog(f,f.bob)["room"]["tasks"] == 0
 
