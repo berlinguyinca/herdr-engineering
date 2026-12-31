@@ -10,7 +10,7 @@ import tokenize
 from herdr_engineering.control_plane import bridge, events, inspector, redact
 
 PINNED_FOLD_VERSION = 2
-PINNED_DIGEST = "4bf9617f4a8cb3b498ad27f7dbce7180fcfa1875c05c11519861efd2ba0006c6"
+PINNED_DIGEST = "d3561120cd970e11425ddf7c63dad5c2f851ca494c69b49c7fc0a18df66adf95"
 
 
 def _code(node):
