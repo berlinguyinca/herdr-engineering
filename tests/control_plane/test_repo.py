@@ -397,10 +397,10 @@ def test_recent_events_after_sparse_durable_restore_preserves_order_and_limits()
     r = repo.ControlPlaneRepo()
     r.import_state({'events': {
         'session|one': [
-            {'sequence': 100, 'event_type': 'old'},
-            {'sequence': 900, 'event_type': 'new'},
+            {'entity_type': 'session', 'sequence': 100, 'event_type': 'old'},
+            {'entity_type': 'session', 'sequence': 900, 'event_type': 'new'},
         ],
-        'session|two': [{'sequence': 8000, 'event_type': 'other'}],
+        'session|two': [{'entity_type': 'session', 'sequence': 8000, 'event_type': 'other'}],
     }, 'event_order': [('session', 'one', 100), ('session', 'two', 8000),
                        ('session', 'one', 900)]})
     assert [e['event_type'] for e in r.recent_events(2)] == ['new', 'other']
@@ -412,21 +412,21 @@ def test_recent_events_after_sparse_durable_restore_preserves_order_and_limits()
 def test_recent_events_preserves_distinct_events_with_duplicate_durable_sequences():
     r = repo.ControlPlaneRepo()
     r.import_state({'events': {
-        'mission|one': [
-            {'sequence': 0, 'event_id': 'first'},
-            {'sequence': 0, 'event_id': 'second'},
-            {'sequence': 500, 'event_id': 'third'},
-            {'sequence': 500, 'event_id': 'fourth'},
+        'session|one': [
+            {'entity_type': 'session', 'sequence': 0, 'event_id': 'first'},
+            {'entity_type': 'session', 'sequence': 0, 'event_id': 'second'},
+            {'entity_type': 'session', 'sequence': 500, 'event_id': 'third'},
+            {'entity_type': 'session', 'sequence': 500, 'event_id': 'fourth'},
         ],
-        'host|two': [{'sequence': 80, 'event_id': 'other'}],
-    }, 'event_order': [('mission', 'one', 0), ('host', 'two', 80),
-                       ('mission', 'one', 0), ('mission', 'one', 500),
-                       ('mission', 'one', 500)]})
+        'host|two': [{'entity_type': 'host', 'sequence': 80, 'event_id': 'other'}],
+    }, 'event_order': [('session', 'one', 0), ('host', 'two', 80),
+                       ('session', 'one', 0), ('session', 'one', 500),
+                       ('session', 'one', 500)]})
     assert [e['event_id'] for e in r.recent_events(10)] == [
         'fourth', 'third', 'second', 'other', 'first']
     assert [e['event_id'] for e in r.recent_events(2)] == ['fourth', 'third']
     assert len({e['event_id'] for e in r.recent_events(10)}) == 5
-    r.record_event('mission', 'one', 'new')
+    r.record_event('session', 'one', 'new')
     assert r.recent_events(1)[0]['sequence'] == 501
     assert [e['event_id'] for e in r.recent_events(10)[1:]] == [
         'fourth', 'third', 'second', 'other', 'first']
