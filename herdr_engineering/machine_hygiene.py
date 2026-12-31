@@ -6,6 +6,8 @@
 ``lowdisk``  only when free space is below a threshold: shut down booted iOS simulators that no
              process references by UDID (swap fills the disk when agents leave many booted), then empty
              the lock-screen poster store of every shut-down simulator. macOS only.
+``ai-sync``  old timestamped config snapshots in ``~/.ai-sync-backups`` (ai-sync writes one per pull and
+             never prunes). The newest ``keep`` always stay.
 
 Same rules as the worktree reaper: deletion goes through ``cleanup_command`` (``checked_path``: confined
 to a root, owned by this uid, no symlink below; ``_not_in_use``: no process has the path as cwd, open file
@@ -27,6 +29,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -451,6 +454,58 @@ def sweep_tmp(*, temp_roots: list[Path], min_age_seconds: float, pytest_keep: in
     rows = [*report["postgres"], *report["stale_postgres"], *report["pytest"]]
     report["removed"] = sum(r["action"] in removed for r in rows)
     report["kept"] = sum(r["action"] == "kept" for r in rows)
+    report["status"] = "dry_run" if dry_run else "ok"
+    return report
+
+
+# --- ai-sync: config snapshots ----------------------------------------------------------------------
+
+_SNAPSHOT_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z")
+
+
+def default_ai_sync_backups() -> Path:
+    return Path.home() / ".ai-sync-backups"
+
+
+def _snapshot_time(name: str) -> float | None:
+    """Epoch seconds of a snapshot name (UTC), None when it is not one or not a real time."""
+    if not _SNAPSHOT_NAME.fullmatch(name):
+        return None
+    try:
+        return datetime.strptime(name, "%Y-%m-%dT%H-%M-%S-%fZ").replace(tzinfo=UTC).timestamp()
+    except ValueError:
+        return None
+
+
+def sweep_ai_sync(root: Path, *, max_age_days: float, keep: int, dry_run: bool,
+                  now: float | None = None) -> dict[str, Any]:
+    """Removes snapshot directories of ``root`` older than ``max_age_days`` (by name, never mtime), except
+    the ``keep`` newest. Routine keeps (newest, young, future) are only counted: there can be thousands."""
+    now = time.time() if now is None else now
+    try:
+        with os.scandir(root) as entries:
+            snapshots = sorted((e.name, when) for e in entries
+                               if (when := _snapshot_time(e.name)) is not None
+                               and e.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return _skipped("ai-sync", "no_backups_dir")
+    report: dict[str, Any] = {"job": "ai-sync", "dry_run": dry_run, "items": []}
+    snapshot: Any = None
+    for name, when in snapshots[:max(len(snapshots) - keep, 0)]:
+        if now - when <= max_age_days * 86400:
+            continue
+        row: dict[str, Any] = {"path": str(root / name)}
+        report["items"].append(row)
+        snapshot = snapshot if snapshot is not None else _snapshot()
+        try:
+            _remove(root / name, [root], snapshot, dry_run=dry_run)
+            row.update(action="would_remove" if dry_run else "removed", reason="expired")
+        except Refusal as exc:
+            row.update(action="kept", reason=exc.code)
+        except OSError as exc:
+            row.update(action="kept", reason=f"error: {exc}")
+    report["removed"] = sum(r["action"] in ("removed", "would_remove") for r in report["items"])
+    report["kept"] = len(snapshots) - report["removed"]
     report["status"] = "dry_run" if dry_run else "ok"
     return report
 

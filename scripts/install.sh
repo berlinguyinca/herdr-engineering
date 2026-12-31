@@ -45,7 +45,7 @@
 #      origin/main (not pinned), and links its screenwright-review skill via
 #      scripts/install-screenwright.sh; opt out with --no-screenwright or
 #      HERDR_INSTALL_SCREENWRIGHT=0. Non-fatal; dirty/non-main checkouts are skipped.
-#   (default on) step 7e installs the disk-hygiene jobs (worktree, tmp and Xcode sweeps hourly,
+#   (default on) step 7e installs the disk-hygiene jobs (worktree, tmp and Xcode sweeps hourly, ai-sync backup prune daily,
 #      low-disk simulator guard every 15 min, docker sweep nightly; systemd user timers on Linux, LaunchAgents on macOS) via
 #      scripts/install-disk-hygiene.sh; opt out with --no-disk-hygiene or
 #      HERDR_INSTALL_DISK_HYGIENE=0. Non-fatal. See docs/disk-hygiene.md.
@@ -431,7 +431,7 @@ fi
 
 # --- 7f. disk hygiene jobs (default on) --------------------------------------
 if [ "$WITH_DISK_HYGIENE" = "1" ]; then
-  step "7f/8 disk hygiene (worktree, docker, tmp, xcode, low-disk timers)"
+  step "7f/8 disk hygiene (worktree, docker, tmp, xcode, low-disk, ai-sync timers)"
   # no HERDR_ENG: the job installers prefer the installed ~/.local/bin/herdr-eng and fall back to this venv
   bash "$REPO_ROOT/scripts/install-disk-hygiene.sh" install || warn "disk-hygiene timers not installed (see above); the rest of the install is unaffected"
 else

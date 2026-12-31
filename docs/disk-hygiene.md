@@ -1,6 +1,6 @@
 # Disk hygiene (default on)
 
-Four pieces, all on by default. Agents delete what they create through one allow-listed command;
+Five pieces, all on by default. Agents delete what they create through one allow-listed command;
 timers clean up what they forgot.
 
 ## 1. `herdr-eng cleanup`: the sanctioned removal command
@@ -205,6 +205,21 @@ and fail closed.
   references (for example `simctl boot <udid>`) keeps its store, and so does a store a process is using.
   `lowdisk: false` turns it off on its own.
 
+## 5. ai-sync backups (daily 04:15, macOS and Linux)
+
+`herdr-eng disk-hygiene run --only ai-sync [--dry-run] [--json]`
+
+ai-sync writes a config snapshot to `~/.ai-sync-backups` on every pull and never prunes. This job removes
+snapshots older than `ai_sync.max_age_days` (7), but always keeps the newest `ai_sync.keep` (20) whatever
+their age.
+
+- Only real directories (never symlinks) directly in `~/.ai-sync-backups` whose whole name is a real UTC time
+  `YYYY-MM-DDTHH-MM-SS-mmmZ` are candidates. Everything else is never touched.
+- Age comes from the name, not the modification time. A future timestamp is never removed.
+- Removal passes the same checks as the machine jobs (confined root, owned by this uid, no process using it).
+- The report lists removals and refusals in `items`; routine keeps are only counted in `kept`. Without the
+  directory the job reports `skipped` (`no_backups_dir`).
+
 ## Config and opt-out
 
 ```yaml
@@ -220,6 +235,7 @@ disk_hygiene:            # every key optional; default is on
   tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true}
   xcode: {enabled: true, min_idle_days: 2}      # macOS only
   lowdisk: {enabled: true, min_free_gb: 15}     # macOS only
+  ai_sync: {enabled: true, max_age_days: 7, keep: 20}
   docker: {enabled: true, min_age_hours: 1, volume_min_age_hours: 24, builder_prune: false, builder_keep_storage: 5GB, image_prune: false}
   rebuildable: []        # extra ignored dir name patterns a worktree may hold (on top of the built-in list above)
 ```
@@ -272,6 +288,6 @@ Cleanup must never delete live or unpushed work by accident, and it must resist 
 - The installed launchd/systemd units carry `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL` and `CLAUDE_CONFIG_DIR` when they are set at install time (a shell export never reaches the timers otherwise), so the reaper's git reads the same config and ignore file as yours and it finds your Claude sessions. Re-run the installer after changing one. The git runner strips only the variables that would redirect the repository, index or object store (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, ...); `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` apply.
 - A session is live when its transcript is recent (1 h) or a running Claude process belongs to it (`sessions/<pid>.json` with a live pid whose start time matches), so a session left open over a weekend is refused. Transcripts and session files are read from `~/.claude`, the caller's `$CLAUDE_CONFIG_DIR` (when set; unreadable means refuse) and the `CLAUDE_CONFIG_DIR` of every running `claude` process of this uid (all accounts share `/tmp/claude-<uid>`; read exactly: NUL-split `/proc/<pid>/environ` on Linux, `sysctl KERN_PROCARGS2` on macOS; a process without `CLAUDE_CONFIG_DIR` uses its own `HOME` (else the passwd home) plus `/.claude`). If the environment of a running `claude` process cannot be read or parsed (for example a SIP-protected binary), every session target is refused as `live_session_unknown`. The own, live and 48 h `session_recent` refusals apply to every session between the target and the outermost `claude-<uid>`, not only the innermost. A `.keep` in any ancestor up to the outermost `claude-<uid>` protects a nested session too.
 - An own session needs the ancestor's `sessions/<pid>.json` to match the running process's start time, so a stale file under a recycled pid is not ours.
-- Unknown keys in `disk_hygiene`, `worktrees` or `docker` (for example `enable: false`), a non-list `rebuildable` and a malformed `docker.builder_keep_storage` fail closed: every destructive job is disabled.
+- Unknown keys in `disk_hygiene` or any job section (for example `enable: false`), a non-list `rebuildable` and a malformed `docker.builder_keep_storage` fail closed: every destructive job is disabled.
 - `disk-hygiene run` and `status` exit 1 and report `config_error` when the config is unreadable or invalid.
 - Without `lsof` on Linux the process check falls back to the real `/proc` plus `ps`; with neither it refuses (`in_use`).
