@@ -445,6 +445,14 @@ def test_the_manifest_balances_shards_by_measured_seconds() -> None:
     assert max(load.values()) <= 1.05 * min(load.values()), load
 
 
+@pytest.mark.parametrize("seed", ["0", "30", "35", "39"])
+def test_the_plan_does_not_depend_on_the_hash_seed(seed: str) -> None:
+    """Adding float weights in set order made some hash seeds break a tie differently, which failed the pin check at random."""
+    env = {**os.environ, "PYTHONHASHSEED": seed}
+    done = subprocess.run([sys.executable, str(SHARD), "plan", str(SHARDS)], capture_output=True, text=True, env=env, check=True)
+    assert json.loads(done.stdout) == json.loads(MANIFEST.read_text())["pins"]
+
+
 def test_no_single_unsplit_file_is_longer_than_a_worker_can_afford() -> None:
     """--dist=loadfile pins a file to one worker, so one 30-minute file sets the shard's wall time however many CPUs it has."""
     manifest = json.loads(MANIFEST.read_text())

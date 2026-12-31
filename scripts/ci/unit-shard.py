@@ -108,7 +108,7 @@ def plan(total: int, manifest: dict) -> dict[str, int]:
     """Longest-processing-time packing of the measured files (split files are spread evenly and add equally to every shard)."""
     load = {i: HANDICAP.get(i, 0.0) for i in range(1, total + 1)}
     split = split_files(manifest)
-    for path in split:
+    for path in sorted(split):   # float sums depend on the order, and a set's order on the hash seed
         for i in load:
             load[i] += manifest["weights"].get(path, 0.0) / total
     pins: dict[str, int] = {}
