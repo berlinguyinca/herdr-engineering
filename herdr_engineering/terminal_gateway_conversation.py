@@ -1,6 +1,6 @@
 """A pane's conversation as text, from its agent's own session record (ADR-0009).
 
-Human and agent text with aggregate activity counts: no thinking, tool calls or results, injected reminders and
+Human and agent text with aggregate activity counts, and what the harness itself said about limits and errors: no thinking, tool calls or results, injected reminders and
 wrappers, compaction summaries or subagents. Only files inside the harness's own store are opened, large ones at their end.
 """
 from __future__ import annotations
@@ -36,6 +36,8 @@ _INJECTED = (
     "<send_user_message_question_reply", "<user_action", "<turn_aborted", "<subagent_notification", "<skill", "<permissions",
     "<collaboration_mode", "# AGENTS.md instructions", "[Request interrupted by user", "Caveat: The messages below",
     "[Image: original", "[Image: source:")
+# Of the notices that are no warnings: why the agent does not go on, or does again.
+_PAUSES = ("Usage limit", "Automatic continue", "Goal paused")
 _REMINDER = re.compile(r"<system-reminder[^>]*>.*?</system-reminder[^>]*>", re.DOTALL)
 _PASTED = re.compile(r"</?pasted_content[^>]*>")
 
@@ -72,6 +74,14 @@ def _add(out: list[Message], ident: Any, role: str, text: str, at: Any, line: by
         out.append({"id": ident[:128], "role": role, "text": text, "at": _at(at)})
 
 
+def _notice(out: list[Message], record: dict, text: str, line: bytes) -> None:
+    """Said by the harness, not by the agent. An app that does not know the mark shows it as the agent's."""
+    before = len(out)
+    _add(out, record.get("uuid"), "assistant", text, record.get("timestamp"), line)
+    if len(out) > before:
+        out[-1]["notice"] = True
+
+
 def _count(work: dict[str, int], name: object) -> None:
     """Count calls, never return tool names, arguments, results or inferred success."""
     if not isinstance(name, str) or not name:
@@ -97,7 +107,10 @@ def _claude(record: dict, line: bytes, out: list[Message], by_id: dict[str, Mess
         return
     message = _dict(record.get("message"))
     if kind == "assistant":
-        if record.get("isApiErrorMessage") or str(message.get("model", "")).startswith("<"):
+        if record.get("isApiErrorMessage"):
+            _notice(out, record, "\n\n".join(_texts(message.get("content"))), line)
+            return
+        if str(message.get("model", "")).startswith("<"):
             return
         _blocks(work, message.get("content"), "tool_use")
         text = "\n\n".join(t.strip() for t in _texts(message.get("content")) if t.strip())
@@ -121,6 +134,10 @@ def _claude(record: dict, line: bytes, out: list[Message], by_id: dict[str, Mess
         if isinstance(content, list) and any(_dict(b).get("type") == "tool_result" for b in content):
             return
         _add(out, record.get("uuid"), "user", "\n".join(filter(None, map(_typed, _texts(content)))), at, line)
+    elif kind == "system" and record.get("subtype") == "informational":
+        text = record.get("content")
+        if isinstance(text, str) and (record.get("level") in ("warning", "error") or text.startswith(_PAUSES)):
+            _notice(out, record, text, line)
     elif kind == "attachment":  # typed while the agent was busy
         queued = _dict(record.get("attachment"))
         if (queued.get("type") == "queued_command" and queued.get("commandMode") == "prompt" and not queued.get("isMeta")
@@ -170,7 +187,7 @@ def _from_file(parse: Callable, path: Path, limit: int) -> tuple[list[Message], 
                 before = len(out)
                 parse(_object(line), line, out, by_id, work)
                 if len(out) > before:
-                    if work and out[-1]["role"] == "assistant":
+                    if work and out[-1]["role"] == "assistant" and "notice" not in out[-1]:
                         out[-1]["work"] = work
                     work = {}
         if len(out) > limit or size <= window:

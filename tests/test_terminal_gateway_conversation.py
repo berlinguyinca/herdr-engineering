@@ -66,7 +66,6 @@ def test_claude_keeps_only_what_a_person_wrote_and_what_the_agent_said(tmp_path)
         user("another agent says", uuid="u10", origin={"kind": "peer"}, promptSource="system"),
         user("subagent prompt", uuid="u11", isSidechain=True),
         said([text("subagent answer")], mid="m9", uuid="a9", isSidechain=True),
-        said([text("API Error: 500")], mid="m8", uuid="a8", isApiErrorMessage=True),
         user([text("<system-reminder>r</system-reminder>\nand this <div> too"), {"type": "image", "source": {}}], uuid="u12"),
         user('<pasted_content id="1">\nthe log\n</pasted_content id="1">\nwhy?', uuid="u13", origin={"kind": "human"}),
         {"type": "attachment", "uuid": "q1", "timestamp": AT, "attachment": {
@@ -83,6 +82,37 @@ def test_claude_keeps_only_what_a_person_wrote_and_what_the_agent_said(tmp_path)
     assert found["more"] is False
     assert found["messages"][0] == {"id": "u1", "role": "user", "text": "fix the bug", "at": EPOCH}
     assert found["messages"][1]["id"] == "m1"
+
+
+def notice(content, uuid, level, **extra) -> dict:
+    return {"type": "system", "subtype": "informational", "uuid": uuid, "timestamp": AT, "level": level, "content": content, **extra}
+
+
+def test_claude_says_why_it_stopped(tmp_path):
+    limit = "You've hit your weekly limit \u00b7 resets 10am"
+    claude(
+        tmp_path,
+        user("what next?"),
+        said([{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}], uuid="a0"),
+        said([text(limit)], mid="m8", uuid="a8", isApiErrorMessage=True, error="rate_limit"),
+        notice("Usage limit reached \u00b7 continuing automatically at 10am", "n1", "notice"),
+        notice("Unknown command: /nosuch", "n2", "warning"),
+        notice("Compacted while idle", "n3", "notice"),
+        notice("not for a person", "n4", "warning", isMeta=True),
+        notice("a subagent's", "n5", "warning", isSidechain=True),
+        notice(None, "n6", "warning"),
+        said([text("No response requested.")], mid="m9", uuid="a9", isApiErrorMessage=False)
+        | {"message": {"id": "m9", "model": "<synthetic>", "content": [text("No response requested.")]}},
+    )
+    found = read(tmp_path, "claude", by_id())
+    assert found is not None
+    assert [(m["role"], m["text"], m.get("notice")) for m in found["messages"]] == [
+        ("user", "what next?", None),
+        ("assistant", limit, True),
+        ("assistant", "Usage limit reached \u00b7 continuing automatically at 10am", True),
+        ("assistant", "Unknown command: /nosuch", True),
+    ]
+    assert all("work" not in m for m in found["messages"])
 
 
 def test_codex(tmp_path):
