@@ -16,7 +16,7 @@ import asyncpg
 
 from . import policy_classes as pc
 from .class_lifecycle import load_class
-from .console_storage import console_query
+from .console_storage import console_query, supports_console
 from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
 from .decision_routes import DecisionService, _snapshot
 from .project_planning import TENANT
@@ -203,8 +203,10 @@ class WatcherGate:
             return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
     async def expired(self, attempt_id: UUID) -> bool:
-        """Whether an attempt that is still approved used up its whole rolling window.
+        """Whether an attempt used up its whole rolling window without a STOP since admission.
 
+        This does not read the approval class or the envelope again. A change to them
+        within the caller's last poll before the window ends still counts as expired.
         ``expires_at`` can be earlier, when the approval's own schedule closes.
         """
         return bool(
@@ -362,11 +364,14 @@ class WatcherGate:
             if not row:
                 raise ValueError("attempt missing or already settled")
             # An interruption neither starts nor resets a streak of equal failures.
+            # A release ends the streak: the owner has reviewed the failures before it.
             if failure_code is not None and failure_code not in INTERRUPTED:
                 last = await self.conn.fetch(
                     """SELECT failure_code FROM watcher_attempt WHERE target=$1
                     AND finished_at IS NOT NULL
                     AND (failure_code IS NULL OR failure_code<>ALL($2::text[]))
+                    AND finished_at > coalesce((SELECT max(resolved_at) FROM watcher_escalation
+                                                WHERE target=$1), '-infinity')
                     ORDER BY settlement_id DESC LIMIT 2""",
                     row["target"],
                     sorted(INTERRUPTED),
@@ -400,9 +405,7 @@ def route_stop(handler, server, parts):
     if not can_view(handler, server) or (report and handler._role() != "operator"):
         return handler._deny(403, "authenticated viewer required")
     source = server.repo._durable_history
-    from .bridge import PostgresSource
-
-    if not isinstance(source, PostgresSource) and not callable(getattr(source, "_get_pool", None)):
+    if not supports_console(source):
         return handler._deny(503, "watcher storage unavailable")
     requested = None
     generation = None

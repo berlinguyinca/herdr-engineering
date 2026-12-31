@@ -1,5 +1,5 @@
 """Default-on disk hygiene: the worktree reaper, the docker sweep, and the machine jobs
-(``tmp``, ``xcode``, ``lowdisk``; see ``machine_hygiene``).
+(``tmp``, ``xcode``, ``lowdisk``, ``ai-sync``; see ``machine_hygiene``).
 
 The reaper never decides by path. For each repository it lists ``git worktree list`` and removes a
 worktree (its in-tree ``target`` goes with it) only when git and PR state agree it is finished:
@@ -26,6 +26,7 @@ Config (``disk_hygiene`` in the herdr-eng config; everything optional, default o
                    tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true},
                    xcode: {enabled: true, min_idle_days: 2},          # macOS only
                    lowdisk: {enabled: true, min_free_gb: 15},         # macOS only; shuts down simulators, clears poster stores
+                   ai_sync: {enabled: true, max_age_days: 7, keep: 20},  # prunes ~/.ai-sync-backups snapshots
                    docker: {enabled: true, min_age_hours: 1, volume_min_age_hours: 24,
                             builder_prune: false, builder_keep_storage: 5GB,   # opt-in, unlabelled
                             image_prune: false}}                               # opt-in, unlabelled
@@ -96,6 +97,7 @@ class Policy:
     tmp: bool = True
     xcode: bool = True
     lowdisk: bool = True
+    ai_sync: bool = True
     ttl_days: float = 7.0
     min_idle_hours: float = 2.0
     pr_source: PrSource = PrSource.GH
@@ -113,6 +115,8 @@ class Policy:
     tmp_postgres: bool = True
     xcode_min_idle_days: float = 2.0
     lowdisk_min_free_gb: float = 15.0
+    ai_sync_max_age_days: float = 7.0
+    ai_sync_keep: int = 20
     config_error: str = ""
 
 
@@ -132,13 +136,14 @@ _strings = config_strings
 
 
 _TOP_KEYS = frozenset({"enabled", "repos", "roots", "finished_roots", "worktree_ttl_days", "min_idle_hours", "pr_source",
-                       "worktrees", "docker", "rebuildable", "tmp", "xcode", "lowdisk"})
+                       "worktrees", "docker", "rebuildable", "tmp", "xcode", "lowdisk", "ai_sync"})
 _SECTION_KEYS = {"worktrees": frozenset({"enabled"}),
                  "docker": frozenset({"enabled", "min_age_hours", "volume_min_age_hours", "builder_prune",
                                       "builder_keep_storage", "image_prune"}),
                  "tmp": frozenset({"enabled", "min_age_hours", "pytest_keep", "postgres"}),
                  "xcode": frozenset({"enabled", "min_idle_days"}),
-                 "lowdisk": frozenset({"enabled", "min_free_gb"})}
+                 "lowdisk": frozenset({"enabled", "min_free_gb"}),
+                 "ai_sync": frozenset({"enabled", "max_age_days", "keep"})}
 _STORAGE = re.compile(r"\d+(?:\.\d+)?\s*(?:[KMGT]i?B)", re.IGNORECASE)
 
 
@@ -165,6 +170,10 @@ def _parse_policy(cfg: dict[str, Any]) -> Policy:
     _known(cfg, _TOP_KEYS, "disk_hygiene")
     wt, dk = _section(cfg, "worktrees"), _section(cfg, "docker")
     tmp, xcode, lowdisk = _section(cfg, "tmp"), _section(cfg, "xcode"), _section(cfg, "lowdisk")
+    ai_sync = _section(cfg, "ai_sync")
+    ai_keep = ai_sync.get("keep", 20)
+    if isinstance(ai_keep, bool) or not isinstance(ai_keep, int) or ai_keep < 0:
+        raise ValueError(f"ai_sync.keep must be a non-negative integer, got {ai_keep!r}")
     keep = tmp.get("pytest_keep", 3)
     if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
         raise ValueError(f"tmp.pytest_keep must be a non-negative integer, got {keep!r}")
@@ -179,6 +188,9 @@ def _parse_policy(cfg: dict[str, Any]) -> Policy:
         tmp=_flag(tmp.get("enabled", True), "tmp.enabled"),
         xcode=_flag(xcode.get("enabled", True), "xcode.enabled"),
         lowdisk=_flag(lowdisk.get("enabled", True), "lowdisk.enabled"),
+        ai_sync=_flag(ai_sync.get("enabled", True), "ai_sync.enabled"),
+        ai_sync_max_age_days=_number(ai_sync.get("max_age_days", 7), "ai_sync.max_age_days"),
+        ai_sync_keep=ai_keep,
         tmp_min_age_hours=_number(tmp.get("min_age_hours", 6), "tmp.min_age_hours"),
         tmp_pytest_keep=keep,
         tmp_postgres=_flag(tmp.get("postgres", True), "tmp.postgres"),
@@ -209,7 +221,7 @@ def load_policy(cfg: dict[str, Any] | None = None) -> Policy:
     except (ValueError, TypeError, AttributeError) as exc:
         message = f"disk_hygiene config is invalid: {exc}"
     return Policy(enabled=False, worktrees=False, docker=False, tmp=False, xcode=False, lowdisk=False,
-                  config_error=message)
+                  ai_sync=False, config_error=message)
 
 
 def _repo_handle(common: Path) -> Path:
@@ -521,6 +533,10 @@ def _machine_jobs(policy: Policy, *, only: str | None, dry_run: bool, extra_repo
             min_idle_seconds=policy.xcode_min_idle_days * 86400, dry_run=dry_run))
     if policy.lowdisk and only in (None, "lowdisk"):
         guarded("lowdisk", lambda: mh.sweep_lowdisk(min_free_gb=policy.lowdisk_min_free_gb, dry_run=dry_run))
+    if policy.ai_sync and only in (None, "ai-sync"):
+        guarded("ai-sync", lambda: mh.sweep_ai_sync(
+            mh.default_ai_sync_backups(), max_age_days=policy.ai_sync_max_age_days,
+            keep=policy.ai_sync_keep, dry_run=dry_run))
     return jobs
 
 
@@ -548,11 +564,11 @@ def job_failures() -> list[dict[str, str]]:
 
 
 def register(sub: Any) -> None:
-    p = sub.add_parser("disk-hygiene", help="reap finished worktrees, docker leftovers, old test temp dirs, Xcode DerivedData; free-disk simulator guard")
+    p = sub.add_parser("disk-hygiene", help="reap finished worktrees, docker leftovers, old test temp dirs, Xcode DerivedData, ai-sync backups; free-disk simulator guard")
     actions = p.add_subparsers(dest="disk_hygiene_command", required=True)
     for name in ("run", "status"):
         cp = actions.add_parser(name)
-        cp.add_argument("--only", choices=("worktrees", "docker", "tmp", "xcode", "lowdisk"))
+        cp.add_argument("--only", choices=("worktrees", "docker", "tmp", "xcode", "lowdisk", "ai-sync"))
         cp.add_argument("--dry-run", action="store_true")
         cp.add_argument("--json", action="store_true")
         cp.add_argument("--repo", action="append", default=[], help="repository main checkout (repeatable)")
@@ -572,7 +588,7 @@ def main_args(args: argparse.Namespace) -> int:
     if args.disk_hygiene_command == "status":
         report = {"policy": {"enabled": policy.enabled, "worktrees": policy.worktrees,
                              "docker": policy.docker, "tmp": policy.tmp, "xcode": policy.xcode,
-                             "lowdisk": policy.lowdisk, "ttl_days": policy.ttl_days,
+                             "lowdisk": policy.lowdisk, "ai_sync": policy.ai_sync, "ttl_days": policy.ttl_days,
                              "pr_source": policy.pr_source, "finished_roots": list(policy.finished_roots)},
                   "job_failures": job_failures()}
         if policy.config_error:

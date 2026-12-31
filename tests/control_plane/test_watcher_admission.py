@@ -249,6 +249,58 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
         source.close()
 
 
+def _decide(conn, run, resolution):
+    """Resolve the card of the open pause the way the decision API stores it."""
+    key = run(
+        conn.fetchval(
+            """SELECT d.decision_id FROM console_decision d JOIN watcher_escalation e
+            ON d.source_ref='watcher:'||e.escalation_id::text WHERE e.resolved_at IS NULL"""
+        )
+    )
+    run(
+        conn.execute(
+            """INSERT INTO console_resolution
+            (tenant_id,decision_id,actor,resolution,via_voice,snapshot,resolved_at)
+            SELECT tenant_id,decision_id,'owner',$2,false,snapshot,clock_timestamp()
+            FROM console_decision WHERE decision_id=$1""",
+            key,
+            resolution,
+        )
+    )
+    return key
+
+
+def test_a_denied_card_never_releases_a_pause(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database, limit=5)
+    for index in range(2):
+        row = run(gate.reserve(rule, f"broken-{index}"))
+        run(gate.finish(row.attempt_id, failure_code="lost"))
+    key = _decide(conn, run, "deny")
+    with pytest.raises(ValueError):
+        run(gate.resume(key, owner="owner", generation=0))
+    assert run(gate.reserve(rule, "after-denial")).reason == "repeated_failure"
+
+
+def test_failures_before_a_release_do_not_count_toward_the_next_pause(database):
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database, limit=9)
+
+    def fail(name):
+        row = run(gate.reserve(rule, name))
+        assert row.admitted, row.reason
+        run(gate.finish(row.attempt_id, failure_code="lost"))
+
+    fail("one")
+    fail("two")
+    run(gate.resume(_decide(conn, run, "approve"), owner="owner", generation=0))
+    fail("three")
+    fail("four")
+    assert run(gate.reserve(rule, "five")).reason == "repeated_failure"
+
+
 def test_repeat_stops_unfinished_work_and_fails_closed_for_actor_changes(database):
     _, conn, run = database
     gate = WatcherGate(conn)

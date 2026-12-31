@@ -7,7 +7,12 @@ from collections.abc import Awaitable, Callable
 import asyncpg
 
 from .bridge import PostgresSource
-from .projection_history import PostgresHistory
+from .projection_history import DurableHistoryUnavailable, PostgresHistory
+
+
+def supports_console(source: object) -> bool:
+    """Whether the durable history can serve console operations, directly or from a pool."""
+    return isinstance(source, PostgresSource) or callable(getattr(source, "_get_pool", None))
 
 
 def console_query[T](
@@ -29,5 +34,10 @@ def console_query[T](
 
     if isinstance(source, PostgresSource):
         with source._query_lock:
+            # A closed source has stopped its loop: work submitted to it never finishes.
+            if source._history_closed:
+                raise DurableHistoryUnavailable("closed")
             return source._run(fallback())
+    if getattr(source, "_closed", False):
+        raise DurableHistoryUnavailable("closed")
     return source.run(pooled())

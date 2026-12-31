@@ -98,7 +98,7 @@ def test_new_job_config_fails_closed(cfg: dict) -> None:
 
 
 def test_run_only_selects_one_new_job_and_disabled_job_is_skipped() -> None:
-    out = run(Policy(tmp=False, xcode=False, lowdisk=False, worktrees=False, docker=False))
+    out = run(Policy(tmp=False, xcode=False, lowdisk=False, worktrees=False, docker=False, ai_sync=False))
     assert out["jobs"] == []
     out = run(Policy(worktrees=False, docker=False, tmp=False, xcode=False), only="lowdisk", dry_run=True)
     assert [j["job"] for j in out["jobs"]] == ["lowdisk"]

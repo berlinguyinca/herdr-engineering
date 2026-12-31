@@ -1,13 +1,18 @@
 """Neighbours of one entity (cross-linking design 2026-10-24, step 2).
 
-Computed from the foreign keys the repo already holds (session -> mission/host/branch/
-repository, service -> host/session, test/review/PR -> mission, usage -> session).
+Use session, parent, service, repository, commit and explicit pull-request references.
 The answer carries ids, labels and states only. A source that cannot be read is named in
 ``partial`` instead of showing an empty list that looks like "none".
 """
+
 from __future__ import annotations
 
-KINDS = ("mission", "session", "host", "service", "ci", "review", "pr", "project")
+import re
+from collections import Counter, defaultdict
+
+from . import pr_trail, project_links, review_refs, session_commits
+
+KINDS = ("session", "host", "service", "ci", "review", "pr", "project")
 CAP = 20
 _TEXT = 120
 
@@ -38,7 +43,11 @@ class _Collector:
 
 
 def _item(id_, label, state=None, **extra):
-    out = {"id": _text(str(id_), 300), "label": _text(label) or _text(str(id_)), "state": _text(state or "", 40) or None}
+    out = {
+        "id": _text(str(id_), 300),
+        "label": _text(label) or _text(str(id_)),
+        "state": _text(state or "", 40) or None,
+    }
     out.update({k: v for k, v in extra.items() if v not in (None, "")})
     return out
 
@@ -48,39 +57,291 @@ def _session_item(s, relation=None):
     return _item(s["session_id"], label, s.get("status"), relation=relation)
 
 
-def _mission_item(m):
-    return _item(m.get("mission_key") or m.get("mission_id"), m.get("title") or m.get("mission_id"), m.get("status"))
-
-
 def _ci_id(row):
     return f"{row.get('provider_repo_id') or row.get('repository')}:{row.get('run_number')}"
 
 
 def _ci_item(row):
     label = f"{_text(str(row.get('repository') or ''))} · run #{row.get('run_number')}"
-    return _item(_ci_id(row), label, row.get("state") or row.get("status"),
-                 repository=_text(str(row.get("repository") or "")), branch=_text(str(row.get("branch") or "")),
-                 run_number=row.get("run_number"),
-                 repo_filter=_text(str(row.get("provider_repo_id") or row.get("repository") or ""), 200))
+    return _item(
+        _ci_id(row),
+        label,
+        row.get("state") or row.get("status"),
+        repository=_text(str(row.get("repository") or "")),
+        branch=_text(str(row.get("branch") or "")),
+        run_number=row.get("run_number"),
+        repo_filter=_text(str(row.get("provider_repo_id") or row.get("repository") or ""), 200),
+    )
 
 
 def _pr_item(p):
-    label = f"{p.get('repository') or 'PR'} #{p.get('number')}" if p.get("number") is not None else (p.get("repository") or p["pr_id"])
-    return _item(p["pr_id"], label, p.get("status"), repository=_text(str(p.get("repository") or "")),
-                 number=p.get("number"))
+    label = (
+        f"{p.get('repository') or 'PR'} #{p.get('number')}"
+        if p.get("number") is not None
+        else (p.get("repository") or p["pr_id"])
+    )
+    return _item(
+        p["pr_id"],
+        label,
+        p.get("status"),
+        repository=_text(str(p.get("repository") or "")),
+        number=p.get("number"),
+    )
 
 
 def _review_item(r):
     return _item(r["review_id"], r.get("reviewer") or "Review", r.get("verdict") or r.get("status"))
 
 
+def _split_page(link, repositories):
+    """Split a normalized web link into its repository and the page below it.
+
+    A forge has no repository below another one, so every page under a known
+    repository belongs to it. Without one, only a pull request or commit page
+    shows where the repository path ends.
+    """
+    for repository in repositories:
+        if repository and link.startswith(repository + "/"):
+            return repository, link[len(repository) + 1 :]
+    match = re.fullmatch(
+        r"([^/]+/[^/]+/.+?)/((?:-/)?(?:merge_requests|pulls?|commit)/[^/]+(?:/.*)?)", link
+    )
+    return match.groups() if match else (link, "")
+
+
+def _same_run(scoped, legacy):
+    """Whether an observation without a provider address repeats a provider-scoped one."""
+    commit = project_links._commit(scoped)
+    return bool(
+        scoped.get("provider_url")
+        and not legacy.get("provider_url")
+        and scoped.get("repository") == legacy.get("repository")
+        and commit
+        and commit == project_links._commit(legacy)
+    )
+
+
+def _run_context(row):
+    """Normalize provider run links before comparing session and PR evidence."""
+    run = dict(row)
+    numbers = {
+        session_commits._pull_number({name: row[name]})
+        for name in ("pull_request_number", "pr_number", "ref")
+        if row.get(name) is not None
+    }
+    numbers.discard(None)
+    if len(numbers) > 1 or any(
+        row.get(name) is not None and session_commits._pull_number({name: row[name]}) is None
+        for name in ("pull_request_number", "pr_number")
+    ):
+        run["repository_identity_conflict"] = True
+    elif numbers:
+        run["pull_request_number"] = next(iter(numbers))
+    qualified = project_links.canonical_repository(row.get("repository_id"))
+    advertised = qualified or project_links._identity({**row, "forge_url": None})
+    explicit = {
+        identity.split("/", 1)[0]
+        for field in (
+            "forge_url",
+            "clone_url",
+            "repo_url",
+            "repository_url",
+            "repository_id",
+            "repository",
+        )
+        if isinstance((value := row.get(field)), str)
+        and ("://" in value or "@" in value or value.startswith("//"))
+        and (
+            identity := project_links.canonical_repository(
+                "https:" + value if value.startswith("//") else value
+            )
+        )
+    }
+    if len(explicit) > 1:
+        run["repository_identity_conflict"] = True
+    host = (
+        row.get("forge_host")
+        or next(iter(explicit), None)
+        or (advertised.split("/", 1)[0] if advertised else None)
+    )
+    if host is not None and (
+        not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", host)
+    ):
+        run["repository_identity_conflict"] = True
+        return run
+    transport = project_links._identity(
+        {key: row.get(key) for key in ("clone_url", "repo_url", "repository_url")}
+    )
+    url = row.get("forge_url")
+    if isinstance(url, str) and url.startswith("//"):
+        url = "https:" + url
+    elif host and isinstance(url, str) and url.startswith("/"):
+        url = f"https://{host}{url}"
+    elif host and isinstance(url, str) and "://" not in url and "@" not in url:
+        path = row.get("repository")
+        if (
+            isinstance(path, str)
+            and (
+                not project_links.canonical_repository(path)
+                or (
+                    (qualified or transport)
+                    and (qualified or transport)
+                    == project_links.canonical_repository(f"https://{host}/{path}")
+                )
+            )
+            and (url == path.strip("/") or url.startswith(path.strip("/") + "/"))
+        ):
+            url = f"https://{host}/{url}"
+        elif url.lower().startswith(host.lower() + "/") and url.rstrip("/").count("/") >= 2:
+            url = "https://" + url
+        elif not project_links.canonical_repository(url) or (
+            isinstance(row.get("repository"), str)
+            and url.startswith(row["repository"].strip("/") + "/")
+        ):
+            url = f"https://{host}/{url}"
+    link = project_links.canonical_repository(url, forge_host=host)
+    if url and not link:
+        run["repository_identity_conflict"] = True
+    if link:
+        paths = [qualified, transport, project_links.canonical_repository(row.get("repository"))]
+        if host and isinstance(row.get("repository"), str):
+            paths.append(
+                project_links.canonical_repository(
+                    f"https://{host}/{row['repository'].strip().strip('/')}"
+                )
+            )
+        link, page = _split_page(link, paths)
+        reference = re.match(r"(?:-/)?(merge_requests|pulls?|commit)/([^/]+)", page)
+        kind, ref = reference.groups() if reference else (None, "")
+        sha = project_links._PAGE_COMMIT.search(page)
+        if sha:
+            commits = {
+                project_links._commit({key: row.get(key)})
+                for key in ("commit_sha", "commit", "revision")
+            }
+            commits.discard(None)
+            if commits and commits != {sha[1].lower()}:
+                run["commit_identity_conflict"] = True
+            elif not commits:
+                run["commit_sha"] = sha[1].lower()
+        elif kind == "commit":
+            run["commit_identity_conflict"] = True
+        if kind in ("merge_requests", "pull", "pulls"):
+            if re.fullmatch("[1-9][0-9]{0,9}", ref):
+                if numbers and numbers != {int(ref)}:
+                    run["repository_identity_conflict"] = True
+                else:
+                    run["pull_request_number"] = int(ref)
+            elif kind != "pulls":  # "pulls/<name>" is a filtered list, not a reference
+                run["repository_identity_conflict"] = True
+        run["forge_url"] = "https://" + link
+        run["forge_host"] = link.split("/", 1)[0]
+        if (
+            host
+            and project_links.canonical_repository("https://" + host + "/a/b")
+            != f"{run['forge_host']}/a/b"
+        ):
+            run["repository_identity_conflict"] = True
+    origin = run.get("forge_host") or host
+    evidence = dict(run)
+    if origin:
+        for key in ("repository", "repository_id", "clone_url", "repo_url", "repository_url"):
+            raw = row.get(key)
+            if raw in (None, ""):
+                continue
+            if not isinstance(raw, str):
+                run["repository_identity_conflict"] = True
+                continue
+            raw = raw.strip()
+            if (
+                key == "repository"
+                and (link or transport or qualified)
+                and project_links._display_name(raw)
+            ):
+                continue  # a name for people; the qualified fields settle the identity
+            if raw.startswith("//"):
+                raw = "https:" + raw
+            if "://" not in raw and "@" not in raw:
+                relative = f"https://{origin}/" + raw.lstrip("/")
+                if key == "repository_id" and project_links.canonical_repository(raw):
+                    raw = "https://" + raw
+                elif (link or transport or advertised) == project_links.canonical_repository(
+                    relative
+                ):
+                    raw = relative
+                elif (
+                    key != "repository"
+                    and raw.lower().startswith(origin.lower() + "/")
+                    and raw.rstrip("/").count("/") >= 2
+                ):
+                    raw = "https://" + raw
+                elif (
+                    key == "repository"
+                    and row.get("forge_host")
+                    and not (link or transport or qualified)
+                    and not raw.lower().startswith(origin.lower() + "/")
+                ) or not project_links.canonical_repository(raw):
+                    raw = relative
+            resolved = project_links.canonical_repository(raw)
+            if (
+                not resolved
+                or project_links.canonical_repository(f"https://{origin}/a/b")
+                != resolved.split("/", 1)[0] + "/a/b"
+            ):
+                run["repository_identity_conflict"] = True
+            evidence[key] = raw
+    identity = project_links._identity(evidence)
+    if identity:
+        # Keep the explicit origin even when the forge is an internal
+        # single-label name. A bare ID could instead denote a subgroup.
+        run["repository_id"] = (
+            identity if project_links.canonical_repository(identity) else "https://" + identity
+        )
+    elif origin or project_links._identities(evidence):
+        run["repository_identity_conflict"] = True
+    else:
+        paths = {
+            pr_trail._key(row[name])
+            for name in ("repository", "repository_id", "repository_url", "repo_url", "clone_url")
+            if row.get(name) not in (None, "")
+        }
+        if len(paths) > 1 or None in paths:
+            run["repository_identity_conflict"] = True
+    return run
+
+
+def _pull_context(row):
+    if not row.get("url"):
+        return _run_context(row)
+    pull = _run_context({**row, "forge_url": row["url"]})
+    if pull.get("pull_request_number") != row.get("number") or not pull.get("repository_id"):
+        pull["repository_identity_conflict"] = True
+    return pull
+
+
+def _session_reference(session):
+    persisted = session.get("repository_id")
+    if (
+        isinstance(persisted, str)
+        and "://" not in persisted
+        and persisted.count("/") >= 2
+        and not project_links.canonical_repository(persisted)
+    ):
+        session = {**session, "repository_id": "https://" + persisted}
+    return session.get("repository_id")
+
+
 def _repo_match(session, row):
-    repo_id = session.get("repository_id")
-    if not repo_id:
-        return False
-    if repo_id not in (row.get("provider_repo_id") and str(row["provider_repo_id"]), row.get("repository")):
-        return False
-    return not session.get("branch") or not row.get("branch") or session["branch"] == row["branch"]
+    identity = project_links._identity({**session, "repository_id": _session_reference(session)})
+    sha = project_links._commit({"commit_sha": session.get("commit_sha")})
+    return bool(
+        identity
+        and sha
+        and project_links.canonical_repository(row.get("repository_id")) == identity
+        and project_links._commit(row) == sha
+        and not row.get("repository_identity_conflict")
+        and not row.get("commit_identity_conflict")
+    )
 
 
 def related(repo, kind, entity_id, *, now_llm=True):
@@ -96,26 +357,42 @@ def related(repo, kind, entity_id, *, now_llm=True):
         sessions = repo.list_sessions()
     except Exception:  # noqa: BLE001 - one unreadable source must not hide the others
         sessions, partial = [], partial + ["sessions"]
-    try:
-        missions = repo.list_missions()
-    except Exception:  # noqa: BLE001
-        missions, partial = [], partial + ["missions"]
     by_session = {s["session_id"]: s for s in sessions}
-    by_mission = {m.get("mission_key") or m["mission_id"]: m for m in missions}
+
+    def optional(name, read):
+        try:
+            return read()
+        except Exception:  # noqa: BLE001 - preserve independently readable sources
+            partial.append(name)
+            return []
+
+    collisions = set()
+    ambiguous_runs = []
 
     def pipelines():
         try:
-            return repo.ci_reports()["pipelines"]
+            found = defaultdict(list)
+            for row in repo.ci_reports()["pipelines"]:
+                found[_ci_id(row)].append(_run_context(row))
+            rows = []
+            for same in found.values():
+                # An upgrade can leave the old observation of a run next to
+                # the new one. Anything less certain stays a collision.
+                if len(same) == 2:
+                    same = next(([a] for a, b in (same, same[::-1]) if _same_run(a, b)), same)
+                rows.extend(same)
+            counts = Counter(map(_ci_id, rows))
+            if any(count > 1 for count in counts.values()):
+                ambiguous_runs.extend(r for r in rows if counts[_ci_id(r)] > 1)
+                collisions.update(
+                    str(r.get("provider_repo_id")) for r in rows if counts[_ci_id(r)] > 1
+                )
+                partial.append("ci")
+            return [row for row in rows if counts[_ci_id(row)] == 1]
         except Exception:  # noqa: BLE001
             if "ci" not in partial:
                 partial.append("ci")
             return []
-
-    def mission_extras(mission_id):
-        for r in repo.list_reviews(mission_id):
-            c.add("review", _review_item(r))
-        for p in repo.list_pull_requests(mission_id):
-            c.add("pr", _pr_item(p))
 
     def llm(**flt):
         if not now_llm:
@@ -128,32 +405,81 @@ def related(repo, kind, entity_id, *, now_llm=True):
                 partial.append("llm")
             return None
         g = groups[0] if groups else None
-        return {"requests": g["requests"] if g else 0, "tokens_out": g["tokens"]["output"] if g else 0,
-                "problems": sum(p.get("count", 0) for p in problems)}
+        return {
+            "requests": g["requests"] if g else 0,
+            "tokens_out": g["tokens"]["output"] if g else 0,
+            "problems": sum(p.get("count", 0) for p in problems),
+        }
+
+    if kind in ("session", "ci", "review", "pr", "project"):
+        reviews = optional("reviews", repo.list_reviews)
+        pulls = optional(
+            "pull_requests", lambda: [_pull_context(p) for p in repo.list_pull_requests()]
+        )
+        runs = pipelines()
+        origins = defaultdict(set)
+        missing = set(partial) - ({"ci"} if ambiguous_runs else set())
+        for record in [*sessions, *reviews, *pulls, *runs, *ambiguous_runs]:
+            ref = pr_trail._key(
+                (
+                    _session_reference(record)
+                    if "session_id" in record and record.get("repository_id")
+                    else record.get("repository_id")
+                )
+                or record.get("repository")
+            )
+            if ref and ref[0]:
+                origins[ref[1]].add(ref[0])
+
+        def matches(left, right):
+            a, b = pr_trail._key(left), pr_trail._key(right)
+            return bool(
+                a
+                and b
+                and (
+                    a[0]
+                    and b[0]
+                    or (
+                        not missing
+                        and len(origins[a[1]]) <= 1
+                        and (not (a[0] or b[0]) or (a[0] or b[0]) in origins[a[1]])
+                    )
+                )
+                and review_refs.same_repository(left, right)
+            )
+
+        def review_matches_run(review, run):
+            repository = review.get("repository")
+            if repository and not matches(
+                repository, run.get("repository_id") or run.get("repository")
+            ):
+                return False
+            number = session_commits._pull_number(review)
+            return number is None or number == session_commits._pull_number(run)
+
+        def linked(record, pr):
+            if (
+                pr.get("repository_identity_conflict")
+                or record.get("repository_identity_conflict")
+                or record.get("commit_identity_conflict")
+            ):
+                return False
+            number = session_commits._pull_number(record)
+            return (
+                number is not None
+                and type(pr.get("number")) is int
+                and pr["number"] == number
+                and matches(
+                    record.get("repository_id") or record.get("repository"),
+                    pr.get("repository_id") or pr.get("repository"),
+                )
+            )
 
     extra = {}
-    if kind == "mission":
-        m = repo.get_mission(entity_id)
-        if m is None:
-            return None
-        key = m.get("mission_key") or m["mission_id"]
-        mine = [s for s in sessions if s.get("mission_key") == key or s["session_id"] in (m.get("sessions") or [])]
-        for s in mine:
-            c.add("agents", _session_item(s))
-            if s.get("host_id"):
-                c.add("host", _item(s["host_id"], s["host_id"]))
-        for row in pipelines():
-            if any(_repo_match(s, row) for s in mine):
-                c.add("ci", _ci_item(row))
-        mission_extras(key)
-    elif kind == "session":
+    if kind == "session":
         s = by_session.get(entity_id)
         if s is None:
             return None
-        mkey = s.get("mission_key")
-        if mkey and mkey in by_mission:
-            c.add("mission", _mission_item(by_mission[mkey]))
-            mission_extras(mkey)
         if s.get("host_id"):
             c.add("host", _item(s["host_id"], s["host_id"]))
         for other in sessions:
@@ -166,15 +492,25 @@ def related(repo, kind, entity_id, *, now_llm=True):
         try:
             for svc in repo.list_services():
                 if svc.get("session_id") == entity_id:
-                    c.add("service", _item(svc["service_id"], svc.get("service_name") or svc["service_id"], svc.get("status")))
+                    c.add(
+                        "service",
+                        _item(
+                            svc["service_id"],
+                            svc.get("service_name") or svc["service_id"],
+                            svc.get("status"),
+                        ),
+                    )
         except Exception:  # noqa: BLE001
             partial.append("services")
-        for row in pipelines():
-            if _repo_match(s, row):
-                c.add("ci", _ci_item(row))
-        for r in repo.list_reviews():
-            if r.get("session_id") == entity_id:
-                c.add("review", _review_item(r))
+        own_runs = [row for row in runs if _repo_match(s, row)]
+        own_reviews = [r for r in reviews if r.get("session_id") == entity_id]
+        for row in own_runs:
+            c.add("ci", _ci_item(row))
+        for r in own_reviews:
+            c.add("review", _review_item(r))
+        for p in pulls:
+            if any(linked(record, p) for record in (*own_runs, *own_reviews)):
+                c.add("pr", _pr_item(p))
         extra["llm"] = llm(session=entity_id)
     elif kind == "host":
         host = repo.get_host(entity_id)
@@ -186,7 +522,14 @@ def related(repo, kind, entity_id, *, now_llm=True):
         try:
             for svc in repo.list_services():
                 if svc.get("host_id") == host["host_id"]:
-                    c.add("service", _item(svc["service_id"], svc.get("service_name") or svc["service_id"], svc.get("status")))
+                    c.add(
+                        "service",
+                        _item(
+                            svc["service_id"],
+                            svc.get("service_name") or svc["service_id"],
+                            svc.get("status"),
+                        ),
+                    )
         except Exception:  # noqa: BLE001
             partial.append("services")
     elif kind == "service":
@@ -199,20 +542,23 @@ def related(repo, kind, entity_id, *, now_llm=True):
         if s is not None:
             c.add("agents", _session_item(s))
     elif kind == "ci":
-        row = next((r for r in pipelines() if _ci_id(r) == entity_id), None)
+        row = next((r for r in runs if _ci_id(r) == entity_id), None)
         if row is None:
             return None
+        by_agent = defaultdict(list)
+        for review in reviews:
+            if isinstance(review.get("session_id"), str):
+                by_agent[review["session_id"]].append(review)
         for s in sessions:
             if _repo_match(s, row):
                 c.add("agents", _session_item(s))
-                mkey = s.get("mission_key")
-                if mkey in by_mission:
-                    c.add("mission", _mission_item(by_mission[mkey]))
-                    mission_extras(mkey)
+                for review in by_agent[s["session_id"]]:
+                    if review_matches_run(review, row):
+                        c.add("review", _review_item(review))
                 if s.get("host_id") and row.get("host_id") == s["host_id"]:
                     c.add("host", _item(s["host_id"], s["host_id"]))
-        for p in repo.list_pull_requests():
-            if p.get("repository") == row.get("repository") and p.get("branch") and p.get("branch") == row.get("branch"):
+        for p in pulls:
+            if linked(row, p):
                 c.add("pr", _pr_item(p))
     elif kind == "review":
         r = repo.get_review(entity_id)
@@ -220,50 +566,73 @@ def related(repo, kind, entity_id, *, now_llm=True):
             return None
         if r.get("session_id") in by_session:
             c.add("agents", _session_item(by_session[r["session_id"]]))
-        mission = repo.get_mission(r["mission_id"]) if r.get("mission_id") else None
-        if mission is not None:
-            c.add("mission", _mission_item(mission))
-            for p in repo.list_pull_requests(r["mission_id"]):
-                c.add("pr", _pr_item(p))
-            for s in sessions:
-                if s.get("mission_key") == (mission.get("mission_key") or mission["mission_id"]):
-                    for row in pipelines():
-                        if _repo_match(s, row):
-                            c.add("ci", _ci_item(row))
+        for pr in pulls:
+            if linked(r, pr):
+                c.add("pr", _pr_item(pr))
+        if r.get("session_id") in by_session:
+            for row in runs:
+                if _repo_match(by_session[r["session_id"]], row) and review_matches_run(r, row):
+                    c.add("ci", _ci_item(row))
     elif kind == "pr":
         p = repo.get_pull_request(entity_id)
         if p is None:
             return None
-        mission = repo.get_mission(p["mission_id"]) if p.get("mission_id") else None
-        if mission is not None:
-            c.add("mission", _mission_item(mission))
-            for r in repo.list_reviews(p["mission_id"]):
-                c.add("review", _review_item(r))
-            for s in sessions:
-                if s.get("mission_key") == (mission.get("mission_key") or mission["mission_id"]):
-                    c.add("agents", _session_item(s))
-        for row in pipelines():
-            if row.get("repository") == p.get("repository") and row.get("branch") and row.get("branch") == p.get("branch"):
+        p = _pull_context(p)
+        for review in reviews:
+            if linked(review, p):
+                c.add("review", _review_item(review))
+                if review.get("session_id") in by_session:
+                    c.add("agents", _session_item(by_session[review["session_id"]]))
+        for row in runs:
+            if linked(row, p):
                 c.add("ci", _ci_item(row))
     else:  # project: the repository id
         mine = [s for s in sessions if s.get("repository_id") == entity_id]
-        rows = [r for r in pipelines() if entity_id in (str(r.get("provider_repo_id")), r.get("repository"))]
-        prs = [p for p in repo.list_pull_requests() if p.get("repository") == entity_id]
-        if not (mine or rows or prs):
+
+        project = _session_reference(mine[0]) if mine else entity_id
+
+        def belongs(record):
+            return not record.get("repository_identity_conflict") and matches(
+                record.get("repository_id") or record.get("repository"), project
+            )
+
+        numbered = [
+            r
+            for r in runs
+            if r.get("provider_repo_id") is not None and str(r["provider_repo_id"]) == entity_id
+        ]
+        # Runs recorded before an upgrade have no provider address. They are
+        # kept while their repository agrees with the others.
+        providers = {r["provider_url"] for r in numbered if r.get("provider_url")}
+        paths = {r.get("repository_id") or r.get("repository") for r in numbered}
+        if numbered and (
+            len(providers) > 1
+            or entity_id in collisions
+            or any(r.get("repository_identity_conflict") for r in numbered)
+            or (len(paths) > 1 and not all(matches(next(iter(paths)), path) for path in paths))
+        ):
+            return None
+        rows = numbered or [r for r in runs if belongs(r)]
+        prs = [p for p in pulls if belongs(p)]
+        project_reviews = [r for r in reviews if belongs(r)]
+        if not (mine or rows or prs or project_reviews):
             return None
         for s in mine:
             c.add("agents", _session_item(s))
-            mkey = s.get("mission_key")
-            if mkey in by_mission:
-                c.add("mission", _mission_item(by_mission[mkey]))
         for row in rows:
             c.add("ci", _ci_item(row))
         for p in prs:
             c.add("pr", _pr_item(p))
-            for r in repo.list_reviews(p.get("mission_id")) if p.get("mission_id") else []:
-                c.add("review", _review_item(r))
+        for review in project_reviews:
+            c.add("review", _review_item(review))
 
-    out = {"kind": kind, "id": entity_id, "relations": c.out(), "more": c.more, "partial": sorted(set(partial))}
+    out = {
+        "kind": kind,
+        "id": entity_id,
+        "relations": c.out(),
+        "more": c.more,
+        "partial": sorted(set(partial)),
+    }
     if extra.get("llm") is not None:
         out["relations"]["llm"] = extra["llm"]
     return out
