@@ -29,7 +29,7 @@ async function open(page, base, { operator, deny = false }) {
     if (p.endsWith('/collab/me')) return { user_id: 'owner', email: 'o@example.org', status: 'approved' };
     if (p.endsWith('/collab/rooms')) return { rooms: [{ room_id: 'r1', name: 'R1', role: 'owner' }] };
     if (p.endsWith('/collab/rooms/r1')) return { room_id: 'r1', name: 'R1', role: 'owner', members: [{ user_id: 'owner', email: 'o@example.org' }] };
-    if (p.endsWith('/collab/rooms/r1/state')) { if (polled) return { __hang: true }; polled = true; return { changed: true, seq: 1, links: LINKS, missions: [], events: [], agents: [], people: [], tasks: [] }; }
+    if (p.endsWith('/collab/rooms/r1/state')) { if (polled) return { __hang: true }; polled = true; return { changed: true, seq: 1, links: LINKS, events: [], agents: [], people: [], tasks: [] }; }
     if (p.endsWith('/graph/lineage')) return GRAPH;
     if (p.endsWith('/workspaces/wl_1/authorize')) { return deny ? { __status: 403, json: { error: 'forbidden' } } : { allowed: true, link_id: 'wl_1', workspace_id: 'ws-1', host: 'bender', action: 'terminal' }; }
     return {};

@@ -1,5 +1,7 @@
 # Discovery B: sibling repos, Herdr runtime, visual references
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/2026-11-12-agent-operations-map/DISCOVERY-B-siblings.md) for the complete record.
+
 Date 2026-11-12. Read-only. Local checkouts inspected in place; remote repos shallow-cloned to
 `<scratch>/<name>`.
 Dashboard/control-plane code lives in `~/IdeaProjects/herdr-engineering` (covered by discovery A; only touched here for contracts).
@@ -17,8 +19,8 @@ Dashboard/control-plane code lives in `~/IdeaProjects/herdr-engineering` (covere
   - `pane.report_metadata` / `workspace.report_metadata`: display-only `tokens` map (<=16 keys per report, <=32 retained, TTL, per-key patch) e.g. `{"model":"opus"}`. This is the sanctioned way to publish model/context/room/task into Herdr sidebar rows `$name` without owning lifecycle. Good fit for Agent Ops "model" and "ctx%" tokens.
   - Machines: `--machine <label>` forwards API commands to saved SSH machines (ids are per-server; two hosts can both have `w1:p1`).
 - Integrations installed locally (`herdr integration status`): pi v9, claude v10, codex v8, opencode v12, hermes v5; others not installed. Claude hook script `~/.claude/hooks/herdr-agent-state.sh` handles only the `session` action and reports state to `$HERDR_SOCKET_PATH` (python socket client, `source="herdr:claude"`).
-- Existing plugin: `herdr.cp-feed` (local, `~/.local/share/herdr-cp-feed-plugin-releases/ci-reviews-20261020`, files `emit.js enrich.js git-metadata.js snapshot.js`). Hooks `pane.agent_detected, pane.agent_status_changed, pane.closed, pane.exited, workspace.*`; maps machine->host, workspace->mission, agent pane->session; POSTs to control-plane `POST /api/v1/ingest` (URL from `<config>/cp-url`, env `HERDR_CP_URL`, default `http://dev.lan`). Best-effort, never blocks Herdr. This is the existing collection pipeline to extend (spec: do not build a second bus).
-- Public `berlinguyinca/herdr-dashboard`: does NOT exist (`gh repo view` fails). The dashboard is `~/IdeaProjects/herdr-engineering/packages/*.js` (vanilla JS views: `topology-view.js, team-map-view.js, collab-team-rooms.js, handoffs-view.js, task-drift-view.js, mission-live-view.js, session-workspace.js, event-history.js, refresh-bus.js, motion.js/css`, plus `herdr-design-system`, `herdr-web-client`, `herdr-web-components`) served by `herdr_engineering/control_plane/` (Python; `api.py`, entities session/mission/host, `artifact_room_access.py`, `workspace_contracts.py`). Strong reuse candidates; details belong to discovery A.
+- The control plane receives host and session events. A workspace supplies session context.
+- Public `berlinguyinca/herdr-dashboard`: does NOT exist (`gh repo view` fails). The dashboard is `~/IdeaProjects/herdr-engineering/packages/*.js` (vanilla JS views: `topology-view.js, team-map-view.js, collab-team-rooms.js, handoffs-view.js, task-drift-view.js, session-workspace.js, event-history.js, refresh-bus.js, motion.js/css`, plus `herdr-design-system`, `herdr-web-client`, `herdr-web-components`) served by `herdr_engineering/control_plane/` (Python; `api.py`, entities session/host, `artifact_room_access.py`, `workspace_contracts.py`). Strong reuse candidates; details belong to discovery A.
 
 ## 2. Sibling repos
 
@@ -34,8 +36,8 @@ Dashboard/control-plane code lives in `~/IdeaProjects/herdr-engineering` (covere
 ## 3. Contracts worth reusing
 
 - Handoff v2 (herdr-handoff/schemas/handoff-v2.schema.json): required `handoff_id, schema_version, state, source, target, context`; optional `created_at, updated_at, workspace, links, report, artifacts, memory_context, redaction, history`. State enum: `draft, queued, claimed, accepted, in_progress, completed, rejected, cancelled, expired, failed`. Directly maps to a handoff edge's animation state in the map.
-- Artifact registry (herdr-artifacts/CONTRACT.md): `/api/v1/artifacts[/{id}[/versions]]`, `artifact-jobs`, `artifact-reviews`, `publications/requests`; immutable versions, CAS head (409), provenance carries agent, host, session, mission, job. Context ids (`session_id, mission_id, host_id`) are "never guessed from titles/dirs/hostname". Use for artifact/review lineage nodes; read-only.
-- Control-plane ingest (cp-feed `emit.js`): host / mission / session entities with started/updated/terminated verbs (`session.started`, `mission.created/completed` strings seen in `control_plane`). A natural place for a new agent-activity event kind rather than a new bus. Rooms: no first-class Room object found in Herdr itself; Rooms live in the collab layer (`collab-team-rooms.js`, ADR-0007 in herdr-engineering). Verify in discovery A.
+- Artifact registry (herdr-artifacts/CONTRACT.md): `/api/v1/artifacts[/{id}[/versions]]`, `artifact-jobs`, `artifact-reviews`, `publications/requests`; immutable versions, CAS head (409), provenance carries agent, host, session, job. Context ids (`session_id, host_id`) are "never guessed from titles/dirs/hostname". Use for artifact/review lineage nodes; read-only.
+- Control-plane ingest (cp-feed `emit.js`): host / session entities with started/updated/terminated verbs (`session.started`). A natural place for a new agent-activity event kind rather than a new bus. Rooms: no first-class Room object found in Herdr itself; Rooms live in the collab layer (`collab-team-rooms.js`, ADR-0007 in herdr-engineering). Verify in discovery A.
 - Powerpack manifest pattern: `[[build]]` bootstrap script, `[[startup]]` light reconcile, `[[actions]]` doctor/status, `[[panes]]` board pane. Copy this shape for the optional extension.
 
 ## 4. Visual references and licensing

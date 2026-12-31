@@ -16,7 +16,6 @@ artifact_manifest:
   provenance:
     agent_id: agent_456
     host_id: nibbler
-    mission_id: mission_24
     git_commit: "<immutable SHA>"
     generator_skill: herdr-artifact
     generator_revision: "<pinned revision>"

@@ -1,5 +1,7 @@
 # HCN P0 audit — evidence-based reuse map
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-collaboration-network-2026-10-21/audit.md) for the complete record.
+
 Date: 2026-10-21. Repository: `berlinguyinca/herdr-engineering` (canonical per
 `START_HERE.md` / ADR-0001), branch `feat/collab-network` off `origin/main`
 (2a54942). Not pushed; no PR opened.
@@ -8,7 +10,7 @@ Date: 2026-10-21. Repository: `berlinguyinca/herdr-engineering` (canonical per
 | Repo | Finding |
 |---|---|
 | `herdr-engineering` (this) | Owned, editable. Python control plane (`herdr_engineering/control_plane/`), web client (`packages/`), Herdr native adapter. **Chosen home.** |
-| `pi-engineering` (`~/IdeaProjects/pi-engineering`) | Owned TypeScript Pi extension/orchestrator (`src/aps`, `extensions/`). Mission authority per `START_HERE.md`. **Not modified**: the P1 slice is server-side; Pi adapter is P2. |
+| `pi-engineering` (`~/IdeaProjects/pi-engineering`) | Owned TypeScript Pi extension/orchestrator (`src/aps`, `extensions/`). Run authority per `START_HERE.md`. **Not modified**: the P1 slice is server-side; Pi adapter is P2. |
 | Public `herdrdev/herdr` | External, read-only (ADR-0002). Not forked. |
 
 ## Reuse map

@@ -1,5 +1,7 @@
 # Audit: verified code locations and reuse decisions (2026-10-23)
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/audit.md) for the complete record.
+
 Standard Pi remains the default; no production change was made. Verdict and data: `decision.md`.
 
 ## Execution context
@@ -19,7 +21,7 @@ Standard Pi remains the default; no production change was made. Verdict and data
 | Config layering | pi-engineering `src/lifecycle/policy.ts` (`loadPolicy`) | Global < workspace YAML | REUSED the layering order; did not import `loadPolicy` into the launcher (it pulls the policy graph and made 5 launcher-install tests fail); small two-layer loader needing only `yaml` |
 | Runtime events/telemetry | pi-engineering `src/runtime/isolation/runtimeEvents.ts`, `RuntimeSession.ts`, `src/telemetry/sink.ts` | `runtime.started` / `session.heartbeat` go to `runtime.jsonl` and the telemetry sink | REUSED: both events now carry runtime kind/source/engine/CPU/RSS (commit 271c0f6) |
 | Control-plane ingest | pi-engineering `src/runtime/herdr/ControlPlaneIngest.ts`; herdr-engineering `herdr_engineering/control_plane/ingest.py` | Orchestrator emits worker `session.*` events but does not know which binary a worker's launcher chose | GAP: the dashboard view (PB-012) needs the worker to report `runtimeFacts()` to ingest; not implemented, see issue #191 |
-| Worker identity for role/mission overrides | none | `PI_ENGINEERING_ROLE` / `PI_ENGINEERING_MISSION_ID` are not exported by the spawner today | GAP: config supports it, spawner change not made (#183/#187) |
+| Worker identity for role overrides | none | `PI_ENGINEERING_ROLE` is not exported by the spawner today | GAP: config supports it, spawner change not made (#183/#187) |
 | Herdr-side `pi` launches | herdr-engineering `deploy/control-plane/collab-spawn.py:64-75`, `packages/collab-scripts/join.sh:109-115` | Hard-coded `pi -p …` for collaboration agents (non-engineering) | Unchanged; they use whatever `pi` is on PATH, i.e. standard Pi |
 | Pi agent detection / recovery | herdr-engineering `pi_recovery.py`, `fleet_rollout.py:719`, `control_plane/ci_debug.py:56` | Match on `agent == "pi"` | Unaffected by binary choice |
 | Sessions | pi session JSONL under `~/.pi/agent/sessions` (`agent_mine.py:20`) | Same format both runtimes | Verified by round-trip |

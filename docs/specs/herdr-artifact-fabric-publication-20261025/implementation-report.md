@@ -1,5 +1,7 @@
 # Herdr Artifact Fabric Publication — implementation report
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-artifact-fabric-publication-20261025/implementation-report.md) for the complete record.
+
 Date: 2026-10-25  
 Status: Phase 1 registry/storage foundation in progress  
 Spec root: `docs/specs/herdr-artifact-fabric-publication-20261025/herdr-artifact-fabric-publication-20261025/`
@@ -126,7 +128,7 @@ Spec root: `docs/specs/herdr-artifact-fabric-publication-20261025/herdr-artifact
 - Added startup hydration for ACL, review, and build-job projections from their
   PostgreSQL tables so restart does not erase workflow state.
 - Added `herdr-eng artifacts upload`, a harness-friendly raw-file upload path to
-  the shared control-plane registry with filename, MIME, session, and mission
+  the shared control-plane registry with filename, MIME, session, and run
   bindings.
 - Added an integration workflow fixture covering create/render on Host A,
   immutable review approval, human publication approval, external gateway

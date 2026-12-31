@@ -1,5 +1,7 @@
 # T00 — Source audit and REUSE / EXTEND / CONSOLIDATE / NEW matrix
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-federated-engineering-20261022/T00-AUDIT.md) for the complete record.
+
 Program: herdr-federated-engineering-20261022. Audited 2026-10-22 at these commits:
 
 | Repo | SHA |
@@ -18,8 +20,8 @@ entry-point list implies. Forbidden targets (InferWeave/inferweave-dashboard, In
 ## Corrections to the spec's entry points
 - `herdr_engineering/control_plane/reviews.py` is the **Plannotator receipt service** (register/heartbeat/complete/fail,
   bound to instance_id + revision + plan_digest). It has no PR review, head-SHA or quorum logic.
-- `herdr_engineering/pi_autospec.py` is **imported by no runtime module** (only its test). The live Pi→Herdr path is
-  `mission_activity_feed.py` → `IngestService` → `control_plane/mission_activity.py`.
+- The original Pi activity adapter described in this audit is retired.
+  See the [original audit](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-federated-engineering-20261022/T00-AUDIT.md#L21-L22) for the adapter chain.
 - `REVIEW_QUORUM.md` is at `autospec/docs/runbooks/REVIEW_QUORUM.md`.
 - `autospec/.../review_dispatch.rs` only builds argv for the Phase 5.5 broad review; it is not a post-PR reviewer.
 - Pi `src/lifecycle/telemetry.ts` carries no schema_version/event_id/source/sequence/causation/actor/visibility/evidence.
@@ -29,13 +31,13 @@ entry-point list implies. Forbidden targets (InferWeave/inferweave-dashboard, In
 | # | Feature | Verdict | Existing evidence | Gap / work |
 |---|---|---|---|---|
 | 1 | Event envelope | CONSOLIDATE + EXTEND | Pi: `LedgerEvent` (src/core/types.ts), `PlatformEvent` (src/platform/types.ts), `TelemetryEvent` (src/lifecycle/telemetry.ts), autospec `Envelope` (src/orchestration/externalEntryProtocol.ts), `InspectorEvent` (src/runtime/herdr/InspectorFeed.ts). Herdr: `Event`/`EventStore` (control_plane/events.py), `fabric_events` PK event_id + ON CONFLICT DO NOTHING (deploy/control-plane/migrations/0001_control_plane.sql). | Five Pi shapes, one Herdr shape. Missing everywhere: `source_sequence`, `causation_id`, `visibility_scope`, `evidence_refs`, org/workspace/task/agent ids as columns. One canonical contract; Pi emits it, Herdr ingests it. (T01) |
-| 2 | Idempotent replay / dedupe | EXTEND | Herdr `fabric_events` conflict-ignore; Pi `SessionEventStore` + `missionHandover` dedupe by event_id; `EventStore.read_stream`, `CollabService.hydrate`. | Dedupe only; no per-source ordering, gap detection, freshness or reconciliation. (T01) |
-| 3 | Lease fencing | REUSE | Pi `src/orchestration/ownership.ts` (fencingToken, "stale mission fencing identity"), `runtime/isolation/{LeaseManager,MissionCustody,leaseReconcile}.ts`; tests mission-ownership, lease-reconcile, mergequeue-sha-fence. | Surface fencing token in envelope/actions only. |
+| 2 | Idempotent replay / dedupe | EXTEND | Herdr `fabric_events` conflict-ignore; Pi `SessionEventStore` + the handover adapter dedupe by event_id; `EventStore.read_stream`, `CollabService.hydrate`. | Dedupe only; no per-source ordering, gap detection, freshness or reconciliation. (T01) |
+| 3 | Lease fencing | REUSE | Pi `src/orchestration/ownership.ts` (fencing tokens), `runtime/isolation/{LeaseManager,leaseReconcile}.ts`; tests for ownership, lease-reconcile, mergequeue-sha-fence. | Surface fencing token in envelope/actions only. |
 | 4 | Worktree isolation | REUSE | Pi `src/git/GitRepo.ts`, `runtime/isolation/WorktreeIdentity.ts`, `guard/primaryWorktreeGuard.ts`. | None. |
 | 5 | Worker roles / spawn | REUSE + EXTEND | Pi `src/workers/*`, `lifecycle/roleRunner.ts`, `platform/WorkGraph.ts`, `InspectorFeed.parent_agent_id`. | No typed edges (spawn/handoff/delegation/consultation/…). Emit lineage events with stable ids. (T02) |
-| 6 | Handoff / session rollover / checkpoint | REUSE + EXTEND | Pi `phaseBoundaryHandoff.ts`, `plannerWorker/sessionHandoff.ts`, `runtime/host/{handoffResume,missionHandover}.ts`, `orchestration/checkpoints.ts`. | Stable ids across host migration untested; events not in canonical envelope. (T02) |
-| 7 | Mission submit/observe/cancel | REUSE | Pi `src/orchestration/externalEntry.ts` (+ externalAdmission/StartSelection/Supervision), tests external-entry-*. | Currently exits 2 unless `PI_AUTOSPEC_ENABLED`; needs a non-AutoSpec entry. (T03) |
-| 8 | Risk/complexity planning | REUSE + EXTEND | Pi `src/lifecycle/classification.ts`, `policy.ts`, `orchestration/missionPlanner.ts`. | No explicit complexity score; plan revision not recorded as graph node. (T03) |
+| 6 | Handoff / session rollover / checkpoint | REUSE + EXTEND | Pi `phaseBoundaryHandoff.ts`, `plannerWorker/sessionHandoff.ts`, `runtime/host/handoffResume.ts`, `orchestration/checkpoints.ts`. | Stable ids across host migration untested; events not in canonical envelope. (T02) |
+| 7 | Run submit/observe/cancel | REUSE | Pi `src/orchestration/externalEntry.ts` (+ externalAdmission/StartSelection/Supervision), tests external-entry-*. | Currently exits 2 unless `PI_AUTOSPEC_ENABLED`; needs a non-AutoSpec entry. (T03) |
+| 8 | Risk/complexity planning | REUSE + EXTEND | Pi `src/lifecycle/classification.ts`, `policy.ts`, the Pi planner. | No explicit complexity score; plan revision not recorded as graph node. (T03) |
 | 9 | Plannotator | EXTEND | Pi `src/platform/Plannotator.ts` (`PlannotatorAdapter`, PendingPlanStore, BypassAudit — referenced only inside src/platform, not wired into orchestrator). Herdr `plannotator.py` + `control_plane/reviews.py` (digest-bound receipts, 90s stale heartbeat). | Pi: no digest, no "offer" mode, no changes-requested replan loop, not wired. Herdr: no skip/offer/require policy. Policy lives in Pi; Herdr stores receipts. (T03) |
 | 10 | Standalone-without-AutoSpec proof | NEW | Pi AGENTS.md/INV-013 require it. | No test proves it. (T03, acceptance 1) |
 | 11 | AutoSpec protocol / Pi adapter | EXTEND | autospec `schemas/autospec-protocol-*.v1.schema.json`, `crates/autospec-core/src/protocol/*`, ADR 0004; Pi `src/adapters/AutoSpecAdapter.ts`. | No runtime Pi client in autospec. (T04) |
@@ -50,7 +52,7 @@ entry-point list implies. Forbidden targets (InferWeave/inferweave-dashboard, In
 | 20 | A2A / MCP | EXTEND | `collab_a2a.py` (`message/send` text only, idempotent on messageId); `collab_mcp.py` (8 tools incl. task_create/task_update); REST task model exists. | Add accept/decline/progress/result/cancel + artifact proposals on the EXISTING task store; no budget/TTL/max-turns/hop fields yet. (T10, T11) |
 | 21 | External agents / virtual tabs | NEW | HCN enrollment + join tokens exist. | Virtual tab with externally reported status, no terminal. (T10) |
 | 22 | Graph UI | EXTEND | `packages/collab-flow.js` + `CollabService.room_flow` (SVG nodes + task/spawn edges), `herdr-timeline` component, `ci-pipeline.js`. | No Gantt, lineage graph, replay, inspectors. (T09) |
-| 23 | Comments / steering / pause / cancel / retry | REUSE + NEW | Pi `task.steered` (missionStore.ts), `interrupt.ts`, `missionCancel.ts`, supervisorBackoff. | No authorized remote command path Herdr→Pi; no safe-boundary contract; no node-attached comments. (T12) |
+| 23 | Comments / steering / pause / cancel / retry | REUSE + NEW | Pi `task.steered`, `interrupt.ts`, supervisorBackoff. | No authorized remote command path Herdr→Pi; no safe-boundary contract; no node-attached comments. (T12) |
 | 24 | Fork / alternatives / promote | EXTEND + NEW | Pi `EngineeringRuntime.tournament()` (immutable incumbent INV-003); Herdr `candidates.py` (unwired, no compare). | Fork-from-node, approach id, impact check, stale-review invalidation, CAS promotion. (T13) |
 | 25 | Contextual chat on nodes | EXTEND | HCN messages/threads. | Attach thread to graph node id. (T14) |
 | 26 | Attention inbox | EXTEND | Herdr `attention.py` `AttentionCenter` (in-memory). | Durable store; graph-aware. (T15) |

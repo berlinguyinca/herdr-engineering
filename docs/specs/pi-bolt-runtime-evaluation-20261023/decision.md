@@ -1,5 +1,7 @@
 # Decision — Pi-Bolt as an execution runtime for Pi Engineering agents (2026-10-23)
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/decision.md) for the complete record.
+
 **Recommendation: NO-GO as default or broad rollout. Keep standard Pi as the default everywhere.**
 **PB-014 (canary): DECLINED by the operator ("keep standard Pi", confirmed in their own message 2026-10-23). A narrow canary for extension-free helper agents remains possible later, only after explicit human approval (see "What could be approved").**
 No production default or canary has been changed or enabled. PB-014 is not started and needs your approval.
@@ -66,7 +68,7 @@ SDK workers run in-process through the Pi SDK (`PiWorkerExecutor` -> `createAgen
 | 100% pass of lifecycle/session/permissions/plan gates/collaboration/issue linkage/routing/accounting/trace tests | PARTIAL: adapter, fallback, session restore, worker->control-plane->dashboard pass; existing collaboration tests (45) pass because that layer is runtime-independent; plan gates, issue linkage and lineage cannot run under Pi-Bolt today (SDK in-process workers, see scope finding); accounting only at the wire level |
 | No unreviewed security regressions, missing audit events, corrupted sessions | Sessions OK; security review of the binary's network behavior NOT done |
 | Statistically credible improvement in an important bottleneck without quality regression | Only for extension-free agents (CPU, RSS, startup: yes). For real engineering agents: regression |
-| Rollback to standard Pi without data loss or duplicate side effects | PASS live through the real launcher (results/rollback-drill.txt) and after kill -9/SIGTERM (results/cancel-drill.txt); NOT drilled inside a live Herdr mission |
+| Rollback to standard Pi without data loss or duplicate side effects | PASS live through the real launcher (results/rollback-drill.txt) and after kill -9/SIGTERM (results/cancel-drill.txt); NOT drilled inside a live Herdr run |
 | Incompatibilities documented; unsupported hosts stay on standard | Yes (compatibility-matrix.md); automatic fallback implemented |
 | Production rollout requires human approval | Yes; nothing enabled |
 
@@ -79,7 +81,7 @@ SDK workers run in-process through the Pi SDK (`PiWorkerExecutor` -> `createAgen
 - Cancel/crash: one manual extension-free drill PASSED (kill -9, SIGTERM, resume on standard Pi; results/cancel-drill.txt). Not a live workflow.
 - Churn soak: 240 launches at 6-way concurrency, 0 failures, no RSS growth (results/soak-churn.txt); a 21-minute interactive single-session soak also showed flat memory (58-60 MiB over 22 turns, results/long-session-soak.txt). A 2-hour RPC soak with the real extension set on beast (results/beast/soak-2h-rpc.txt): Pi-Bolt flat at ~195 MiB, standard Pi crept 138 -> 163 MiB, no instability in either arm.
 - 24 concurrent no-op agents: 48/48 ok per arm; Pi-Bolt wall clearly lower, CPU ~10x lower (results/noop-c24.txt).
-- Not run: full Herdr mission with child agents and issue links (mission workers are in-process SDK, see scope finding),  gateway-side accounting rows (wire parity done), Autospec/Planotator/lineage gates under Pi-Bolt, macOS/Apptainer hosts (beast, linux-x64, was run), OpenViking (not installed on bender), true cold start (page cache not dropped).
+- Not run: full Herdr run with child agents and issue links (run workers are in-process SDK, see scope finding),  gateway-side accounting rows (wire parity done), Autospec/Planotator/lineage gates under Pi-Bolt, macOS/Apptainer hosts (beast, linux-x64, was run), OpenViking (not installed on bender), true cold start (page cache not dropped).
 - Extension-failure injection (bender, 2026-10-24): an extension that throws on load and one with a syntax error each make both Pi-Bolt `bolt-v1.0.0` and standard Pi 1.4.0 exit before any RPC output, with `Failed to load extension ...` (INJECTED load failure / ParseError) and a hint to start without extensions. A good extension answers `get_state` normally in both. Both runtimes fail closed identically, so this does not change the recommendation.
 - Concurrency (5, 12) used 3 repetitions; interval estimates are wide. Tools and extension-load reps (3) are below the spec's 10 because each extension-loaded run takes minutes on this host.
 - Bundled mode (`pi-bolt compile`) was attempted and is blocked; it is the one mode that could remove the extension-load penalty.

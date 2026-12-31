@@ -111,10 +111,10 @@ function handoffRows(ctx) {
     r('h-3', 'completed', 'org/repo', 'Write the contract notes for /api/v1/attention', 3600, { remaining: 0, completed: 4 }),
     r('h-4', 'claimed', 'org/repo', 'Address review comments on PR 7', 5400, { }),
     r('h-5', 'queued', 'org/repo', 'Re-run verification on bender', 86400, { attention: true, stalled: true, attention_reason: 'queued for over 24 h', completed: 0 }),
-    r('h-6', 'rejected', 'herdr-web', 'Rewrite the diagnostics timeline in Rust', 7200, { attention: true, attention_reason: 'rejected by target', mission_id: '', completed: 0, remaining: 0 }),
+    r('h-6', 'rejected', 'herdr-web', 'Rewrite the diagnostics timeline in Rust', 7200, { attention: true, attention_reason: 'rejected by target', completed: 0, remaining: 0 }),
     r('h-7', 'completed', 'herdr-web', 'Add a vision phase to the screenshot reviewer', 18000,
       { origin: 'lineage', cause: 'context_limit', from_model: 'claude-opus', to_model: 'qwen3-vl', model_change: 'switched', checkpoint: 'cp-17', vision: { phase: 'back', outcome: 'ok', request_id: 'vr-9' }, remaining: 0, completed: 3 }),
-    r('h-8', 'expired', 'herdr-web', 'Triage the stale attention items', 172800, { attention: true, attention_reason: 'expired before it was claimed', mission_id: '', completed: 0 }),
+    r('h-8', 'expired', 'herdr-web', 'Triage the stale attention items', 172800, { attention: true, attention_reason: 'expired before it was claimed', completed: 0 }),
     r('h-9', 'accepted', 'metabolomics', 'Summarise the batch 14 QC failures', 1200, { origin: 'lineage', cause: 'manual', from_model: 'qwen3-coder', to_model: 'qwen3-coder', model_change: 'same', checkpoint: '' }),
   ];
 }
@@ -212,7 +212,7 @@ function intelligence(path, params, ctx) {
       ev('evt-1', 'PR 7 opened with the retry budget change', 'pull_request', 'verified', 7200),
       ev('evt-2', 'CI run 411 passed', 'ci', 'verified', 6800, { involved_entities: ['ci:org/repo#411', 'pr:org/repo#7'] }),
       ev('evt-3', 'Reviewer requested the retry policy move to the supervisor', 'review', 'unverified', 5400, { evidence_refs: [] }),
-      ev('evt-4', 'Session s-102 failed the verify stage', 'session', 'verified', 1800, { late_arrival: true, involved_entities: ['session:s-102', 'mission:M-302'] }),
+      ev('evt-4', 'Session s-102 failed the verify stage', 'session', 'verified', 1800, { late_arrival: true, involved_entities: ['session:s-102'] }),
       ev('evt-5', 'Earlier plan for a transport-level budget', 'decision', 'verified', 90000, { superseded: true }),
       ev('evt-6', 'Verification report published', 'artifact', 'verified', 900, { involved_entities: ['artifact:art-1'] }),
     ].filter(x => (!cat || x.category === cat) && !src);

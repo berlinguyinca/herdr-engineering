@@ -1,5 +1,7 @@
 # Herdr Unified Collaboration Workspace — Implementation Program
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-unified-workspace-20261028/README.md) for the complete record.
+
 Package: `herdr-unified-workspace-20261028`  •  Specification revision: 1.0  •  2026-10-28
 
 ## Product outcome
@@ -7,7 +9,7 @@ A simple team-first Herdr dashboard and native Pi terminal interface to the SAME
 
 ## Ownership constraints
 - Herdr HCN `CollabService` owns rooms, membership, permission checks, messages and room tasks.
-- Pi Engineering owns agent execution, skills, missions, worker leases, worktrees, model roles and review handoffs.
+- Pi Engineering owns agent execution, skills, worker leases, worktrees, model roles and review handoffs.
 - Existing Herdr Artifact Registry owns artifact IDs, immutable revisions, metadata and sharing; existing RustFS/S3 storage owns binary contents.
 - Existing Herdr fabric events / PostgreSQL are event source + graph projections. No new Neo4j or parallel chat DB.
 - Existing Rakazo integration is personal assistant; integrations are gated through user-scoped capabilities and approvals.

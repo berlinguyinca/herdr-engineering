@@ -1,10 +1,12 @@
 # Implementation phases and gates
 
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-system-graph-20261020/07-phases-tests.md) for the complete record.
+
 P0 Inventory/audit: locate actual Herdr, Pi Engineering, Artifact Studio and InferWeave repos, read architecture, APIs, stores, event schemas, UI components and deployment; map reuse/replace/extend; run tests and establish baseline. STOP if key repos unavailable; request access instead of inventing integrations.
 
 P1 Contract/prototype: schema registry, provenance/ACL rules, sample event ingestion, graph projection using existing storage, fixture-backed API and test harness. Gate: schema compatibility, duplicate/out-of-order replay and permissions.
 
-P2 Mission slice: real mission/task/handoff events to live Herdr graph, node detail, blockers, progress and honest ETA. Gate: end-to-end test from event to UI and offline reconnect.
+P2 Run slice: real task/handoff events to live Herdr graph, node detail, blockers, progress and honest ETA. Gate: end-to-end test from event to UI and offline reconnect.
 
 P3 Repository slice: discovery, dependency parsing, cross-repo map, Git webhook refresh and scheduled reconciliation. Gate: known fixture graph accuracy, rename handling, ACL tests.
 

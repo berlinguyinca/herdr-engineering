@@ -1,7 +1,7 @@
 import { statusOutcome } from './record-state.js';
 
 // WC-002: pure weekly activity model over WorkSummary v1 items (packages/work-summary.js).
-// No server aggregation: no existing API supplies cross-entity dated events for a window (see handoffs/WC-002.md).
+// No server aggregation: no existing API supplies cross-entity dated events for a window.
 // Counts come only from real timestamps on items; absent evidence is 'unknown' (count null), never 0.
 
 const HAS_ZONE = /(?:Z|[+-]\d{2}:?\d{2})$/i;

@@ -1,6 +1,9 @@
 # End-to-end acceptance scenarios
-1. Standalone Pi mission with AutoSpec disabled: risk-based plan, skipped or approved Plannotator, worker spawn, review, evidence and Herdr graph.
-2. AutoSpec mission: existing GitHub issue DAG, Pi adapter, multiple worktrees, PR, independent AI reviewer, defect repair, head change invalidates old verdict, CI and guarded merge.
+
+> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-federated-engineering-20261022/ACCEPTANCE.md) for the complete record.
+
+1. Standalone Pi run with AutoSpec disabled: risk-based plan, skipped or approved Plannotator, worker spawn, review, evidence and Herdr graph.
+2. AutoSpec run: existing GitHub issue DAG, Pi adapter, multiple worktrees, PR, independent AI reviewer, defect repair, head change invalidates old verdict, CI and guarded merge.
 3. One HCN room spans two workspaces on different hosts; parent agent tab spawns two panes; graph and timeline correctly distinguish spawn, handoff and peer consultation; pane closure does not kill worker.
 4. Coworker's Claude/Pi on another machine joins via scoped bridge, asks/answers, accepts bounded task, proposes artifact; virtual tab displays status without remote shell access.
 5. Human comments on failed review, forks alternative from historical node, changes requirements, compares implementations, selects winner, preserves original evidence and invalidates only affected gates.
