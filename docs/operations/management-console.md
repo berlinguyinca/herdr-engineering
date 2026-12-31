@@ -158,9 +158,13 @@ in the audit ledger. Resolving the card alone never resumes a paused target.
 
 1. On `GET /api/v1/watchers/status`, match the target and its current
    `decision_id`. Inspect the private log and verify that outstanding actions
-   have settled. If a tracker issue exists, reconcile it with this incident.
+   have settled. Check the [issue receipts](watcher-issues.md#recurring-incidents) for an existing
+   report. An unconfirmed delivery or open issue blocks a duplicate draft.
 2. Resolve the corresponding decision through the authenticated
-   [decision API](decision-inbox.md). A denial leaves the pause in force.
+   [decision API](decision-inbox.md). A denial is permanent: a resolved card
+   cannot be resolved again, a release requires an approval, and the open pause
+   prevents a new card. No HTTP route can release that target afterwards. To
+   keep the target paused for now, leave the card unresolved instead.
 3. After approval, the configured `watcher_stop_owner` can post
    `{"decision_id":"<current decision ID>","generation":<observed generation>,"confirmed":true}`
    to `/api/v1/watchers/resume`. Use the integer generation from a fresh status

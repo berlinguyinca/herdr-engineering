@@ -167,7 +167,8 @@ class WatcherGate:
                 raise ValueError("STOP state changed")
             released = await self.conn.fetchval(
                 """UPDATE watcher_escalation e SET resolved_at=clock_timestamp(),
-                    resolved_by=$1,resolved_generation=$2
+                    resolved_by=$1,resolved_generation=$2,
+                    released_settlement=nextval('watcher_settlement_seq')
                 FROM console_decision d JOIN console_resolution r USING(tenant_id,decision_id)
                 WHERE d.tenant_id=$3 AND d.decision_id=$4
                   AND d.source_ref='watcher:'||e.escalation_id::text
@@ -370,8 +371,8 @@ class WatcherGate:
                     """SELECT failure_code FROM watcher_attempt WHERE target=$1
                     AND finished_at IS NOT NULL
                     AND (failure_code IS NULL OR failure_code<>ALL($2::text[]))
-                    AND finished_at > coalesce((SELECT max(resolved_at) FROM watcher_escalation
-                                                WHERE target=$1), '-infinity')
+                    AND settlement_id > coalesce((SELECT max(released_settlement)
+                                                  FROM watcher_escalation WHERE target=$1), 0)
                     ORDER BY settlement_id DESC LIMIT 2""",
                     row["target"],
                     sorted(INTERRUPTED),
