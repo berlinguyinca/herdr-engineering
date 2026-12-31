@@ -1404,6 +1404,8 @@ class GraphProjection:
             "last_seen_at": self._at(node.last_at) if ids[1] and not node.commons else None,
             "source": ids[2],
         }
+        if node.node_type == "handoff":     # the one room its scope names; None when it has none or was sent to several
+            out["room_id"] = scope[1] if isinstance(scope, tuple) and scope[0] == "room" else None
         if contrib:
             out["contributions"] = contrib
         if internal:

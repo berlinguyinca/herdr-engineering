@@ -4,6 +4,7 @@ import json
 import threading
 
 from herdr_engineering.control_plane.api import ControlPlaneServer
+from herdr_engineering.control_plane.graph import read_graph
 from herdr_engineering.control_plane.handoff_lineage import _vision, row_from_node, rows_from_nodes
 from herdr_engineering.control_plane.handoffs import HandoffRegistry
 from herdr_engineering.control_plane.ingest import IngestService
@@ -233,3 +234,57 @@ def test_both_rows_of_a_delegation_share_the_text_sessions_workspace():
     # a non-vision row still groups by its source session
     plain = rows_from_nodes([timed_node("h9", "2026-10-30T11:00:00+00:00", "vis1", "text", cause="context_pressure", from_model="a", to_model="a")])
     assert reg.page(extra=plain)["handoffs"][0]["workspace"] == "org/other"
+
+
+OPERATOR = {"kind": "operator", "id": "key:op", "authenticated_by": "api_key"}
+
+
+def handoffs_in_rooms(*handoffs):
+    """Lineage rows as the API builds them: ingested events, read back through the graph. Each is (id, room, attrs)."""
+    repo = ControlPlaneRepo()
+    feed = Feed(IngestService(repo, key_scopes=_AnyKey()))
+    for hid, room, attrs in handoffs:
+        feed.send("node.upsert", {"node_type": "handoff", "node_id": f"handoff:{hid}", "state": "acknowledged", "attrs": attrs},
+                  "room" if room else "org", **({"room_id": room} if room else {}))
+    out = read_graph(repo.graph, OPERATOR, ["nodes"], {"node_type": "handoff"}.get)
+    return rows_from_nodes(out["nodes"])
+
+
+def hop(hid, room, frm, to):
+    return hid, room, {"cause": "context_pressure", "from_session_id": f"session:{frm}", "to_session_id": f"session:{to}"}
+
+
+def chain_ids(reg, hid, extra):
+    return [r["handoff_id"] for r in reg.chain(hid, extra=extra)["chain"]]
+
+
+def test_a_lineage_handoff_carries_the_room_it_was_recorded_in():
+    rows = handoffs_in_rooms(hop("in", "one", "s0", "s1"), hop("out", None, "s1", "s2"))
+    assert {r["handoff_id"]: r["room_id"] for r in rows} == {"handoff:in": "one", "handoff:out": None}
+
+
+def test_a_handoff_addressed_to_two_rooms_belongs_to_neither():
+    rows = handoffs_in_rooms(hop("moved", "one", "s0", "s1"), hop("moved", "two", "s0", "s1"))
+    assert [r["room_id"] for r in rows] == [None]
+
+
+def test_a_chain_of_lineage_and_registry_handoffs_stays_in_its_room():
+    reg = HandoffRegistry(ControlPlaneRepo(), now=lambda: NOW)
+    reg.create({"handoff_id": "reg", "source_harness": "pi", "target_harness": "pi", "goal": "g", "room_id": "one",
+                "source_session_id": "s0", "target_session_id": "s1"}, "t")
+    extra = handoffs_in_rooms(hop("same", "one", "s1", "s2"), hop("other", "two", "s2", "s3"), hop("none", None, "s2", "s4"))
+    assert chain_ids(reg, "reg", extra) == ["reg", "handoff:same"]
+    assert chain_ids(reg, "handoff:same", extra) == ["reg", "handoff:same"]
+    assert chain_ids(reg, "handoff:other", extra) == ["handoff:other"]
+    assert chain_ids(reg, "handoff:none", extra) == ["handoff:none"]
+
+
+def test_the_out_and_back_pair_of_a_vision_delegation_stays_in_its_room():
+    def pair(back_room):
+        out = {"cause": "vision_delegate", "handoff_kind": "vision", "from_session_id": "session:text", "to_session_id": "session:vis"}
+        back = {"cause": "vision_return", "handoff_kind": "vision", "from_session_id": "session:vis", "to_session_id": "session:text"}
+        return handoffs_in_rooms((f"vision-{RID}-out", "one", out), (f"vision-{RID}-back", back_room, back))
+    reg = HandoffRegistry(ControlPlaneRepo(), now=lambda: NOW)
+    out, back = f"handoff:vision-{RID}-out", f"handoff:vision-{RID}-back"
+    assert chain_ids(reg, out, pair("one")) == chain_ids(reg, back, pair("one")) == [out, back]
+    assert chain_ids(reg, out, pair("two")) == [out] and chain_ids(reg, back, pair("two")) == [back]

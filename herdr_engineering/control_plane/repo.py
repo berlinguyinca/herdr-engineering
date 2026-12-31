@@ -3809,8 +3809,8 @@ class ControlPlaneRepo:
 
         Used by the durable reload path (bridge.py) which restores event streams
         but carries no delivery snapshot: replaying the stored payloads rebuilds
-        the test_run/build/review/pull_request projections so delivery APIs and
-        dashboard shows them after a restart. Idempotent — re-runs overwrite
+        the test_run/build/review/pull_request projections so delivery APIs and the
+        dashboard show them after a restart. Idempotent — re-runs overwrite
         the same records in place. Event recording is suppressed so the rebuilt
         streams are not duplicated by the upsert methods.
         """

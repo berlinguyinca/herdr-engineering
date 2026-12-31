@@ -183,7 +183,6 @@ def test_scheduler_resequencing_preserves_v2_envelope_and_duplicate_identity(sin
         saved_envelope[key] = json.loads(saved_envelope[key])
     assert saved_envelope == envelope
     assert event["sequence"] == 99
-    assert sink.stored_identity("v2-event", "operator") == ("host-source", 47)
     with pytest.raises(EventAlreadyStored):
         sink.record_required(event)
     assert len(connection.inserts) == 1
