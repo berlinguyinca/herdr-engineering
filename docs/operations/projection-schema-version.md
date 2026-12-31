@@ -54,3 +54,11 @@ published under the new identity. This one-time replay is expected.
 The hand-edited compatibility aliases in
 `herdr_engineering/control_plane/projection_compatibility.json` are subsumed
 by this mechanism and are no longer consulted.
+
+## Version 6
+
+Version 6 omits the retired Pi activity cache. Existing private journal rows
+are excluded from public history and remain in storage. Before deploying a
+checkpoint-required reader, rebuild its checkpoint under the writer fence
+with the matching release. Restore the corresponding release and checkpoint
+together on rollback. No data deletion accompanies this change.

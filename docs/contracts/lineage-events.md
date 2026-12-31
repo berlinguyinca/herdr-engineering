@@ -914,7 +914,7 @@ Fixes for the T16 security audit. Each has a regression test in `tests/control_p
 
 * **Ingest is an allow-list (H1, M1, M5).** `POST /api/v1/ingest` accepts only the types that have a handler (`lineage`, `host`, `session`,
   `service`, `inspector`, `test_run`, `build`, `review`, `review_finding`, `pull_request`, `token_usage`, `resource_usage`, `ai_sync`,
-  `fleet_rollout`, and the retired `mission` and `mission_activity`, which an ingest key can still write) and the plain activity types
+  `fleet_rollout`, and the retired `mission`, which an ingest key can still write) and the plain activity types
   `task`, `note`, `workspace`, `communication`, Pi's `ledger`, `platform`, `lifecycle` streams and the system-graph adapter's
   `repository`, `request`, `span`. Everything else
   (`collab`, `ci_observation`, `ci_report`, `ci_telemetry`, `plannotator_review`, `agent_identity`, ...) belongs to a dedicated
