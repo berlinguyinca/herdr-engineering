@@ -246,6 +246,7 @@ def test_network_addresses_are_not_references(field):
     for address in (
         "10.0.0.1",
         "10.0.0.1.",
+        "node.10.0.0.1",
         "ssh:10.0.0.1:22",
         "fe80::1",
         "2001:db8:0:0:0:0:0:1",
