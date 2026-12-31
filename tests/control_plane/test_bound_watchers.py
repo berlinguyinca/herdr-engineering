@@ -239,3 +239,30 @@ def test_agent_budget_spans_targets_and_each_window_uses_its_own_duration(databa
         row["agent_attempts"] is None and row["target_attempts"] is None
         for row in run(watcher_status(conn))["run_budgets"]["items"]
     )
+
+
+def test_agent_budget_reads_the_latest_attempt_of_every_pair_through_the_index(database):
+    from herdr_engineering.control_plane.watcher_reports import watcher_status
+    from tests.control_plane.test_watcher_admission import approved
+
+    _, conn, run = database
+    gate = WatcherGate(conn)
+    rule = approved(database, limit=9, services=("one", "two"))
+    order = [("a", "one"), ("b", "one"), ("a", "two"), ("a", "one")]
+    for n, (agent, name) in enumerate(order):
+        held = run(gate.reserve(replace(rule, agent=agent, target=name, limit=5 + n), f"run-{n}"))
+        assert held.admitted
+        run(gate.finish(held.attempt_id))
+    items = run(watcher_status(conn))["run_budgets"]["items"]
+    assert [
+        (r["agent"], r["target"], r["limit"], r["agent_attempts"], r["target_attempts"])
+        for r in items
+    ] == [("a", "one", 8, 3, 3), ("a", "two", 7, 3, 1), ("b", "one", 6, 1, 3)]
+    run(conn.execute("SET enable_seqscan=off"))
+    plan = run(
+        conn.fetch(
+            """EXPLAIN SELECT agent,target FROM watcher_attempt
+            WHERE (agent,target)>('a','one') ORDER BY agent,target LIMIT 1"""
+        )
+    )
+    assert any("watcher_agent_target_time" in row[0] for row in plan)

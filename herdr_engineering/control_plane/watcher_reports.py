@@ -66,11 +66,18 @@ async def watcher_digest(conn):
 async def _run_budgets(conn, now):
     """Use both admission counters with the last recorded window of each agent-target pair."""
     rows = await conn.fetch(
-        """WITH latest AS (
-               SELECT DISTINCT ON (agent,target)
-                   agent,target,attempt_limit,window_seconds,admitted_at
-               FROM watcher_attempt
-               ORDER BY agent,target,admitted_at DESC,attempt_id DESC
+        # One index lookup per agent-target pair, for the same reason as in watcher_status.
+        """WITH RECURSIVE pairs AS (
+               (SELECT agent,target FROM watcher_attempt ORDER BY agent,target LIMIT 1)
+               UNION ALL
+               SELECT n.agent,n.target FROM pairs p CROSS JOIN LATERAL (
+                   SELECT a.agent,a.target FROM watcher_attempt a
+                   WHERE (a.agent,a.target)>(p.agent,p.target) ORDER BY a.agent,a.target LIMIT 1) n
+           ), latest AS (
+               SELECT l.* FROM pairs CROSS JOIN LATERAL (
+                   SELECT agent,target,attempt_limit,window_seconds,admitted_at
+                   FROM watcher_attempt WHERE agent=pairs.agent AND target=pairs.target
+                   ORDER BY admitted_at DESC,attempt_id DESC LIMIT 1) l
            ), page AS (
                SELECT * FROM latest ORDER BY admitted_at DESC,agent,target LIMIT 101
            )
