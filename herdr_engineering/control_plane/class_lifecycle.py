@@ -15,6 +15,13 @@ from .project_planning import TENANT
 from .redact import redact_payload, redact_text
 
 
+class CatalogFull(ValueError):
+    """Every live slot is taken; the text is safe to show to the operator."""
+
+    def __init__(self):
+        super().__init__("the policy catalog is full; revoke a class first")
+
+
 class VersionConflict(Exception):
     pass
 
@@ -140,7 +147,7 @@ async def _operation(conn, operation, name, actor, body):
                 if item.state == pc.STATE_PROPOSED or item.window.covers(now)
             )
             if count >= pc.MAX_ENTRIES:
-                raise ValueError("policy catalog full")
+                raise CatalogFull()
         elif not version or version != body["version"]:
             raise VersionConflict()
         at = await conn.fetchval("SELECT clock_timestamp()")
@@ -272,6 +279,8 @@ def route(handler, server, parts):
             result = source.run(execute())
     except VersionConflict:
         return handler._json({"error": "reload the current policy version"}, 409)
+    except CatalogFull as exc:
+        return handler._json({"error": str(exc)}, 409)
     except (ValueError, TypeError, OverflowError, RecursionError):
         return handler._json({"error": "invalid class or transition"}, 400)
     except Exception:

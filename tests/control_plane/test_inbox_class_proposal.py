@@ -5,8 +5,10 @@ from dataclasses import replace
 
 import pytest
 
+from herdr_engineering.control_plane import class_lifecycle
 from herdr_engineering.control_plane import decision_routes as routes
 from herdr_engineering.control_plane import policy_classes as pc
+from tests.control_plane.test_class_lifecycle import RULE
 from tests.control_plane.test_decision_routes import database as private_database
 from tests.control_plane.test_decision_routes import decisions as private_decisions
 from tests.control_plane.test_decision_routes import draft
@@ -85,3 +87,53 @@ def test_private_action_binding_is_stable_and_credentials_never_reach_inbox(deci
         )
     assert call("/count")[1]["count"] == 1
     assert "launcher" not in json.dumps(call()[1])
+
+
+def test_a_full_policy_catalog_says_what_to_do_and_keeps_the_decision(decisions):
+    server, call, conn, run = decisions
+
+    async def fill():
+        for n in range(pc.MAX_ENTRIES):
+            name = f"other-{n}"
+            await class_lifecycle._operation(
+                conn, "propose", name, "key:one", {**RULE, "name": name}
+            )
+
+    run(fill())
+    key = routes.submit_action(server, draft(proposed_class=None), action(), source_ref="one")
+    choice = {"resolution": "approve_as_class", "via": "tap"}
+    status, refused = call(f"/{key}/resolve", choice)
+    assert status == 409
+    assert refused["error"] == "the policy catalog is full; revoke a class first"
+    assert call("/count")[1]["count"] == 1
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == pc.MAX_ENTRIES
+    run(
+        class_lifecycle._operation(
+            conn, "revoke", "other-0", "key:one", {"version": 1, "confirmed": True}
+        )
+    )
+    assert call(f"/{key}/resolve", choice)[0] == 200
+
+
+def test_a_voice_confirmation_for_an_existing_class_leaves_the_decision_pending(decisions):
+    server, call, conn, run = decisions
+    first, second = (
+        routes.submit_action(server, draft(proposed_class=None), action(), source_ref=ref)
+        for ref in ("one", "two")
+    )
+    choice = {"resolution": "approve_as_class"}
+    assert call(f"/{first}/resolve", {**choice, "via": "tap"})[0] == 200
+    shown = call(f"/{second}/show", choice)[1]
+    spoken = {**choice, "via": "voice", "confirmation": shown["confirmation"]}
+    status, refused = call(f"/{second}/resolve", spoken)
+    assert status == 409 and refused["error"] == "review the existing policy class"
+    assert call("/count")[1]["count"] == 1
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 1
+
+
+def test_an_ordinary_approval_of_a_priced_action_creates_no_proposal(decisions):
+    server, call, conn, run = decisions
+    key = routes.submit_action(server, draft(proposed_class=None), action(), source_ref="one")
+    status, result = call(f"/{key}/resolve", {"resolution": "approve", "via": "tap"})
+    assert status == 200 and "proposal" not in result and not result["class_requested"]
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 0
