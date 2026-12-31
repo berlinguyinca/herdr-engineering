@@ -203,20 +203,24 @@ async def start(conn: asyncpg.Connection, session: Session) -> bool:
     _independent(conn)
     marks = ",".join(f"${n}" for n in range(1, len(_SESSION_COLUMNS) + 2))
     async with conn.transaction(isolation="read_committed"):
-        # Holds are never deleted and keep their cluster, so no lock is needed.
-        if session.reservation is not None and session.cluster != await conn.fetchval(
-            "SELECT cluster FROM console_cluster_hold WHERE tenant=$1 AND operation=$2",
-            TENANT,
-            session.reservation,
-        ):
-            raise ValueError("unknown reservation for this cluster")
-        created = await conn.fetchval(
-            f"""INSERT INTO pipeline_sessions(tenant,{",".join(_SESSION_COLUMNS)}) VALUES({marks})
-                ON CONFLICT DO NOTHING RETURNING true""",
-            TENANT,
-            *astuple(session),
-        )
+        # The reservation is checked only for a new session, so a contradicting replay is always a Conflict.
+        try:
+            created = await conn.fetchval(
+                f"""INSERT INTO pipeline_sessions(tenant,{",".join(_SESSION_COLUMNS)}) VALUES({marks})
+                    ON CONFLICT DO NOTHING RETURNING true""",
+                TENANT,
+                *astuple(session),
+            )
+        except asyncpg.ForeignKeyViolationError:
+            raise ValueError("unknown reservation for this cluster") from None
         if created:
+            # Raising undoes the insert. Holds are never deleted and keep their cluster, so no lock is needed.
+            if session.reservation is not None and session.cluster != await conn.fetchval(
+                "SELECT cluster FROM console_cluster_hold WHERE tenant=$1 AND operation=$2",
+                TENANT,
+                session.reservation,
+            ):
+                raise ValueError("unknown reservation for this cluster")
             await _insert_event(
                 conn, session.session_id, Event("spawn", Kind.SPAWN, session.started_at)
             )
