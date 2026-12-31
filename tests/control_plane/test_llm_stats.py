@@ -192,7 +192,7 @@ def test_routes_on_the_operator_listener():
         assert st == 200 and sum(p["v"] for p in body["points"]) == 1
         st, body = _get(svr, "/api/v1/llm/errors?class=upstream_admission")
         assert st == 200 and body["problems"][0]["count"] == 1
-        for bad in ("/api/v1/llm/stats?window=2h", "/api/v1/llm/stats?group=x",
+        for bad in ("/api/v1/llm/stats?unsupported=x", "/api/v1/llm/stats?window=2h", "/api/v1/llm/stats?group=x",
                     "/api/v1/llm/timeseries?step=9m", "/api/v1/llm/timeseries?window=30d&step=5m"):
             assert _get(svr, bad)[0] == 400, bad
         assert _get(svr, "/api/v1/llm/stats/extra")[0] == 404
@@ -281,12 +281,15 @@ def test_transcript_usage_outside_the_window_is_left_out():
     assert repo.llm_stats("30d", group="all")["groups"][0]["tokens"]["output"] == 5
 
 
-def test_group_by_mission_queue_series_and_the_previous_window():
+def test_group_by_project_queue_series_and_the_previous_window():
     repo, clock = _repo()
-    _seed(repo, clock, [_row(mission_id="m-1", queue_ms=40) for _ in range(5)] + [_row(), _row(mission_id="m-2")], ago=30)
-    _seed(repo, clock, [_row(mission_id="m-1") for _ in range(2)], ago=30 * HOUR)       # before the 24h window, inside the one before
-    groups = {g["key"]: g["requests"] for g in repo.llm_stats("24h", "mission", source="llm-proxy")["groups"]}
-    assert groups == {"m-1": 5, "m-2": 1}                       # a row with no mission is left out of this grouping
+    _seed(repo, clock, [_row(project="p-1", queue_ms=40) for _ in range(5)] + [_row(), _row(project="p-2")], ago=30)
+    _seed(repo, clock, [_row(project="p-1") for _ in range(2)], ago=30 * HOUR)       # before the 24h window, inside the one before
+    groups = {g["key"]: g["requests"] for g in repo.llm_stats("24h", "project", source="llm-proxy")["groups"]}
+    assert groups == {"p-1": 5, "p-2": 1, "p": 1}
+    from herdr_engineering.control_plane.llm_stats import GROUPS
+    assert set(GROUPS) == {"all", "model", "project", "session", "route"}
+    assert repo.llm_stats("24h", "session", project="p-1")["groups"][0]["requests"] == 5
     assert repo.llm_stats("24h", "all")["groups"][0]["requests"] == 7
     assert repo.llm_stats("24h", "all", previous="1")["groups"][0]["requests"] == 2
     queue = [p["v"] for p in repo.llm_timeseries("24h", "1h", "queue_p95")["points"] if p["v"] is not None]

@@ -70,7 +70,7 @@ def test_public_edge_serves_the_complete_public_asset_graph():
     assert blocked == [], f'Public modules blocked by edge allowlist: {blocked}'
     assert not re.fullmatch(pattern, '/app.js')
     assert not re.fullmatch(pattern, '/herdr-web-client/client.js')
-    assert not re.fullmatch(pattern, '/api/v1/missions')
+    assert not re.fullmatch(pattern, '/api/v1/sessions')
 
 
 def test_every_import_of_every_public_module_is_served():

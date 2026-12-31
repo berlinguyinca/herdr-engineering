@@ -38,7 +38,7 @@ def test_mission_links_agents_host_ci_review_pr():
     assert _ids(a, "agents") == {"s1", "s2"} and _ids(a, "host") == {"beast"}
     assert _ids(a, "ci") == {"7:12"}          # the other branch's run is not this mission's
     assert _ids(a, "review") == {"r1"} and _ids(a, "pr") == {"pr1"}
-    assert a["relations"]["llm"] == {"requests": 0, "tokens_out": 0, "problems": 0}
+    assert "llm" not in a["relations"]        # usage is recorded per session only
     assert a["partial"] == []
 
 
@@ -48,6 +48,7 @@ def test_session_links_mission_host_parent_child_service_ci_review():
     assert _ids(a, "mission") == {"m1"} and _ids(a, "host") == {"beast"}
     assert {(i["id"], i["relation"]) for i in a["relations"]["agents"]} == {("s2", "child")}
     assert _ids(a, "service") == {svc} and _ids(a, "ci") == {"7:12"} and _ids(a, "review") == {"r1"}
+    assert a["relations"]["llm"] == {"requests": 0, "tokens_out": 0, "problems": 0} and a["partial"] == []
     assert {(i["id"], i["relation"]) for i in relations.related(repo, "session", "s2")["relations"]["agents"]} == {("s1", "parent")}
 
 

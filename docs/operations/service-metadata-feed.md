@@ -72,5 +72,5 @@ HTTP redirects are rejected. On macOS, use a separate launchd companion with
 the same module command and private environment configuration. Activate only
 after the receiving backend supports `service.metadata` and
 `service.listener_observed`, then verify API
-observations and that existing fabric/native/mission/session collector PIDs
+observations and that existing fabric and native session collector PIDs
 are unchanged. Offline hosts remain pending until they can be verified.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {statusOutcome, recordOutcome} from '../record-state.js';
 
-test('terminal lifecycle aliases are shared across mission and session records',()=>{
+test('terminal lifecycle aliases are shared among session records',()=>{
  for(const status of ['FAILED','error','crashed']) assert.equal(statusOutcome(status),'failed');
  for(const status of ['finished','complete','completed','closed','stopped','canceled','cancelled','succeeded','done','archived','merged']) assert.equal(statusOutcome(status),'finished');
  assert.equal(recordOutcome({status:' CLOSED ',stage:'running'}),'finished');

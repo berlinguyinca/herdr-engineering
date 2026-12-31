@@ -614,7 +614,7 @@ test('overview keeps healthy panels through partial errors and links to the exac
   await page.locator('herdr-app-shell .hd-shell__link[data-path="/hosts"]').click();
   await page.waitForFunction(()=>location.hash==='#/hosts'&&document.querySelector('herdr-app-shell').shadowRoot.querySelector('.hd-shell__menu').getAttribute('aria-expanded')==='false');
   assert.equal(await menu.getAttribute('aria-expanded'),'false');
-  await page.waitForFunction(()=>document.activeElement===document.querySelector("#view h1"),null,{timeout:4000});
+  await page.waitForFunction(()=>document.activeElement===document.querySelector("#view h1"),null,{timeout:scaled(4000)});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  },{BURST:'0',SERVICE_CATALOG:'1'});
 });
@@ -1104,11 +1104,8 @@ test('large Overview attention queues keep cards close and expand within a keybo
  },{BURST:'0',CI_OFFLINE:'1'});
 });
 
-test('analytics stages and usage pages render seeded data', async () => {
+test('analytics usage page renders seeded data', async () => {
   await withApp(async ({page,base}) => {
-    await page.goto(`${base}/#/analytics/stages`);await page.locator('table.hd-table').waitFor();
-    const stageText=await page.locator('body').innerText();
-    assert.ok(stageText.includes('Bottleneck'),'stages page shows bottleneck metric');
     await page.goto(`${base}/#/analytics/usage`);await page.locator('table.hd-table').first().waitFor();
     const usageText=await page.locator('body').innerText();
     assert.ok(usageText.includes('Tokens by model'),'usage page shows token grouping');

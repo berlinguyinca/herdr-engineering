@@ -209,10 +209,10 @@ def test_web_serves_postgres_hydrated_state(seeded_db):
     svr.wait_until_ready()
     try:
         with urllib.request.urlopen(
-                f"http://127.0.0.1:{svr.port}/api/v1/missions") as resp:
+                f"http://127.0.0.1:{svr.port}/api/v1/sessions") as resp:
             body = resp.read().decode()
-        assert '"mission_id": "m1"' in body
-        assert '"title": "e2e mission"' in body
+        assert '"session_id": "s1"' in body
+        assert '"agent_role": "coder"' in body
 
         with urllib.request.urlopen(
                 f"http://127.0.0.1:{svr.port}/api/v1/health") as resp:

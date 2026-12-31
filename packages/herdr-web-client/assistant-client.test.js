@@ -116,9 +116,9 @@ test('delegate POSTs to /api/v1/assistant-delegations', async () => {
 test('registerDelegationArtifact POSTs to the artifact endpoint', async () => {
   const { calls, fetchImpl } = capture();
   const c = new HerdrClient('', { fetchImpl });
-  await c.registerDelegationArtifact('dlg1', 'artifact://mission/MSN-1');
+  await c.registerDelegationArtifact('dlg1', 'artifact://session/s-1');
   assert.equal(calls[0].url, '/api/v1/assistant-delegations/dlg1/artifact');
-  assert.equal(JSON.parse(calls[0].opts.body).artifact_ref, 'artifact://mission/MSN-1');
+  assert.equal(JSON.parse(calls[0].opts.body).artifact_ref, 'artifact://session/s-1');
 });
 
 test('testConnector posts the assistant to the gated test route (not the bare request route)', async () => {
