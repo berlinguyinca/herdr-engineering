@@ -83,6 +83,18 @@ def test_hung_database_is_bounded_and_counted(fast, blackhole):
     assert "s3cretpw" not in json.dumps(h) and "127.0.0.1" not in json.dumps(h)
 
 
+def test_a_failed_envelope_lookup_is_counted_and_starts_the_cooldown(fast, blackhole, monkeypatch):
+    monkeypatch.setenv("HERDR_CP_SINK_RETRY_COOLDOWN_S", "30")
+    sink = DurableEventSink(blackhole)
+    with pytest.raises(Exception):
+        sink.stored_envelope_identity("e1", "actor")
+    h = sink.write_health()
+    assert h["degraded"] is True and h["failed_writes"] == 1 and h["dropped_events"] == 0
+    sink.record(dict(EV))                               # skipped by the cooldown
+    h = sink.write_health()
+    assert h["failed_writes"] == 1 and h["dropped_events"] == 1
+
+
 def test_best_effort_writes_back_off_while_failing(fast, blackhole, monkeypatch):
     monkeypatch.setenv("HERDR_CP_SINK_RETRY_COOLDOWN_S", "30")
     sink = DurableEventSink(blackhole)

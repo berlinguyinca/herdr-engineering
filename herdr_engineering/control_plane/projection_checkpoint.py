@@ -46,6 +46,7 @@ PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: new artifact uploads use session bindings only. Historical replay and storage remain intact.
 # NO_STATE_CHANGE: rollout help and local Pi recovery plans do not affect server replay.
 # NO_STATE_CHANGE: scope checks constrain memory reads without modifying checkpoint data.
+# NO_STATE_CHANGE: forge identity checks run on admission and CI evidence on view. Replay copies stored repository IDs.
 # NO_STATE_CHANGE: removing the standalone Pi collector command leaves all recovery paths unchanged.
 # NO_STATE_CHANGE: approval class changes live in dedicated SQL storage outside fabric event replay.
 # NO_STATE_CHANGE: assistant tool grants and proposal visibility do not participate in journal replay.

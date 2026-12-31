@@ -24,6 +24,7 @@ def test_sync_maps_real_repo_objects_and_optional_agents():
     monitor.refresh()
     view = monitor.snapshot(start=False)
     assert view['available']
+    assert view['repos'][0]['provider_url'] == view['pipelines']['org/app'][0]['provider_url']
     assert view['pipelines']['org/app'][0]['run_number'] == 2
     assert view['status'] == 'connected'
     assert view['agents_error']
