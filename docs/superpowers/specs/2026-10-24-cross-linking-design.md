@@ -148,7 +148,8 @@ Deviations and not built:
 
 - **CI runs and pull requests have no detail pages**, so their links go to the filtered list (`#/ci?search=<run>&repository=<id>`, `#/reviews?search=<id>`). A pull request in the panel links to the forge (external mark, `noopener noreferrer`) when the repository and number are structured fields.
 - **CI to host** is filled only when the pipeline row reports a `host_id`; none of the current providers do, so the cell is usually empty, as the matrix allows.
-- **CI, review and PR relations to sessions** were matched on `repository_id` and branch, since no direct key exists. They now need the exact repository and full commit, or an explicit pull request reference; a branch name alone links nothing. A session without a repository id is never linked to a CI run.
+- **CI, review and PR relations to sessions** were matched on `repository_id` and branch, since no direct key exists. They now need the exact repository and full commit, or an explicit pull request reference; a branch name alone links nothing. A session without a repository id is never linked to a CI run. A run created outside the time of the session is not linked to it either; a run without a creation time still is.
+- **Shared run IDs**: when two CI providers use the same `repository:run` ID, a request for that run answers with empty relations and `ci` in `partial`, not 404. Other answers name `ci` only if one of those runs would have been part of them.
 - **Bare `owner/repo#123`** is not linked (default decision 2: explicit `kind:id` only). The reference index has no CI-run or PR existence check; `ci:` and `pr:` link to the filtered list when the shape is `owner/repo#number`.
 - **Breadcrumbs and back links** (design section 5) are not built; the filter note is the only backlink.
 - **The route table** lives in `entity-links.js`; `app.js` keeps its own `ROUTES` (the router) rather than importing it. No big-bang rewrite.
