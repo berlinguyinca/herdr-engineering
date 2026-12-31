@@ -51,8 +51,8 @@ def cx(fab):
     w.s.replay_history = "full"                             # the test clock and the ingest clock differ
     w.s.steering = normalize_steering(ON)
     w.ing.service_node = w.s.is_hcn_node                   # as ControlPlaneServer wires it
-    w.ing.key_scopes["key:writer"] = {"rooms": ("*",), "missions": ("*",)}
-    w.ing.key_scopes["key:other"] = {"rooms": ("*",), "missions": ("*",)}
+    w.ing.key_scopes["key:writer"] = {"rooms": ("*",)}
+    w.ing.key_scopes["key:other"] = {"rooms": ("*",)}
     w.feed = Feed(w.ing)
     w.lk1 = link(w, ws="ws-1", grants=["status"])
     w.lk2 = link(w, ws="ws-2", grants=["tabs"])
@@ -802,6 +802,18 @@ def test_the_consultation_thread_is_visible_exactly_to_those_who_see_the_subject
     assert not _threads(cx,cx.alice)
     link(cx,ws="ws-thread")
     assert any(n["id"].endswith(cid) for n in _threads(cx,cx.alice))
+
+
+@pytest.mark.parametrize("subject,scope", [("task:old", "mission"), ("mission:old", "room")], ids=["scope", "kind"])
+def test_a_member_cannot_consult_about_a_retired_subject_and_nothing_is_published(cx, subject, scope):
+    cx.repo.graph.apply({                                   # a stored row: live ingest refuses both today
+        "event_id": "old-1", "source": "old", "source_sequence": 1, "event_type": "node.upsert",
+        "payload": {"node_type": subject.split(":")[0], "node_id": subject, "label": "old"}, "visibility_scope": scope,
+        "room_id": cx.room, "mission_id": "m1", "actor": OTHER, "lineage_seq": cx.repo.graph.next_seq()})
+    seen = []
+    cx.s.lineage_sink = lambda *a, **kw: seen.append(a)
+    assert err(ask, cx, target=("user", "alice"), subject=subject)[0] == 404
+    assert seen == []
 
 
 def test_a_subject_whose_scope_cannot_be_carried_publishes_no_thread(cx):

@@ -1,5 +1,5 @@
 """ACCEPTANCE SCENARIO 3, server-contract half (no Pi): membership-scoped graph reads, workspace-link grants,
-mission links and the T07 primary/multi-room rules, over real HTTP against a real server process.
+retired link routes and the T07 primary/multi-room rules, over real HTTP against a real server process.
 
 The Pi-driven half (two hosts emitting spawn/handoff/consultation lineage into one room) lives in the Pi repo:
 test/e2e/s3-room-two-workspaces.e2e.test.ts. Raw ingest here stands in for an emitter ONLY to place a node at an exact
@@ -19,7 +19,7 @@ NOT_FOUND = {"error": "not found"}
 @pytest.fixture
 def world(planes):
     plane = planes(keys={"em": "ingest"}, users=["alice", "bob", "viewer", "guest", "mallory", "dave"],
-                   scopes={"em": {"rooms": ["*"], "missions": ["*"]}})
+                   scopes={"em": {"rooms": ["*"]}})
     plane.verify_features("alice")
     _, r1 = plane.make_room("alice", "p", "r1")
     _, r2 = plane.make_room("dave", "q", "r2")
@@ -162,16 +162,26 @@ def test_room_access_never_implies_a_terminal(world):
 
 def test_retired_scope_and_link_routes_cannot_grant_room_access(world):
     w = world
-    put(w, "agent:m-agent", scope="mission", room_id=w.r1, mission_id="MSN-x")
-    assert read(w, "alice", "agent:m-agent").status == 404                    # mission not linked to the room yet
-    lk = w.plane.c("POST", f"/rooms/{w.r1}/missions", {"mission_id": "MSN-x", "members": ["alice"]}, user="alice")
-    assert lk.status == 404
-    assert read(w, "alice", "agent:m-agent").status == 404
-    assert read(w, "bob", "agent:m-agent").status == 404                      # a room member that the link does not list
-    assert w.plane.c("POST", f"/rooms/{w.r1}/missions/MSN-x/unlink", {}, user="alice").status == 404
-    assert read(w, "alice", "agent:m-agent").status == 404
-    # the same mission id linked by ANOTHER room gains nothing for that room's members
-    assert w.plane.c("POST", f"/rooms/{w.r2}/missions", {"mission_id": "MSN-x", "members": ["dave"]}, user="dave").status == 404
+
+    def ingest(node_id, scope, **ids):
+        w.seq += 1
+        return w.plane.ingest("em", w.plane.envelope(
+            source="e2e-s3-em", seq=w.seq, entity_id=node_id, event_type="node.upsert",
+            payload={"node_type": node_id.split(":")[0], "node_id": node_id, "state": "running"}, scope=scope, **ids))
+    refused = ingest("agent:m-agent", "mission", room_id=w.r1, mission_id="MSN-x")
+    assert refused.status == 400 and "retired" in refused.body["error"], refused.body
+    refused = ingest("mission:MSN-x", "room", room_id=w.r1)
+    assert refused.status == 400 and "retired" in refused.body["error"], refused.body
+    for method, room, tail, body, user in (
+            ("POST", w.r1, "", {"mission_id": "MSN-x", "members": ["alice"]}, "alice"),
+            ("POST", w.r1, "/MSN-x/unlink", {}, "alice"),
+            ("POST", w.r2, "", {"mission_id": "MSN-x", "members": ["dave"]}, "dave")):
+        assert w.plane.c(method, f"/rooms/{room}/missions{tail}", body, user=user).status == 404
+    for user in ("alice", "bob", "dave"):
+        assert read(w, user, "agent:m-agent").status == 404
+    # positive control: the refusals stored nothing, and the same node is accepted and readable with a room scope
+    put(w, "agent:m-agent", room_id=w.r1)
+    assert read(w, "alice", "agent:m-agent").status == 200
     assert read(w, "dave", "agent:m-agent").status == 404
 
 

@@ -674,7 +674,7 @@ def test_trusted_evidence_survives_spam_through_the_real_progress_wiring(fx):
     assert task_row(prog(f), "task:t1")["stage"] == "complete"
     for n in range(8):
         spam = {"kind": "operator", "id": f"key:spam{n}", "authenticated_by": "api_key"}
-        f.ing.key_scopes[spam["id"]] = {"rooms": ("*",), "missions": ("*",)}
+        f.ing.key_scopes[spam["id"]] = {"rooms": ("*",)}
         node(f.feed, PR1, state="open", room_id=f.room, principal=spam)
     assert task_row(prog(f), "task:t1")["stage"] == "complete"
 

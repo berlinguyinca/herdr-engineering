@@ -50,7 +50,8 @@ ATTR_KEY = re.compile(r"[A-Za-z0-9_.-]{1,64}")      # same alphabet as ids; anyt
 LINEAGE_NODE_TYPES = frozenset({"agent", "attempt", "session"})
 LINEAGE_EDGE_TYPES = frozenset({"spawn"})
 # Attrs an external agent may never set: they decide how the UI classifies or filters the node, or who else
-# may write it. The server sets `external`, `reported_by` and `invited_by` itself.
+# may write it. The server sets `external`, `reported_by` and `invited_by` itself. Retired names (mission_id)
+# stay: taking one out would turn its refusal into acceptance.
 RESERVED_ATTRS = frozenset({
     "external", "reported_by", "invited_by", "presentation", "workspace_id", "co_writers", "supersedes",
     "writer", "agent_id", "room_id", "mission_id", "terminal", "attach", "pane_id", "host"})

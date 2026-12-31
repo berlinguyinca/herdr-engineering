@@ -210,6 +210,8 @@ def normalize_envelope(body: dict, principal: dict | None, received_at: str, *, 
         raise ValueError("source_sequence must be an integer between 0 and 2^63-1")
 
     requested = body.get("visibility_scope")
+    # SCOPE_RANK still names the retired scope: ingest.py refuses it for lineage, and keeping it here keeps the
+    # content hash (and so duplicate detection) of other stored events unchanged.
     from .graph import SCOPE_RANK
     scope = requested if isinstance(requested, str) and requested in SCOPE_RANK else "private"
 

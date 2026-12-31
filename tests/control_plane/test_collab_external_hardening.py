@@ -62,7 +62,7 @@ def test_an_event_in_flight_when_the_credential_is_revoked_does_not_land(fab):
 
 
 def test_ingest_evaluates_the_validity_callback_before_admission_and_stores_nothing():
-    ing = IngestService(ControlPlaneRepo(), key_scopes={"p": {"rooms": frozenset({"r"}), "missions": frozenset()}})
+    ing = IngestService(ControlPlaneRepo(), key_scopes={"p": {"rooms": frozenset({"r"})}})
     env = {"schema_version": 2, "event_id": "ev1", "source": "ext-x", "source_sequence": 1,
            "entity_type": "lineage", "entity_id": "agent:a", "event_type": "node.upsert",
            "payload": {"node_type": "agent", "node_id": "agent:a"}, "visibility_scope": "room", "room_id": "r"}

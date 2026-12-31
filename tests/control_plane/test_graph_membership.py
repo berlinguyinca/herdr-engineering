@@ -60,6 +60,14 @@ def put(feed, node, scope, *, principal=None, label=None, **ctx):
                      principal=principal, **ctx)
 
 
+def put_stored(fab, node, **ctx):
+    """A row stored under the retired scope (live ingest refuses it now), applied as a rebuild applies it."""
+    fab.repo.graph.apply({
+        "event_id": "old-" + node, "source": "old", "source_sequence": 1, "event_type": "node.upsert",
+        "payload": {"node_type": node.split(":")[0], "node_id": node, "label": node.split(":")[1]},
+        "visibility_scope": "mission", "actor": WRITER, "lineage_seq": fab.repo.graph.next_seq(), **ctx})
+
+
 # --------------------------------------------------------------------------------- rooms
 def test_room_member_reads_room_scoped_lineage_and_non_members_get_404(fab):
     put(fab.feed, "task:t1", "room", room_id=fab.room)
@@ -119,7 +127,7 @@ def test_a_room_that_does_not_exist_grants_nothing(fab):
 @pytest.mark.parametrize("who",["alice","bob","carol","dave","mallory"])
 def test_retired_parent_context_never_grants_lineage_to_members_or_outsiders(fab,who):
     for name,room in [("first",fab.room),("other",fab.room2),("bare",None)]:
-        put(fab.feed, "task:"+name,"mission",room_id=room,mission_id="m-1")
+        put_stored(fab, "task:"+name, room_id=room, mission_id="m-1")
         assert not visible(fab,getattr(fab,who),"task:"+name)
     link(fab,ws="m-1")
     assert not visible(fab,getattr(fab,who),"task:first")
@@ -128,7 +136,7 @@ def test_retired_parent_context_never_grants_lineage_to_members_or_outsiders(fab
 @pytest.mark.parametrize("unlinked", [False, True])
 def test_replaying_a_historical_parent_link_grants_no_graph_access(fab, unlinked):
     """A log written before the removal still replays in full, but its parent links confer nothing."""
-    put(fab.feed, "task:old", "mission", room_id=fab.room, mission_id="m-1")
+    put_stored(fab, "task:old", room_id=fab.room, mission_id="m-1")
     put(fab.feed, "task:r1", "room", room_id=fab.room)
     common = {"project_id": next(iter(fab.s._projects)), "room_id": fab.room, "mission_id": "m-1"}
     fab.s._commit("mission_linked", fab.s._actor(fab.alice, members=["alice", "bob"], **common))
@@ -173,7 +181,7 @@ def test_an_event_naming_a_workspace_needs_a_viewing_link_from_that_room(fab):
 
 
 def test_retired_events_with_a_workspace_remain_invisible(fab):
-    put(fab.feed, "task:mw", "mission", room_id=fab.room, mission_id="m-1", workspace_id="ws-1")
+    put_stored(fab, "task:mw", room_id=fab.room, mission_id="m-1", workspace_id="ws-1")
     assert not visible(fab, fab.bob, "task:mw")
     link(fab, ws="ws-1")
     assert not visible(fab, fab.bob, "task:mw")
@@ -554,10 +562,10 @@ def test_a_listing_that_hits_a_budget_says_which_and_counts_nothing_hidden(fab, 
 
 
 # ------------------------------------------------- review M3: keys address only listed rooms
-def _restricted(rooms=(), missions=()):
+def _restricted(rooms=()):
     from herdr_engineering.control_plane.ingest import IngestService
     repo = ControlPlaneRepo()
-    svc = IngestService(repo, key_scopes={WRITER["id"]: {"rooms": frozenset(rooms), "missions": frozenset(missions)}})
+    svc = IngestService(repo, key_scopes={WRITER["id"]: {"rooms": frozenset(rooms)}})
     return repo, svc, Feed(svc)
 
 
@@ -565,26 +573,21 @@ def test_a_key_without_a_list_writes_only_org_and_private(fab):
     _, _, f = _restricted()
     put(f, "task:ok1", "org")
     put(f, "task:ok2", "private")
-    for scope, ctx in (("room", {"room_id": fab.room}), ("room", {}), ("mission", {"room_id": fab.room, "mission_id": "m"}),
-                       ("mission", {"mission_id": "m"})):
+    for ctx in ({"room_id": fab.room}, {}):
         with pytest.raises(PermissionError):
-            put(f, "task:no", scope, **ctx)
+            put(f, "task:no", "room", **ctx)
     # operators are not restricted
     put(f, "task:op", "room", principal=OPERATOR, room_id=fab.room)
 
 
-def test_a_key_may_address_only_its_listed_rooms_and_missions(fab):
-    repo, _, f = _restricted(rooms=["room-a"], missions=["m-1"])
+def test_a_key_may_address_only_its_listed_rooms(fab):
+    repo, _, f = _restricted(rooms=["room-a"])
     put(f, "agent:a", "room", room_id="room-a")
     with pytest.raises(PermissionError):
         put(f, "agent:b", "room", room_id="room-b")
     with pytest.raises(PermissionError):
         put(f, "agent:c", "room")                                       # bare room scope is not on the list either
-    put(f, "agent:m", "mission", room_id="room-a", mission_id="m-1")
-    for ctx in ({"room_id": "room-a", "mission_id": "m-2"}, {"room_id": "room-b", "mission_id": "m-1"},
-                {"mission_id": "m-1"}):
-        with pytest.raises(PermissionError):
-            put(f, "agent:x", "mission", **ctx)
+    put(f, "agent:m", "room", room_id="room-a")
     assert set(repo.graph._nodes) == {"agent:a", "agent:m"}              # refused events leave no trace
     # a forged agent in a victim room by a key that is not allowed there
     with pytest.raises(PermissionError):
@@ -598,7 +601,7 @@ def test_key_scopes_come_from_operator_yaml_config_and_the_http_refusal_is_typed
     from herdr_engineering.control_plane.api import ControlPlaneServer
     keys = {"in-" + "a": "ingest", "in-" + "b": "ingest"}
     server = ControlPlaneServer(ControlPlaneRepo(), api_keys=keys,
-                                lineage_key_scopes={"in-" + "a": {"rooms": ["room-a"], "missions": []}})
+                                lineage_key_scopes={"in-" + "a": {"rooms": ["room-a"]}})
     threading.Thread(target=server.serve, daemon=True).start()
     server.wait_until_ready()
     try:
