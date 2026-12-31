@@ -148,3 +148,18 @@ def test_link_without_a_claim_is_rejected(database):
     _, conn, run = database
     with pytest.raises(ValueError, match="no matching open receipt"):
         run(linked(conn, uuid4(), "berlinguyinca/agar", 34))
+
+
+def test_draft_names_interruptions_apart_from_target_failures(database):
+    from herdr_engineering.control_plane.watcher_issues import claim
+
+    _, conn, run = database
+    rule = replace(approved(database), limit=9)
+    gate = WatcherGate(conn)
+    for n, code in enumerate(("revoked", "cancelled", "error", "error")):
+        held = run(gate.reserve(rule, f"operation-{n}"))
+        run(gate.finish(held.attempt_id, failure_code=code))
+    escalation = run(conn.fetchval("SELECT escalation_id FROM watcher_escalation"))
+    body = run(claim(conn, escalation, OWNER))["body"]
+    states = [line.rsplit("  ", 1)[1] for line in body.splitlines() if line.startswith("- ")]
+    assert states == ["failed", "failed", "interrupted", "interrupted"]

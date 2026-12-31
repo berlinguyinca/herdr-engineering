@@ -20,6 +20,11 @@ from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, Item
 from .decision_routes import DecisionService, _snapshot
 from .redact import redact_text
 
+# Settlement codes of attempts that lost their approval or their caller. They
+# consume the reservation but say nothing about the health of the target. An
+# expired or unverified attempt is not one of them: repeating it pauses the target.
+INTERRUPTED = frozenset({"revoked", "cancelled"})
+
 
 class Action(StrEnum):
     RESTART_SESSION = "restart_session"
@@ -167,6 +172,21 @@ class WatcherGate:
             )
             return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
+    async def expired(self, attempt_id: UUID) -> bool:
+        """Whether an attempt that is still approved used up its whole rolling window.
+
+        ``expires_at`` can be earlier, when the approval's own schedule closes.
+        """
+        return bool(
+            await self.conn.fetchval(
+                """SELECT clock_timestamp()>=a.admitted_at+a.window_seconds*interval '1 second'
+                FROM watcher_attempt a JOIN watcher_control c
+                ON c.singleton AND a.generation=c.generation
+                WHERE NOT c.stopped AND a.attempt_id=$1""",
+                attempt_id,
+            )
+        )
+
     async def reserve(self, rule: Envelope, operation_id: str) -> Admission:
         result = await self._reserve(rule, operation_id)
         if result.admitted or result.escalated:
@@ -311,11 +331,15 @@ class WatcherGate:
             )
             if not row:
                 raise ValueError("attempt missing or already settled")
-            if failure_code is not None:
+            # An interruption neither starts nor resets a streak of equal failures.
+            if failure_code is not None and failure_code not in INTERRUPTED:
                 last = await self.conn.fetch(
                     """SELECT failure_code FROM watcher_attempt WHERE target=$1
-                    AND finished_at IS NOT NULL ORDER BY settlement_id DESC LIMIT 2""",
+                    AND finished_at IS NOT NULL
+                    AND (failure_code IS NULL OR failure_code<>ALL($2::text[]))
+                    ORDER BY settlement_id DESC LIMIT 2""",
                     row["target"],
+                    sorted(INTERRUPTED),
                 )
                 if len(last) == 2 and all(item["failure_code"] == failure_code for item in last):
                     await self._escalate(
