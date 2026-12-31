@@ -22,9 +22,10 @@ SQL_USE = re.compile(
 
 
 def retired_queries(source):
-    """Line numbers of the string literals in ``source`` that query a retired table, however the literal is written.
+    """Line numbers of the string literals in ``source`` that name a retired table right after an SQL keyword.
 
-    Comments are not strings, so they never count. A placeholder of an f-string is kept as ``{}``.
+    Comments are not strings, so they never count. A placeholder of an f-string is kept as ``{}``. Not found: a retired
+    table later in a comma list, a query joined with ``+``, and a table name that is filled in from a variable.
     """
     tree = ast.parse(source)
     parts = {id(v) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for v in node.values}
@@ -124,7 +125,7 @@ def test_an_unknown_reference_stops_the_drop_and_changes_nothing(migrated):
     'q = f"SELECT 1 FROM {schema}.missions"',
     """q = f'SELECT 1 FROM "{schema}".missions'""",
 ])
-def test_the_scan_finds_every_way_to_write_a_query(source):
+def test_the_scan_finds_the_usual_ways_to_write_a_query(source):
     assert retired_queries(source) == [1]
 
 
