@@ -157,7 +157,7 @@ def _identities(record, *, inventory=None):
     if record.get("repository_identity_conflict"):
         return {None}
     host = _origin(record.get("forge_host"))
-    if record.get("forge_host") is not None and not host:
+    if record.get("forge_host") not in (None, "") and not host:
         return {None}
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
     # Resolve the origin before interpreting any relative web link. A nested
