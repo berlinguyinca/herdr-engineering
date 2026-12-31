@@ -518,7 +518,7 @@ class IngestService:
         return tuple(found)
 
     def _check_session_origin(self, entity_type, entity_id, payload):
-        if entity_type != "session" or payload.get("forge_host") is None:
+        if entity_type != "session" or payload.get("forge_host") in (None, ""):
             return
         identity = _git_identity(payload)["repository_id"] or (self.repo.get_session(entity_id) or {}).get("repository_id")
         if identity and _anchored_origin(payload["forge_host"],identity) != identity.split("/", 1)[0]:

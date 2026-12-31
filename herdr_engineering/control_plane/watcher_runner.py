@@ -91,8 +91,10 @@ async def supervise(
             while True:
                 done, _ = await asyncio.wait({task}, timeout=0.25)
                 if not await authorized():
-                    # Work that outlives its window says something about the
-                    # target. A withdrawn approval does not.
+                    # Work that hangs for its whole window says something about
+                    # the target. A withdrawn approval or a late check does not.
+                    if done:
+                        return Outcome.REVOKED
                     async with asyncio.timeout(1):
                         late = await gate.expired(attempt)
                     return Outcome.EXPIRED if late else Outcome.REVOKED

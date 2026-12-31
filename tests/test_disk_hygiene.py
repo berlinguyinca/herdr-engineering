@@ -405,17 +405,23 @@ def test_installer_dry_run_renders_both_jobs_on_this_platform(tmp_path: Path) ->
     out = subprocess.run(["bash", str(script), "install", "--dry-run"], capture_output=True, text=True,
                          check=True, env={**os.environ, "HERDR_ENG": "/bin/echo", "HOME": str(tmp_path)}).stdout
     assert "disk-hygiene-worktrees" in out and "disk-hygiene-docker" in out and "disk-hygiene-tmp" in out
+    assert "disk-hygiene-ai-sync" in out and "--only</string><string>ai-sync<" in out if os.uname().sysname == "Darwin" \
+        else "run --only ai-sync" in out
     mac_only = ("disk-hygiene-xcode", "disk-hygiene-lowdisk")
     assert all((job in out) == (os.uname().sysname == "Darwin") for job in mac_only)
     assert "--only" in out and not any(tmp_path.iterdir())  # dry run writes nothing
     if os.uname().sysname == "Darwin":
         import plistlib
-        plists = {}
+        plists, at = {}, {}
         for chunk in out.split("== ")[1:]:
             body = chunk.split("\n", 1)[1]
             plist = plistlib.loads(body.encode())
-            plists[plist["Label"].rsplit("-", 1)[1]] = plist.get("StartInterval")
-        assert plists == {"worktrees": 3600, "tmp": 3600, "xcode": 3600, "lowdisk": 900, "docker": None}
+            job = plist["Label"].split("disk-hygiene-")[1]
+            plists[job], at[job] = plist.get("StartInterval"), plist.get("StartCalendarInterval")
+        assert plists == {"worktrees": 3600, "tmp": 3600, "xcode": 3600, "lowdisk": 900, "docker": None, "ai-sync": None}
+        assert at["docker"] == {"Hour": 3, "Minute": 30} and at["ai-sync"] == {"Hour": 4, "Minute": 15}
+    else:
+        assert "OnCalendar=*-*-* 04:15:00" in out
 
 
 # --- PR merge-check checkouts: detached HEAD + local merge of main, PR squash-merged on GitHub ---------------------

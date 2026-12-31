@@ -20,8 +20,9 @@ from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, Item
 from .decision_routes import DecisionService, _snapshot
 from .redact import redact_text
 
-# Settlement codes of attempts the supervisor stopped. They consume the
-# reservation but say nothing about the health of the target.
+# Settlement codes of attempts that lost their approval or their caller. They
+# consume the reservation but say nothing about the health of the target. An
+# expired or unverified attempt is not one of them: repeating it pauses the target.
 INTERRUPTED = frozenset({"revoked", "cancelled"})
 
 
@@ -172,10 +173,16 @@ class WatcherGate:
             return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
     async def expired(self, attempt_id: UUID) -> bool:
-        """Whether the attempt outlived its window, as opposed to losing its approval."""
+        """Whether an attempt that is still approved used up its whole rolling window.
+
+        ``expires_at`` can be earlier, when the approval's own schedule closes.
+        """
         return bool(
             await self.conn.fetchval(
-                "SELECT clock_timestamp()>=expires_at FROM watcher_attempt WHERE attempt_id=$1",
+                """SELECT clock_timestamp()>=a.admitted_at+a.window_seconds*interval '1 second'
+                FROM watcher_attempt a JOIN watcher_control c
+                ON c.singleton AND a.generation=c.generation
+                WHERE NOT c.stopped AND a.attempt_id=$1""",
                 attempt_id,
             )
         )

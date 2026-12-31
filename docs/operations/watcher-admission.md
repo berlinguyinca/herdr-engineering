@@ -61,8 +61,10 @@ return a bounded `Outcome`. Use a separate connection for any action I/O.
 The supervisor checks the approved class and generation before dispatch, every
 250 ms during work and after completion. A check has a one-second timeout.
 Revocation, an unreadable policy or an unavailable gate cancels pending work.
-Work still running when its window closes is cancelled too and settles as
-`expired`, which counts as a failure of the target.
+Work still running at the end of its rolling window is cancelled too and settles
+as `expired`. If the approval's own schedule closes first, it settles as revoked.
+`expired` and `unverified` count as failures, so two equal ones in a row pause the
+target even if the cause was the policy source or the gate.
 Cleanup finishes before settlement. Cancellation and revocation still consume the
 reservation and appear as interruptions in the digest. They do not count as
 repeated target failures, and they do not reset a streak of equal failures. Only

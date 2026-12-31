@@ -363,7 +363,7 @@ def test_ingested_secret_payload_redacted_on_activity_and_events(server):
 
 
 # ---------------------------------------------------------------------------
-# (9) session summarys carrying secrets are redacted at the ingest boundary.
+# (9) session summaries carrying secrets are redacted at the ingest boundary.
 # The ingest route runs ``redact_payload`` on the whole envelope before
 # storing, so a secret-shaped session summary never reaches the repo and the
 # session record + session event stream both expose the redacted form.
