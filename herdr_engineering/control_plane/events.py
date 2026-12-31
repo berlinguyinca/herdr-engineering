@@ -135,7 +135,7 @@ class EventStore:
         )
         v2 = any(getattr(event, name) is not None for name in V2_COLUMNS) or event.trace_id is not None
         if v2:
-            # v1 events keep the legacy 11-column INSERT so they still work
+            # v1 events keep the legacy 10-column INSERT so they still work
             # against a database that has not applied migration 0003.
             sql = (
                 f"INSERT INTO {self._table} "
