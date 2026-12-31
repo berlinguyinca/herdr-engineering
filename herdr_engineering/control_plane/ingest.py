@@ -178,7 +178,7 @@ GENERIC_ENTITY_TYPES = frozenset({"task", "note", "workspace", "ledger", "platfo
                                   "repository", "request", "span", "communication"})
 INGEST_ENTITY_TYPES = DISPATCHED_ENTITY_TYPES | GENERIC_ENTITY_TYPES
 # Retired identities that senders in the field still put on session events: dropped, never stored or projected.
-RETIRED_SESSION_FIELDS = frozenset({"mission_id", "mission_key", "mission_source", "instance_id", "room_id"})
+RETIRED_SESSION_FIELDS = frozenset({"mission_id", "mission_key", "mission_source", "instance_id"})
 # Event types the server itself writes for an allowed entity type: receipts other code trusts as idempotency
 # markers (repo.send_message, ci_debug, bridge). A client may not name them.
 SERVER_OWNED_EVENT_TYPES = {

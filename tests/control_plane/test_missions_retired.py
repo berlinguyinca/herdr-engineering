@@ -26,7 +26,7 @@ database = private_database
 
 PRINCIPAL = {"kind": "agent", "id": "key:pi", "authenticated_by": "api_key"}
 RETIRED = {"mission_id": "old-mission", "mission_key": "pi:old-mission", "mission_source": "old-source",
-           "instance_id": "old-instance", "room_id": "old-room"}
+           "instance_id": "old-instance"}
 
 
 def envelope(entity_type, sequence=0, **extra):
@@ -92,7 +92,7 @@ def test_a_v2_pi_session_drops_the_retired_fields_and_keeps_duplicate_detection(
     assert service.ingest(body, PRINCIPAL)["envelope"]["duplicate"] is False
     assert repo.get_session("s1")["model"] == "m"
     rows = [dict(r) for r in run(conn.fetch("SELECT * FROM fabric_events"))]
-    assert rows and all(r["mission_id"] is None and r["room_id"] is None for r in rows)
+    assert rows and all(r["mission_id"] is None for r in rows)
     assert_no_retired_values(json.dumps(rows, default=str) + json.dumps(repo.export_state()))
 
     assert service.ingest(body, PRINCIPAL)["envelope"]["duplicate"] is True
@@ -140,11 +140,14 @@ def test_an_old_exported_state_with_missions_is_imported_without_them():
     source = ControlPlaneRepo()
     source.upsert_session("s1", workspace_id="w", model="m")
     state = source.export_state()
+    state["sessions"]["s1"].update(mission_id="old-mission", mission_key="pi:old-mission", mission_source="pi")
+    before = json.dumps(state["sessions"], sort_keys=True)
     state["missions"] = {"pi:old-mission": {"mission_id": "old-mission", "sessions": ["s1"]}}
     state["delivery"]["stage_runs"] = {"pi:old-mission": [{"stage": "testing", "ended_at": None}]}
     repo = ControlPlaneRepo()
     repo.import_state(state)
     assert_old_session_restored(repo)
+    assert json.dumps(state["sessions"], sort_keys=True) == before      # the caller's export is not edited
 
 
 def test_an_old_journal_with_missions_restores_sessions_and_keeps_the_rows(database):

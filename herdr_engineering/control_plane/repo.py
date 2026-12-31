@@ -3591,7 +3591,9 @@ class ControlPlaneRepo:
         self.collab_quarantine = []
         self.collab_quarantine_reasons = []
         phase = _BootPhases("import_state")
-        self._sessions = dict(state.get("sessions", {}))
+        retired = {"mission_id", "mission_key", "mission_source"}      # an old export still has them on its sessions
+        self._sessions = {sid: session if retired.isdisjoint(session) else {k: v for k, v in session.items() if k not in retired}
+                          for sid, session in state.get("sessions", {}).items()}      # others are adopted, not copied
         self._services = dict(state.get("services", {}))
         self._hosts = _deep_copy(state.get("hosts", {}))
         for host in self._hosts.values():
@@ -3857,9 +3859,9 @@ class ControlPlaneRepo:
             self._suppress_record_events = False
 
     def _rebuild_delivery_from_events_impl(self):
-        # Usage analytics (issue #36) and stage analytics (issue #37) ride the
-        # same durable event log, so an event-only reload must rebuild them too
-        # or they silently vanish after a restart.
+        # Usage analytics (issue #36) ride the same durable event log, so an
+        # event-only reload must rebuild them too or they silently vanish after
+        # a restart.
         self._token_usage = {}
         self._resource_usage = {}
         for entity_type in ("token_usage", "resource_usage"):

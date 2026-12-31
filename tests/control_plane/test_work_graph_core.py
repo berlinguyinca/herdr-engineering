@@ -187,7 +187,8 @@ def test_visibility_rule_mirrors_graph_can_see():
             assert bool(core.visible(pr, row)) == want, (pr, row)
 
 
-def test_real_session_ingest_rows_carry_room_workspace_and_agent_instance_ids_into_the_graph():
+@pytest.mark.parametrize("room_in", ["envelope", "payload"])
+def test_real_session_ingest_rows_carry_room_workspace_and_agent_instance_ids_into_the_graph(room_in):
     """Through the REAL ingest path: the envelope row ``session.started`` keeps the ids; the server's derived ``SessionStarted``
     row has none and must neither widen nor narrow the scope the envelope declared."""
     from herdr_engineering.control_plane.ingest import IngestService
@@ -198,6 +199,8 @@ def test_real_session_ingest_rows_carry_room_workspace_and_agent_instance_ids_in
     base = {"schema_version": 2, "source": "pi", "entity_type": "session", "entity_id": "sess-9", "room_id": "r1",
             "workspace_id": "ws-1", "agent_id": "agent-7", "visibility_scope": "room", "task_id": "t-1",
             "payload": {"agent_instance_id": "inst-3", "agent_role": "worker"}}
+    if room_in == "payload":        # the contract accepts either place
+        base["payload"]["room_id"] = base.pop("room_id")
     svc.ingest({**base, "event_id": "pi-s1", "source_sequence": 1, "event_type": "session.started"}, who)
     svc.ingest({**base, "event_id": "pi-s2", "source_sequence": 2, "event_type": "session.stopped"}, who)
     rows = [e for k, v in repo._events.items() if k[0] == "session" for e in v]

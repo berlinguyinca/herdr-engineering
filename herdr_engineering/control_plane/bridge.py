@@ -565,7 +565,7 @@ def _ev_payload(event: dict) -> dict:
 
 
 def _reconstruct_from_events(streams: dict, *, initial_core=None,
-                             initial_operator_policies=None) -> tuple[dict, dict, dict, dict, dict]:
+                             initial_operator_policies=None) -> tuple[dict, dict, dict, dict]:
     """Replay the event log to rebuild hosts/sessions/services/artifacts.
 
     ``streams`` is the ``{stream: [events]}`` dict from ``_rebuild_events``.
