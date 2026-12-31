@@ -136,7 +136,7 @@ MAX_NODE_EDGES = 200
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # T09 (lineage views and replay)
 REPLAY_MAX_EVENTS = 25_000           # lineage events one replay may apply (ONE room's context events up to the position)
-LOG_MAX_PER_CONTEXT = 100_000        # events kept per room/mission context; the oldest are evicted (history floor)
+LOG_MAX_PER_CONTEXT = 100_000        # events kept per context; the oldest are evicted (history floor)
 CHUNK = 128                          # events whose visibility is evaluated per live-lock acquisition
 LEDGER_SCAN_BUDGET = 20_000          # events of ONE room context examined per read (newest window)
 LEDGER_DEFAULT, LEDGER_MAX = 200, 500
@@ -1787,7 +1787,7 @@ class GraphProjection:
                    limit: int = DEFAULT_NODES, contexts: frozenset | None = None) -> dict:
         """The nodes of one type the caller may see (first-seen order, at most ``limit``), plus the visible
         live ``edge_type`` edges between them. This is how a workbench finds its agents when the emitter
-        defines no workspace/mission root node. Visibility is checked per node and per edge; a hidden node
+        defines no workspace root node. Visibility is checked per node and per edge; a hidden node
         is never counted, so ``truncated`` (limit hit, or the ``SCAN_BUDGET`` of examined ids spent) says
         nothing about hidden items. ``contexts`` (server-built, never from a client) narrows the list to nodes
         whose visible scope names one of those contexts: one room's view of the graph."""
