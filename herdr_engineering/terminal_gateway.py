@@ -647,7 +647,7 @@ class Gateway:
     def _sample_host(self) -> dict[str, Any]:
         """One reading, in a worker thread: it runs programs and reads files. Only one runs at a time (``_sampling``)."""
         if self._sampler is None:
-            self._sampler = HostSampler(agent_binaries=_agent_binaries())
+            self._sampler = HostSampler(agent_binaries=_agent_binaries(), use_sudo=False)
         if self._host is None or time.monotonic() - self._host[0] >= HOST_STALE_SECONDS:
             self._sampler.prime()
             time.sleep(HOST_PRIME_SECONDS)

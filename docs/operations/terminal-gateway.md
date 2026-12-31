@@ -254,8 +254,8 @@ serving one computer both watch its outbox, and whichever takes an item first se
 `top` (`cpu` and `mem`: the five processes that use most, with their users; only for devices that may type). What could not be
 read is absent. `mounts` leaves out read-only file systems other than `/`, and Apple's helper volumes. It is read only when asked for; a reading younger than 5 s is given again, and the first one after a minute
 takes a second longer, because CPU and network are rates. `overview` lists the feature `host_metrics_v1`. With `ssh_host`
-there is neither, as the agents run elsewhere. On a Mac the reading tries `sudo -n` for the GPU's use and leaves it out if
-that needs a password.
+there is neither, as the agents run elsewhere. On a Mac the GPU's use is absent, because reading it needs root,
+which the gateway never asks for.
 
 ## Conversation
 

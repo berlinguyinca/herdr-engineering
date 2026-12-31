@@ -216,9 +216,10 @@ def _parse_size(s: str) -> int:
 
 class HostSampler:
     def __init__(self, agent_lookup: Callable[[int], str | None] = lambda pid: None,
-                 agent_binaries=DEFAULT_AGENT_BINARIES) -> None:
+                 agent_binaries=DEFAULT_AGENT_BINARIES, *, use_sudo: bool = True) -> None:
         self._agent_lookup = agent_lookup
         self._agent_binaries = tuple(agent_binaries)
+        self._use_sudo = use_sudo  # for the GPU's use on a Mac; off where a remote request starts the reading
         self._prev_cpu: tuple[int, int] | None = None
         self._prev_net: tuple[float, int, int] | None = None
         self._probe_lock = threading.Lock()
@@ -382,7 +383,7 @@ class HostSampler:
         if platform.system() == "Darwin":
             txt = self._try(["system_profiler", "SPDisplaysDataType", "-json"])
             gpus = parse_apple_gpu(txt) if txt else []
-            if gpus and self._try(["sudo", "-n", "true"]) is not None:
+            if gpus and self._use_sudo and self._try(["sudo", "-n", "true"]) is not None:
                 pm = self._try(["sudo", "-n", "powermetrics", "--samplers", "gpu_power",
                                 "-n", "1", "-i", "200"])
                 m = re.search(r"GPU (?:HW )?active residency:\s+([\d.]+)%", pm or "")

@@ -481,12 +481,13 @@ def samples(tmp_path, monkeypatch):
     """Count the real readings: each runs ``ps`` once. The sampler's ``sudo -n`` probe is refused, so no test uses sudo."""
     folder, runs = tmp_path / "host-bin", tmp_path / "ps-runs"
     folder.mkdir()
-    for name, script in (("ps", f'echo x >> {shlex.quote(str(runs))}\nexec {shutil.which("ps")} "$@"'), ("sudo", "exit 1")):
+    for name, script in (("ps", f'echo x >> {shlex.quote(str(runs))}\nexec {shutil.which("ps")} "$@"'), ("sudo", f"echo x >> {shlex.quote(str(tmp_path / 'sudo'))}\nexit 1")):
         (folder / name).write_text(f"#!/bin/sh\n{script}\n")
         (folder / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("HOME", str(tmp_path))
-    return lambda: len(runs.read_text().split()) if runs.exists() else 0
+    yield lambda: len(runs.read_text().split()) if runs.exists() else 0
+    assert not (tmp_path / "sudo").exists()  # a request from a device never tries for root
 
 
 def test_a_device_that_may_type_gets_every_number_and_a_watcher_no_processes(samples, tmp_path):
