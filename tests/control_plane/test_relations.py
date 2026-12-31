@@ -393,6 +393,22 @@ def test_a_run_outside_the_time_of_the_session_is_not_its_own(hours, linked):
     assert _ids(relations.related(repo, "ci", "7:1"), "agents") == ({"s"} if linked else set())
 
 
+def test_a_run_with_an_empty_forge_host_and_no_forge_url_keeps_its_session_link():
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/app", commit_sha="a" * 40)
+    repo.observe_ci_pipeline(
+        {
+            "repository": "github.com/org/app",
+            "forge_host": "",
+            "provider_repo_id": 7,
+            "run_number": 1,
+            "revision": "a" * 40,
+        }
+    )
+    assert _ids(relations.related(repo, "session", "s"), "ci") == {"7:1"}
+    assert _ids(relations.related(repo, "ci", "7:1"), "agents") == {"s"}
+
+
 def test_retained_runs_are_normalized_once_until_a_run_changes():
     repo, _ = _world()
     read, reads = repo.ci_reports, []
