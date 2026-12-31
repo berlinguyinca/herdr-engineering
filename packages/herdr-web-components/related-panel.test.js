@@ -35,3 +35,10 @@ test('more counts and the llm summary render; a session links to its LLM usage p
   assert.match(html, /href="#\/llm\/session\/herdr%3Ab%3Ae%3Ap">3 requests · 9 output tokens · 1 problems/);
   assert.doesNotMatch(renderRelated(answer({ relations: { llm: { requests: 1, tokens_out: 1, problems: 0 } } })), /href="#\/llm/);
 });
+
+test('unread review and pull request sources are named in words', () => {
+  const html = renderRelated(answer({ partial: ['reviews', 'pull_requests'] }));
+  assert.match(html, /reviews/);
+  assert.match(html, /pull requests/);
+  assert.doesNotMatch(html, /pull_requests/);
+});
