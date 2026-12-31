@@ -7,14 +7,13 @@ Status: code complete on branch `feat/wc001-s6-validation-rollout`; **nothing is
 2. Click a row. A mission row opens the existing mission page (`#/missions/<key>`); an agent that belongs to no confirmed mission opens its session (`#/herd/session/<id>`). One click.
 3. On a session page the **Work context** header (above the story) names the parent mission, its measured progress and the other agents of that mission. "Not linked to a mission" means the association could not be proven by ID, not that none exists.
 4. The **Terminal** button on the session page shows a copyable `herdr attach ...` command. The browser never opens or focuses a terminal.
-5. On **Projects** (`#/github/projects`), a PR card shows **Open in Herdr** only when exactly one mission recorded that exact repository and PR number. Otherwise the card has only its GitHub link.
+5. On **Projects** (`#/github/projects`), each card links to GitHub. No card shows **Open in Herdr**, because nothing supplies recorded references to the board today.
 
 ## Enable, disable, roll back
 - Capability name: `work_center_v1`, advertised in `GET /api/v1/health` `capabilities`.
 - Enable: set `control_plane.work_center.enabled: true` in the control-plane YAML and restart the control plane. Strict boolean `true` only (`"true"`, `1`, a missing key all mean off). Default is **off**.
 - Disable (rollback, no redeploy): set it to `false` or remove the block, restart the control plane. Open dashboards pick it up on the next page load (the probe runs once per load).
-- When off, the dashboard has exactly the pre-Work-Command-Center behaviour: no This week card (saved layouts ignore it), no Work context header, no Open in Herdr link, and the board does not read `/api/v1/mission-outcomes`. A failed or slow (over 3 s) capability probe also means off. Covered by `tests/playwright/work-center-e2e.test.mjs` and `work-center-real-server.test.mjs`.
-- The server-side additive `prs` field on `GET /api/v1/mission-outcomes` (WC-005b) is always present; with the flag off the dashboard does not read it and no other client depends on it.
+- When off, the dashboard has exactly the pre-Work-Command-Center behaviour: no This week card (saved layouts ignore it), no Work context header and no Open in Herdr link. A failed or slow (over 3 s) capability probe also means off. Covered by `tests/playwright/work-center-e2e.test.mjs` and `work-center-real-server.test.mjs`.
 - Code rollback: revert the WC-001 to WC-006 commits (all additive; no schema, route or table was removed or changed).
 - The flag does not change any permission: the same read endpoints, same credentials, no writes.
 
@@ -33,8 +32,7 @@ Status: code complete on branch `feat/wc001-s6-validation-rollout`; **nothing is
 
 ## Known gaps
 - Weekly history (G1): `GET /api/v1/work/weekly-events?since=&until=&limit=&after=` reads the in-memory event streams (same source and auth as `/api/v1/events`; 404 when the flag is off; max 31-day span, limit max 500). It cannot prove completeness: start events are written when the control plane first sees the work (not the true start), the durable Postgres sink is best-effort and not retried, and work that never ends has no finish event. So `coverage.complete` is always false here, Started/Finished stay "at least N (partial)", and the banner stays visible. Quota-paused history is not emitted by any Python code, so no paused_quota events exist yet.
-- Issue cards (G8): an ISSUE card shows Open in Herdr only when Pi's snapshot contract v4 explicitly links that exact repository+issue number to exactly one mission (`links: [{kind:'issue', ...}]`, served as `issue_refs` on `GET /api/v1/mission-outcomes`). Two missions carrying the same issue is ambiguous (no link). Titles and `Closes #N` text are never read. Until a Pi build that emits v4 links is deployed, every issue card still has only its GitHub link (see handoffs/G2.md, handoffs/G8.md).
-- PR links (G3): `GET /api/v1/mission-outcomes` now also returns top-level `pr_refs` ({mission key: [{repository, number}]}) for every listed mission, running included, so a PR recorded by a running mission verifies. The board reads refs on mount and re-reads them on its existing refresh cycle (5 s poll / live event / tab return), at most once per 30 s; no new timer. A PR still only verifies once Herdr has recorded it against the mission (a mission-reported PR record); nothing is guessed. Older servers without `pr_refs` fall back to ended missions only.
+- Issue and PR cards (G3, G8): the route that supplied the recorded issue and PR references was removed together with the other retired catalog reads, so a card has only its GitHub link.
 - Week time zone and first day (G4): the card has a Time zone select and a Week starts select (Monday default, Sunday, Saturday). Choices are stored per browser in localStorage key `herdr.overview.week.v1` (not per user or synced across devices; no server store was suitable, see handoffs/G4.md). Unknown zones fall back to the browser zone; unknown week starts to Monday; blocked storage means the choice lasts for the page only. Changing either re-reads the weekly history for the new window.
 - Terminal attach is copy-command only.
 - Saved Overview layouts place This week last (new cards append to a saved order) until the user moves it.

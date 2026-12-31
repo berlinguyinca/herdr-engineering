@@ -13,6 +13,7 @@ from dataclasses import asdict, fields, replace
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .console_storage import console_query
 from .decision_inbox import (
     DecisionDraft,
     DecisionInbox,
@@ -135,16 +136,15 @@ class DecisionService:
 
     def _run(self, operation, *args):
         source = self.repo._durable_history
-        if not callable(getattr(source, "_get_pool", None)):
+        if source is None:
             raise DurableHistoryUnavailable("decision storage unavailable")
 
-        async def execute():
-            pool = await source._get_pool()
-            async with pool.acquire(timeout=5) as conn, conn.transaction():
+        async def execute(conn):
+            async with conn.transaction():
                 return await operation(conn, *args)
 
         try:
-            return source.run(execute())
+            return console_query(source, execute)
         except (InboxError, KeyError):
             raise
         except Exception as exc:

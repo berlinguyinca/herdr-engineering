@@ -35,5 +35,25 @@ draft. Never accept this mapping from a worker or request body.
   This reader does not authorize restore, deletion or an unscheduled backup.
 
 The receipt table prevents repeated publication for a single escalation.
-Finding open issues across separate incidents and delivering to GitHub still
-require the authorized tracker integration.
+Migration 0075, which creates it, also adds the `watcher_settled_target` index.
+That index serves `WatcherGate.finish`, which reads the two latest settled
+attempts of a target to detect a repeated failure. The issue handoff does not
+use it.
+The next section covers open issues of earlier incidents. Delivering to GitHub
+still requires the authorized tracker integration.
+
+## Recurring incidents
+
+After migration 0078, a local pause release does not close an external issue.
+Before preparing a new draft, call `outstanding` with the current escalation
+and reviewed ownership map. The query matches repository, project, target,
+reason and failure code. A marker without a number requires reconciliation.
+A linked issue remains a blocker until an authorized tracker integration
+verifies closure and calls `confirm_closed` with the exact original escalation,
+repository and issue number. For a reopened incident, check the tracker again
+before delivery. An unrelated issue created outside this receipt system will
+only be found by that tracker check.
+
+The claim operation repeats the local check under the escalation lock.
+A second call for the same escalation never creates a second draft, even
+after closure. No tracker credentials are read by this module.

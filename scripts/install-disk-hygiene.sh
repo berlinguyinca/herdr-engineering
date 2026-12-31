@@ -3,10 +3,12 @@
 #   worktrees  hourly      herdr-eng disk-hygiene run --only worktrees   (finished worktrees + targets)
 #   docker     nightly     herdr-eng disk-hygiene run --only docker      (labelled test containers, unused anonymous volumes >24h)
 #   tmp        hourly      herdr-eng disk-hygiene run --only tmp         (old pytest run dirs, orphaned test postgres,
-#                                                                         abandoned stopped host-pg-* data dirs)
+#                                                                         abandoned stopped host-pg-* data dirs,
+#                                                                         idle basetemps under tmp.basetemp_roots)
 #   xcode      hourly      herdr-eng disk-hygiene run --only xcode       (idle DerivedData; macOS only)
 #   lowdisk    every 15 m  herdr-eng disk-hygiene run --only lowdisk     (below the free-space threshold, shut down
 #                                                                          unreferenced booted simulators; macOS only)
+#   ai-sync    daily 04:15 herdr-eng disk-hygiene run --only ai-sync     (old ~/.ai-sync-backups snapshots)
 # Linux: systemd user timers. macOS: launchd LaunchAgents. Re-running is idempotent.
 # Every job runs through ~/.local/share/herdr-engineering/bin/herdr-job-run (a copy of scripts/herdr-job-run),
 # which records a failed run and notifies, even when herdr-eng itself cannot start.
@@ -43,8 +45,8 @@ else
   HERDR_ENG="${HERDR_ENG:-herdr-eng}"  # only rendered, never run
 fi
 case "$(uname -s)" in
-  Darwin) JOBS="worktrees docker tmp xcode lowdisk" ;;
-  *) JOBS="worktrees docker tmp" ;;  # xcode and lowdisk are macOS-only jobs
+  Darwin) JOBS="worktrees docker tmp xcode lowdisk ai-sync" ;;
+  *) JOBS="worktrees docker tmp ai-sync" ;;  # xcode and lowdisk are macOS-only jobs
 esac
 
 write() { # path, content
@@ -58,7 +60,7 @@ linux() {
 Environment=\"$name=${!name//%/%%}\""
   done
   for job in $JOBS; do
-    case "$job" in worktrees) cal='*-*-* *:15:00' ;; docker) cal='*-*-* 03:30:00' ;; tmp) cal='*-*-* *:25:00' ;; esac
+    case "$job" in worktrees) cal='*-*-* *:15:00' ;; docker) cal='*-*-* 03:30:00' ;; tmp) cal='*-*-* *:25:00' ;; ai-sync) cal='*-*-* 04:15:00' ;; esac
     if [ "$ACTION" = uninstall ]; then
       systemctl --user disable --now "herdr-eng-disk-hygiene-$job.timer" 2>/dev/null || true
       rm -f "$dir/herdr-eng-disk-hygiene-$job.service" "$dir/herdr-eng-disk-hygiene-$job.timer"
@@ -116,6 +118,7 @@ macos() {
       xcode) schedule="<key>StartInterval</key><integer>3600</integer>" ;;
       lowdisk) schedule="<key>StartInterval</key><integer>900</integer>" ;;
       docker) schedule="<key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>" ;;
+      ai-sync) schedule="<key>StartCalendarInterval</key><dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>15</integer></dict>" ;;
     esac
     write "$plist" "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">

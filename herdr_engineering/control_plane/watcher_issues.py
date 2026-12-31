@@ -31,6 +31,59 @@ def _owner(row, owners: Owners) -> str | None:
     return repo
 
 
+async def outstanding(
+    conn: asyncpg.Connection, escalation: UUID, owners: Owners
+) -> dict[str, str | int | None] | None:
+    """Find the delivery to reconcile for a currently open, locally verified target."""
+    row = await conn.fetchrow(
+        "SELECT * FROM watcher_escalation WHERE escalation_id=$1 AND resolved_at IS NULL",
+        escalation,
+    )
+    if not row or not (repo := _owner(row, owners)):
+        return None
+    prior = await conn.fetchrow(
+        """SELECT r.escalation_id,r.marker,r.issue_number
+           FROM watcher_issue_receipt r JOIN watcher_escalation e USING(escalation_id)
+           WHERE lower(r.repository)=lower($1) AND r.confirmed_closed_at IS NULL
+             AND e.project=$2 AND e.target=$3 AND e.reason=$4
+             AND e.failure_code IS NOT DISTINCT FROM $5
+           ORDER BY r.claimed_at, r.escalation_id LIMIT 1""",
+        repo,
+        row["project"],
+        row["target"],
+        row["reason"],
+        row["failure_code"],
+    )
+    if not prior:
+        return None
+    return {
+        "repo": repo,
+        "escalation": str(prior["escalation_id"]),
+        "marker": str(prior["marker"]),
+        "number": prior["issue_number"],
+    }
+
+
+async def confirm_closed(
+    conn: asyncpg.Connection, escalation: UUID, repository: str, number: int
+) -> None:
+    """Record a closure verified by the trusted delivery adapter. Never infer it from a local release."""
+    if type(number) is not int or not 1 <= number < 2**63:
+        raise ValueError("invalid issue number")
+    if conn.is_in_transaction():
+        raise RuntimeError("closure receipts must commit independently")
+    found = await conn.fetchval(
+        """UPDATE watcher_issue_receipt SET confirmed_closed_at=coalesce(confirmed_closed_at,clock_timestamp())
+           WHERE escalation_id=$1 AND lower(repository)=lower($2) AND issue_number=$3
+           RETURNING true""",
+        escalation,
+        repository,
+        number,
+    )
+    if not found:
+        raise ValueError("no matching issue receipt")
+
+
 async def claim(
     conn: asyncpg.Connection, escalation: UUID, owners: Owners
 ) -> dict[str, str] | None:
@@ -43,6 +96,8 @@ async def claim(
             escalation,
         )
         if not row or not (repo := _owner(row, owners)):
+            return None
+        if await outstanding(conn, escalation, owners):
             return None
         marker = await conn.fetchval(
             """INSERT INTO watcher_issue_receipt(escalation_id,repository,marker)

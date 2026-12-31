@@ -18,10 +18,12 @@ import pytest
 
 from herdr_engineering.disk_hygiene import Policy, load_policy, run
 from herdr_engineering.machine_hygiene import (
+    DirEntry,
     ProcInfo,
     Sim,
     clear_poster_store,
     external_command_lines,
+    is_basetemp,
     parse_booted,
     parse_devices,
     parse_etime,
@@ -98,7 +100,7 @@ def test_new_job_config_fails_closed(cfg: dict) -> None:
 
 
 def test_run_only_selects_one_new_job_and_disabled_job_is_skipped() -> None:
-    out = run(Policy(tmp=False, xcode=False, lowdisk=False, worktrees=False, docker=False))
+    out = run(Policy(tmp=False, xcode=False, lowdisk=False, worktrees=False, docker=False, ai_sync=False))
     assert out["jobs"] == []
     out = run(Policy(worktrees=False, docker=False, tmp=False, xcode=False), only="lowdisk", dry_run=True)
     assert [j["job"] for j in out["jobs"]] == ["lowdisk"]
@@ -175,6 +177,220 @@ def test_pytest_dir_holding_a_git_repo_is_still_removed(temp_root: Path) -> None
     age(run_dir, 50 * HOUR)
     sweep_tmp(temp_roots=[temp_root], min_age_seconds=HOUR, pytest_keep=0, postgres=False, dry_run=False)
     assert not run_dir.exists()
+
+
+# --- pytest basetemps under configured roots ----------------------------------------------------
+
+def _run_pytest(basetemp: Path, *args: str) -> Path:
+    """A real nested pytest run writing its own basetemp."""
+    project = basetemp.parent.parent / f"proj-{basetemp.name}"
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "pytest.ini").write_text("[pytest]\n")
+    (project / "test_inner.py").write_text(
+        "def test_alpha(tmp_path): (tmp_path / 'f').write_text('x')\n"
+        "def test_v2(tmp_path): pass\n"
+        "def test_factory(tmp_path_factory): tmp_path_factory.mktemp('data')\n"
+        "def test_fails(tmp_path): assert False\n")
+    basetemp.parent.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           f"--basetemp={basetemp}", *args], cwd=project, env=env,
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 1, done.stdout + done.stderr  # exactly the one deliberate failure
+    return basetemp
+
+
+def _basetemp(path: Path, idle_hours: float = 30) -> Path:
+    """The plain layout pytest writes: numbered dirs plus absolute ``<name>current`` links."""
+    path.mkdir(parents=True)
+    for number in (0, 1):
+        tree(path / f"test_a{number}", "f.txt")
+    (path / "test_acurrent").symlink_to(path / "test_a1")
+    age(path, idle_hours * HOUR)
+    return path
+
+
+def _sweep_basetemps(*roots: Path, dry_run: bool = False) -> list[dict]:
+    out = sweep_tmp(temp_roots=[], min_age_seconds=6 * HOUR, pytest_keep=3, postgres=False,
+                    dry_run=dry_run, basetemp_roots=list(roots), basetemp_idle_seconds=24 * HOUR)
+    return out["basetemp"]
+
+
+def _actions(rows: list[dict]) -> dict[str, str]:
+    return {r["path"]: r.get("reason", r["action"]) for r in rows}
+
+
+@pytest.fixture
+def bt_root(tmp_path: Path) -> Path:
+    root = tmp_path.resolve() / "hpt"
+    (root / "tb").mkdir(parents=True)
+    return root
+
+
+@pytest.mark.parametrize("args", [(), ("-n", "2"), ("-o", "tmp_path_retention_policy=none"),
+                                  ("-o", "tmp_path_retention_policy=failed")],
+                         ids=["plain", "xdist", "retention-none", "retention-failed"])
+def test_real_pytest_basetemp_is_removed_once_idle(bt_root: Path, args: tuple[str, ...]) -> None:
+    basetemp = _run_pytest(bt_root / "tb" / "run", *args)
+    assert _sweep_basetemps(bt_root) == [{"path": str(basetemp), "action": "kept", "reason": "recent_activity"}]
+    age(basetemp, 30 * HOUR)
+    assert _sweep_basetemps(bt_root, dry_run=True) == [{"path": str(basetemp), "action": "would_remove"}]
+    assert basetemp.exists()
+    assert _sweep_basetemps(bt_root) == [{"path": str(basetemp), "action": "removed"}]
+    assert not basetemp.exists() and (bt_root / "tb").is_dir()
+
+
+def _entry(name: str, *, link: str = "", is_dir: bool = False) -> DirEntry:
+    return DirEntry(name, is_dir=is_dir, link=link)
+
+
+def _dirs(*names: str) -> list[DirEntry]:
+    return [_entry(n, is_dir=True) for n in names]
+
+
+@pytest.mark.parametrize(("entries", "expected"), [
+    (_dirs("popen-gw0", "popen-gw12"), True),
+    ([*_dirs("t0"), _entry("tcurrent", link="/b/t0")], True),
+    ([*_dirs("t_v20"), _entry("t_v2current", link="/b/t_v20")], True),
+    ([*_dirs("t0"), _entry("tcurrent", link="/b/t0"), _entry("gonecurrent", link="/b/gone0")], True),
+    ([], False),
+    (_dirs("t0", "t1"), False),  # no current link: could be anyone's numbered dirs
+    ([*_dirs("popen-gw0", "logs")], False),
+    ([*_dirs("t0"), _entry("tcurrent", link="/b/t0"), _entry("run.log")], False),
+    ([*_dirs("t0"), _entry("tcurrent", link="/b/t0"), _entry(".git", is_dir=True)], False),
+    ([*_dirs("t0"), _entry("tcurrent", link="/b/t0"), _entry("notes", is_dir=True)], False),
+    ([*_dirs("t0"), _entry("tcurrent", link="/elsewhere/t0")], False),
+    ([*_dirs("t0"), _entry("tcurrent", link="t0")], False),  # pytest writes absolute targets
+    ([*_dirs("t0"), _entry("latest", link="/b/t0")], False),
+    ([*_dirs("t0", "u0"), _entry("tcurrent", link="/b/u0")], False),
+    ([*_dirs("t0"), _entry("current", link="/b/t0")], False),
+    ([_entry("tcurrent", link="/b/t0")], False),
+    ([_entry("popen-gw0", link="/b/popen-gw1")], False),
+])
+def test_basetemp_recognition(entries: list[DirEntry], expected: bool) -> None:
+    assert is_basetemp("/b", entries) is expected
+
+
+def test_parent_keeps_scripts_and_logs_while_the_idle_basetemp_goes(bt_root: Path) -> None:
+    idle = _basetemp(bt_root / "tb" / "acct" / "c2")
+    young = _basetemp(bt_root / "tb" / "acct" / "new", idle_hours=1)
+    kept = [bt_root / "tb" / "ed.py", bt_root / "tb" / "acct" / "ci.log"]
+    for f in kept:
+        f.write_text("data")
+    age(bt_root / "tb" / "ed.py", 90 * DAY)
+    rows = _sweep_basetemps(bt_root)
+    assert _actions(rows) == {str(idle): "removed", str(young): "recent_activity"}
+    assert not idle.exists() and young.exists() and all(f.exists() for f in kept)
+
+
+@pytest.mark.parametrize("extra", ["run.log", "script.py", ".git", "checkout/.git/HEAD"])
+def test_basetemp_with_foreign_content_is_kept(bt_root: Path, extra: str) -> None:
+    mixed = _basetemp(bt_root / "tb" / "mixed")
+    tree(mixed, extra)
+    age(mixed, 30 * HOUR)
+    assert _sweep_basetemps(bt_root) == []
+    assert (mixed / extra).exists() and (mixed / "test_a0").exists()
+
+
+@pytest.mark.parametrize("marker", ["dir", "file"])
+def test_a_git_checkout_is_never_entered(bt_root: Path, marker: str) -> None:
+    checkout = bt_root / "main-1"
+    inside = _basetemp(checkout / "tb")
+    if marker == "dir":
+        (checkout / ".git").mkdir()
+    else:
+        (checkout / ".git").write_text("gitdir: elsewhere\n")
+    assert _sweep_basetemps(bt_root) == [] and inside.exists()
+
+
+def test_symlinks_are_never_followed(bt_root: Path, tmp_path: Path) -> None:
+    outside = _basetemp(tmp_path.resolve() / "outside" / "run")
+    (bt_root / "tb" / "link-to-basetemp").symlink_to(outside)
+    (bt_root / "tb" / "link-to-parent").symlink_to(outside.parent)
+    assert _sweep_basetemps(bt_root) == [] and (outside / "test_a0" / "f.txt").exists()
+
+
+def test_a_configured_root_is_never_removed(bt_root: Path) -> None:
+    root = _basetemp(bt_root / "tb" / "run")
+    assert _sweep_basetemps(root) == []
+    assert _sweep_basetemps(bt_root, root) == [] and root.exists()
+
+
+def test_discovery_stops_at_a_bounded_depth(bt_root: Path) -> None:
+    near = _basetemp(bt_root / "a" / "b" / "c" / "run")
+    deep = _basetemp(bt_root / "d" / "e" / "f" / "g" / "run")
+    assert _actions(_sweep_basetemps(bt_root)) == {str(near): "removed"}
+    assert deep.exists()
+
+
+def test_overlapping_roots_report_a_basetemp_once(bt_root: Path) -> None:
+    run_dir = _basetemp(bt_root / "tb" / "run")
+    assert _sweep_basetemps(bt_root, bt_root / "tb", dry_run=True) == [
+        {"path": str(run_dir), "action": "would_remove"}]
+
+
+def test_missing_basetemp_root_is_a_no_op(tmp_path: Path) -> None:
+    assert _sweep_basetemps(tmp_path / "absent") == []
+
+
+@pytest.mark.parametrize("how", ["argv", "cwd"])
+def test_basetemp_in_use_by_a_process_is_kept(bt_root: Path, how: str) -> None:
+    held = _basetemp(bt_root / "tb" / "held")
+    free = _basetemp(bt_root / "tb" / "free")
+    command = [sys.executable, "-c", "import time; time.sleep(60)"]
+    holder = (subprocess.Popen([*command, f"--basetemp={held}"]) if how == "argv"
+              else subprocess.Popen(command, cwd=held / "test_a0"))
+    try:
+        time.sleep(0.3)
+        rows = _sweep_basetemps(bt_root)
+    finally:
+        holder.kill()
+        holder.wait()
+    assert _actions(rows) == {str(held): "in_use", str(free): "removed"}
+    assert (held / "test_a0" / "f.txt").exists() and not free.exists()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.parametrize("stuck", ["test_a0", "test_a1"], ids=["older-run", "current-target"])
+def test_partly_removed_basetemp_is_finished_by_a_later_run(bt_root: Path, stuck: str) -> None:
+    """A real removal that fails half way (a read-only directory) leaves a tree still recognised."""
+    basetemp = _basetemp(bt_root / "tb" / "run")
+    locked = tree(basetemp / stuck / "locked", "f.txt")
+    age(basetemp, 30 * HOUR)
+    locked.chmod(0o500)
+    try:
+        [row] = _sweep_basetemps(bt_root)
+    finally:
+        locked.chmod(0o700)
+    assert row["action"] == "kept" and row["reason"].startswith("error:") and basetemp.exists()
+    age(basetemp, 30 * HOUR)
+    assert _sweep_basetemps(bt_root) == [{"path": str(basetemp), "action": "removed"}]
+    assert not basetemp.exists()
+
+
+def test_basetemp_config_defaults_to_nothing() -> None:
+    p = load_policy({})
+    assert p.tmp_basetemp_roots == () and p.tmp_basetemp_idle_hours == 24
+    out = sweep_tmp(temp_roots=[], min_age_seconds=0, pytest_keep=3, postgres=False, dry_run=False)
+    assert out["basetemp"] == [] and out["removed"] == 0
+
+
+def test_basetemp_config_reaches_the_tmp_job(bt_root: Path) -> None:
+    run_dir = _basetemp(bt_root / "tb" / "run", idle_hours=3)
+    policy = load_policy({"tmp": {"basetemp_roots": [str(bt_root)], "basetemp_idle_hours": 2,
+                                  "postgres": False, "pytest_keep": 100000}})
+    [job] = run(policy, only="tmp", dry_run=True)["jobs"]
+    assert job["basetemp"] == [{"path": str(run_dir), "action": "would_remove"}]
+    assert run_dir.exists()
+
+
+@pytest.mark.parametrize("tmp_cfg", [{"basetemp_roots": "/x"}, {"basetemp_roots": ["rel/tb"]},
+                                     {"basetemp_roots": [""]}, {"basetemp_roots": [3]},
+                                     {"basetemp_idle_hours": -1}, {"basetemp_idle_hours": "24"},
+                                     {"basetemp_idle_hours": float("nan")}, {"basetemp_root": []}])
+def test_basetemp_config_fails_closed(tmp_cfg: dict) -> None:
+    p = load_policy({"tmp": tmp_cfg})
+    assert p.config_error and not p.tmp
 
 
 # --- orphaned postgres: pure decision ----------------------------------------------------------

@@ -157,7 +157,7 @@ def _identities(record, *, inventory=None):
     if record.get("repository_identity_conflict"):
         return {None}
     host = _origin(record.get("forge_host"))
-    if record.get("forge_host") is not None and not host:
+    if record.get("forge_host") not in (None, "") and not host:
         return {None}
     fields = ("repository_id", "forge_url", "repository_url", "repo_url", "clone_url", "repository")
     # Resolve the origin before interpreting any relative web link. A nested
@@ -409,7 +409,7 @@ def annotate_ci(view, repo, *, repository_languages=None):
             if linked_commit and linked_commit.group(1).lower() != _commit(row):
                 row["commit_identity_conflict"] = True
             advertised = row.get("forge_host")
-            host_conflict = advertised is not None and (not isinstance(advertised, str) or
+            host_conflict = advertised not in (None, "") and (not isinstance(advertised, str) or
                 _anchored_origin(advertised,identity) != (identity or "").split("/",1)[0])
             if identity and (host_conflict or (row_identities and row_identities != {identity})):
                 row["repository_identity_conflict"] = True

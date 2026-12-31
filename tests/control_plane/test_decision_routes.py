@@ -151,6 +151,73 @@ def test_scheduled_batch_wakes_the_existing_authenticated_stream_once(decisions)
         assert b"DecisionInboxChanged" in data and b"internal-only" not in data
 
 
+@pytest.mark.parametrize("checkpoints", [False, True])
+def test_the_server_delivers_scheduled_hints_with_either_storage(database, checkpoints):
+    from datetime import UTC, datetime, timedelta
+
+    from herdr_engineering.control_plane.decision_routes import schedule_from
+
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    source = PostgresSource(
+        dsn=f"postgresql://t@/postgres?host={socket}", use_checkpoints=checkpoints
+    )
+    repo = ControlPlaneRepo()
+    load_into(repo, source)
+    assert isinstance(repo._durable_history, PostgresSource) is not checkpoints
+    now = datetime.now(UTC)
+    server = ControlPlaneServer(
+        repo,
+        api_keys={secrets.token_hex(32): "operator"},
+        port=0,
+        decision_schedule=schedule_from(
+            {"times": [(now + timedelta(minutes=n)).strftime("%H:%M") for n in range(3)]}
+        ),
+    )
+    hinted = threading.Event()
+    server.decisions.notify = lambda event: hinted.set()
+    server.decisions.submit(draft(), source_ref="before-start")
+    assert not hinted.is_set()
+    thread = threading.Thread(target=server.serve, daemon=True)
+    thread.start()
+    try:
+        assert hinted.wait(10)
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        source.close()
+
+
+@pytest.mark.parametrize("checkpoints", [False, True])
+def test_a_decision_request_after_the_storage_closed_fails_at_once(database, checkpoints):
+    from herdr_engineering.control_plane.decision_routes import DecisionService
+    from herdr_engineering.control_plane.projection_history import DurableHistoryUnavailable
+
+    _, conn, run = database
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+    source = PostgresSource(
+        dsn=f"postgresql://t@/postgres?host={socket}", use_checkpoints=checkpoints
+    )
+    repo = ControlPlaneRepo()
+    load_into(repo, source)
+    service = DecisionService(repo, lambda event: None)
+    assert service.read("count") == {"count": 0}
+    source.close()
+    raised = []
+
+    def read():
+        try:
+            service.read("count")
+        except DurableHistoryUnavailable as error:
+            raised.append(error)
+
+    # A request against a stopped loop waits forever, so watch it from outside.
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert not reader.is_alive() and len(raised) == 1
+
+
 def test_expired_confirmation_cannot_resolve(decisions):
     server, call, conn, run = decisions
     key = server.decisions.submit(draft(), source_ref="1")
