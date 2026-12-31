@@ -171,6 +171,15 @@ class WatcherGate:
             )
             return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
+    async def expired(self, attempt_id: UUID) -> bool:
+        """Whether the attempt outlived its window, as opposed to losing its approval."""
+        return bool(
+            await self.conn.fetchval(
+                "SELECT clock_timestamp()>=expires_at FROM watcher_attempt WHERE attempt_id=$1",
+                attempt_id,
+            )
+        )
+
     async def reserve(self, rule: Envelope, operation_id: str) -> Admission:
         result = await self._reserve(rule, operation_id)
         if result.admitted or result.escalated:

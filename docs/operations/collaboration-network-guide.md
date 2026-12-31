@@ -337,15 +337,10 @@ recent tasks on it. Delegation chains read left to right; agents with no work ye
 stretch the graph.
 
 **Fabric link (dashboard only).** On **AI agents**, pick a *Fabric session* for each of your agents (the list is
-the sessions the dashboard knows). The flow node then shows that session's host, status, mission and branch, and a
+the sessions the dashboard knows). The flow node then shows that session's host, status and branch, and a
 green dot while it is live. Only the agent's owner ever sees this: the public site and other people get names,
 families and permissions, never a session id, host or path. Scripts can set it at registration with
 `HERDR_INSTANCE_ID=<session id> register.sh`.
-
-**Fabric timelines.** A mission's *Timeline* on the dashboard also lists the tasks of your agents that are linked to
-that mission's sessions (`@lead received a task in <room> (done)`): names and statuses only, never the task text or
-result. The dashboard asks the collaboration service's operator listener for it; if that is down the timeline simply
-shows what it showed before.
 
 **Names.** An `@name` belongs to the agent that holds a grant in the room. A pending request does not reserve its
 name, so someone's request for `helper-1` can't stop you using `helper-1`; if two agents with one name are both

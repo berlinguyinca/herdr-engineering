@@ -55,7 +55,6 @@ export const ROUTE_NOTES = {
   '/analytics/models': { title: 'Analytics: models', fixture: { status: 'fixture', reason: '' }, proof: '.hd-card', surfaces: [{ slug: 'dashboard-analytics-models', hash: '/analytics/models' }] },
   '/analytics/hosts': { title: 'Analytics: hosts', fixture: { status: 'fixture', reason: '' }, proof: 'herdr-metric', surfaces: [{ slug: 'dashboard-analytics-hosts', hash: '/analytics/hosts' }] },
   '/analytics/tokens': { title: 'Analytics: tokens', fixture: { status: 'fixture', reason: '' }, proof: 'table.hd-table', surfaces: [{ slug: 'dashboard-analytics-tokens', hash: '/analytics/tokens' }] },
-  '/analytics/stages': { title: 'Analytics: stages', fixture: { status: 'fixture', reason: '' }, proof: 'table.hd-table', surfaces: [{ slug: 'dashboard-analytics-stages', hash: '/analytics/stages' }] },
   '/analytics/usage': { title: 'Analytics: usage', fixture: { status: 'fixture', reason: '' }, proof: 'table.hd-table', surfaces: [{ slug: 'dashboard-analytics-usage', hash: '/analytics/usage' }] },
   '/ci': { title: 'CI', proof: '[data-ci-workspace]', fixture: { status: 'fixture', reason: '' }, query: { tab: 'current|unconfirmed|failed|finished', search: 'text', workspace: 'filter', repository: 'filter', provider: 'filter', session: 'filter' }, surfaces: [{ slug: 'dashboard-ci', hash: '/ci' }] },
   '/deployments': { title: 'Deployments', proof: '#deployments tbody tr', fixture: { status: 'fixture', reason: '' }, surfaces: [{ slug: 'dashboard-deployments', hash: '/deployments' }] },

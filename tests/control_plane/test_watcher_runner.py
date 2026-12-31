@@ -188,7 +188,8 @@ def test_an_unverifiable_authority_cancels_pending_work(database, fault):
     run(exercise())
 
 
-def test_cancelling_during_settlement_still_records_the_completed_operation(database):
+@pytest.mark.parametrize("cancellations", [1, 2])
+def test_cancelling_settlement_once_waits_and_twice_abandons_it(database, cancellations):
     _, conn, run = database
     rule = approved(database)
     gate = WatcherGate(conn)
@@ -214,10 +215,16 @@ def test_cancelling_during_settlement_still_records_the_completed_operation(data
                 task.cancel()
                 await asyncio.sleep(0.1)
                 assert not task.done()
+                if cancellations == 2:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(asyncio.shield(task), 2)
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 4)
             row = await watch.fetchrow("SELECT failure_code, finished_at FROM watcher_attempt")
-            assert row["finished_at"] and row["failure_code"] is None
+            assert bool(row["finished_at"]) is (cancellations == 1)
+            assert row["failure_code"] is None
+            assert await conn.fetchval("SELECT 1") == 1
         finally:
             await other.close()
             await watch.close()
@@ -236,3 +243,33 @@ def test_an_interruption_between_two_equal_failures_does_not_reset_the_streak(
         held = run(gate.reserve(rule, key))
         run(gate.finish(held.attempt_id, failure_code=code))
     assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"
+
+
+def test_work_that_outlives_its_window_counts_as_a_failure_of_the_target(database):
+    _, conn, run = database
+    rule = approved(database)
+    gate = WatcherGate(conn)
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+
+    async def hang(key):
+        clock = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+
+        async def perform(current, attempt):
+            # The shortest window is a minute, so end this one early.
+            await clock.execute(
+                "UPDATE watcher_attempt SET expires_at=clock_timestamp() WHERE attempt_id=$1",
+                attempt,
+            )
+            await asyncio.sleep(30)
+            return Outcome.SUCCEEDED
+
+        try:
+            return await asyncio.wait_for(supervise(gate, key, lambda: rule, perform), 5)
+        finally:
+            await clock.close()
+
+    for key in ("one", "two"):
+        assert run(hang(key)).outcome == Outcome.EXPIRED
+    assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"
+    [settled] = run(watcher_digest(conn))["settlements"]
+    assert settled["failed"] == 2 and "interrupted" not in settled

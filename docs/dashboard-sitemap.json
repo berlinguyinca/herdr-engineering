@@ -1,7 +1,7 @@
 {
   "generatedFrom": "packages/app.js + tests/playwright/dashboard-routes.mjs",
-  "routeCount": 51,
-  "surfaceCount": 63,
+  "routeCount": 50,
+  "surfaceCount": 62,
   "navGroups": [
     "Monitor",
     "Agents",
@@ -1526,34 +1526,6 @@
         {
           "slug": "dashboard-analytics-tokens",
           "hash": "/analytics/tokens"
-        }
-      ]
-    },
-    {
-      "route": "/analytics/stages",
-      "hash": "#/analytics/stages",
-      "title": "Analytics: stages",
-      "view": "viewAnalytics",
-      "nav": {
-        "group": "Fabric",
-        "label": "Usage",
-        "entry": "/llm",
-        "listedInSidebar": false,
-        "capability": null
-      },
-      "sectionTabs": null,
-      "params": {},
-      "query": {},
-      "subviews": [],
-      "fixture": {
-        "status": "fixture",
-        "reason": ""
-      },
-      "proof": "table.hd-table",
-      "surfaces": [
-        {
-          "slug": "dashboard-analytics-stages",
-          "hash": "/analytics/stages"
         }
       ]
     },

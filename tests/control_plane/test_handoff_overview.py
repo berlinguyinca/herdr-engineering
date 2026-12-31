@@ -1,7 +1,11 @@
 import json
 import time
 
-from herdr_engineering.control_plane.handoffs import HandoffRegistry, OVERVIEW_ATTENTION, OVERVIEW_WORKSPACES
+from herdr_engineering.control_plane.handoffs import (
+    OVERVIEW_ATTENTION,
+    OVERVIEW_WORKSPACES,
+    HandoffRegistry,
+)
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 NOW = "2026-10-30T12:00:00+00:00"
@@ -26,8 +30,8 @@ def test_overview_groups_by_workspace_and_surfaces_only_what_needs_a_human():
     make(reg, "a1", src="s-app")
     make(reg, "a2", src="s-app")
     make(reg, "l1", src="s-lib")
-    mission = repo.create_mission("Docs push")
-    make(reg, "m1", mission_id=mission["mission_id"] if isinstance(mission, dict) else mission)
+    repo.upsert_session("docs",workspace_name="Docs push",workspace_id="docs")
+    make(reg, "m1",src="docs")
     make(reg, "n1")
     clock[0] = NOW
     reg.transition("a2", "claimed", {"id": "x"})
@@ -160,3 +164,22 @@ def test_tree_for_one_session_is_bounded_to_that_sessions_handoffs():
     assert len(full["edges"]) == 3
     assert {e["handoff_id"] for e in mine["edges"]} == {"mine-out", "mine-in"}
     assert reg.tree(session_id="nobody")["edges"] == []
+
+
+def test_reused_agent_handle_never_collapses_distinct_session_edges():
+    repo, reg = registry([NOW])
+    for i, sid in enumerate(("a", "b", " b ", None)):
+        make(reg, f"h{i}", src=sid, dst=f"other-{i}", source_agent_id="same-agent")
+    for reader in (reg, HandoffRegistry(repo)):
+        graph = reader.tree()
+        nodes = {row["id"]: row for row in graph["nodes"]}
+        assert {edge["handoff_id"]: nodes[edge["from"]]["session_id"] for edge in graph["edges"]} == {
+            "h0": "a", "h1": "b", "h2": " b ", "h3": None
+        }
+
+
+def test_workspace_fallback_is_explicit_and_cannot_come_from_a_title():
+    repo,reg=registry([NOW])
+    repo.upsert_session("local",workspace_id="ws",workspace_name="Docs")
+    make(reg,"work",src="local")
+    assert reg.overview()["workspaces"][0]["workspace"]=="Docs"

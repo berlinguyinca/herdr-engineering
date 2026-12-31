@@ -98,7 +98,7 @@ def _post(base_url, path, body=None, key=None):
 @pytest.mark.parametrize(
     "method,path",
     [
-        ("GET", "/api/v1/missions"),
+        ("GET", "/api/v1/sessions"),
         ("GET", "/"),
         ("GET", "/api/v1/events?entity_type=x&entity_id=y"),
         ("POST", "/api/v1/ingest"),
@@ -131,7 +131,7 @@ def test_health_without_key_is_liveness_only(server):
 
 def test_wrong_key_is_401(server):
     base_url, _ = server
-    status, parsed, _ = _get(base_url, "/api/v1/missions",
+    status, parsed, _ = _get(base_url, "/api/v1/sessions",
                              key="viewer-keyX")
     assert status == 401
     assert parsed == {"error": "unauthorized"}
@@ -141,12 +141,12 @@ def test_wrong_key_is_401(server):
 # (2) viewer: reads yes, writes no (403 read-only)
 # ---------------------------------------------------------------------------
 
-def test_viewer_can_list_missions(server):
+def test_viewer_can_list_sessions(server):
     base_url, repo = server
-    repo.upsert_mission("M-VIEW", title="t")
-    status, parsed, _ = _get(base_url, "/api/v1/missions", key="viewer-key")
+    repo.upsert_session("M-VIEW", agent_role="t")
+    status, parsed, _ = _get(base_url, "/api/v1/sessions", key="viewer-key")
     assert status == 200
-    assert any(m["mission_id"] == "M-VIEW" for m in parsed["missions"])
+    assert any(m["session_id"] == "M-VIEW" for m in parsed["sessions"])
 
 
 def test_viewer_ingest_is_read_only(server):
@@ -173,11 +173,11 @@ def test_viewer_session_action_is_read_only(server):
 # (3) ingest key: ingest yes, everything else operator-gated -> 403
 # ---------------------------------------------------------------------------
 
-def test_ingest_key_can_read_missions(server):
+def test_ingest_key_can_read_sessions(server):
     base_url, _ = server
-    status, parsed, _ = _get(base_url, "/api/v1/missions", key="ingest-key")
+    status, parsed, _ = _get(base_url, "/api/v1/sessions", key="ingest-key")
     assert status == 200
-    assert isinstance(parsed, dict) and "missions" in parsed
+    assert isinstance(parsed, dict) and "sessions" in parsed
 
 
 def test_ingest_key_can_ingest(server):
@@ -290,7 +290,7 @@ def test_ingest_namespaced_mission_id_rejected(server):
 # ---------------------------------------------------------------------------
 
 def test_pi_session_does_not_attach_to_herdr_mission(server):
-    base_url, _ = server
+    base_url, repo = server
     status, _, _ = _post(base_url, "/api/v1/ingest", key="ingest-key", body={
         "entity_type": "mission", "entity_id": "MSN-1",
         "event_type": "start", "payload": {"title": "m1"},
@@ -303,10 +303,7 @@ def test_pi_session_does_not_attach_to_herdr_mission(server):
         "source": "pi",
     })
     assert status == 200
-    status, parsed, _ = _get(base_url, "/api/v1/missions/MSN-1",
-                             key="viewer-key")
-    assert status == 200
-    assert parsed["sessions"] == []
+    assert repo.get_mission("MSN-1")["sessions"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -366,38 +363,38 @@ def test_ingested_secret_payload_redacted_on_activity_and_events(server):
 
 
 # ---------------------------------------------------------------------------
-# (9) mission titles carrying secrets are redacted at the ingest boundary.
+# (9) session summarys carrying secrets are redacted at the ingest boundary.
 # The ingest route runs ``redact_payload`` on the whole envelope before
-# storing, so a secret-shaped mission title never reaches the repo and the
-# mission record + mission event stream both expose the redacted form.
+# storing, so a secret-shaped session summary never reaches the repo and the
+# session record + session event stream both expose the redacted form.
 # ---------------------------------------------------------------------------
 
-def test_mission_title_secret_round_trip(server):
+def test_session_summary_secret_round_trip(server):
     base_url, _ = server
     status, _, _ = _post(base_url, "/api/v1/ingest", key="ingest-key", body={
-        "entity_type": "mission", "entity_id": "M1",
-        "event_type": "mission.started",
-        "payload": {"title": "deploy sk-live-xyz", "stage": "planning"},
+        "entity_type": "session", "entity_id": "M1",
+        "event_type": "session.started",
+        "payload": {"summary": "deploy sk-live-xyz", "stage": "planning"},
     })
     assert status == 200
 
-    # The mission record must be redacted at the ingest boundary.
-    status, parsed, raw = _get(base_url, "/api/v1/missions/M1",
+    # The session record must be redacted at the ingest boundary.
+    status, parsed, raw = _get(base_url, "/api/v1/sessions/M1",
                                key="viewer-key")
     assert status == 200
-    assert parsed["title"] == "deploy [REDACTED]"
+    assert parsed["summary"] == "deploy [REDACTED]"
     raw_text = raw.decode()
     assert "sk-live-xyz" not in raw_text
     assert "sk-live" not in raw_text
 
-    # The mission event stream must be redacted too.
+    # The session event stream must be redacted too.
     status, parsed, raw = _get(
-        base_url, "/api/v1/events?entity_type=mission&entity_id=M1",
+        base_url, "/api/v1/events?entity_type=session&entity_id=M1",
         key="viewer-key")
     assert status == 200
     events = parsed["events"]
     assert len(events) == 1
-    assert events[0]["payload"]["title"] == "deploy [REDACTED]"
+    assert events[0]["payload"]["summary"] == "deploy [REDACTED]"
     raw_text = raw.decode()
     assert "sk-live-xyz" not in raw_text
     assert "sk-live" not in raw_text
@@ -445,22 +442,22 @@ def test_events_stream_redacts_shared_references_without_mutating_source(server,
 # escaping) -- XSS is a UI concern handled by esc() in packages/app.js.
 # ---------------------------------------------------------------------------
 
-def test_mission_title_raw_html_returned_as_json(server):
+def test_session_summary_raw_html_returned_as_json(server):
     base_url, repo = server
-    repo.upsert_mission("M-HTML", title="<script>alert(1)</script>")
-    status, parsed, _ = _get(base_url, "/api/v1/missions/M-HTML",
+    repo.upsert_session("M-HTML", summary="<script>alert(1)</script>")
+    status, parsed, _ = _get(base_url, "/api/v1/sessions/M-HTML",
                              key="viewer-key")
     assert status == 200
-    assert parsed["title"] == "<script>alert(1)</script>"
+    assert parsed["summary"] == "<script>alert(1)</script>"
     # The wire content type is JSON, not HTML -- the client (esc()) is
     # responsible for safe rendering.
     resp = urllib.request.urlopen(
         urllib.request.Request(
-            f"{base_url}/api/v1/missions/M-HTML",
+            f"{base_url}/api/v1/sessions/M-HTML",
             headers={"X-API-Key": "viewer-key"},
         ),
         timeout=5,
     )
     assert resp.headers.get("Content-Type") == "application/json"
     body = json.loads(resp.read().decode())
-    assert body["title"] == "<script>alert(1)</script>"
+    assert body["summary"] == "<script>alert(1)</script>"

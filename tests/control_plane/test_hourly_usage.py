@@ -161,6 +161,9 @@ def test_database_matches_the_in_memory_breakdowns_before_and_after_retention(us
     for _ in range(2):
         assert repo.token_analytics() == reference.token_analytics()
         assert repo.usage_analytics("M") == reference.usage_analytics("M")
+        for session in ("s0", "s1"):
+            assert repo.usage_analytics(session_id=session) == reference.usage_analytics(session_id=session)
+        assert repo.usage_analytics(session_id="s1")["tokens"]["total"]["input_tokens"] == 4
         sweep_token_usage(repo, raw_retention_days=4)
 
 
