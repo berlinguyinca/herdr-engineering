@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
 import asyncpg
 import pytest
@@ -66,3 +67,18 @@ def test_unknown_owner_or_closed_escalation_never_authorizes_publication(databas
     assert run(claim(conn, escalation, {"pi-launcher": ("other", "berlinguyinca/agar")})) is None
     run(conn.execute("UPDATE watcher_escalation SET resolved_at=clock_timestamp()"))
     assert run(claim(conn, escalation, OWNER)) is None
+
+
+def test_draft_names_interruptions_apart_from_target_failures(database):
+    from herdr_engineering.control_plane.watcher_issues import claim
+
+    _, conn, run = database
+    rule = replace(approved(database), limit=9)
+    gate = WatcherGate(conn)
+    for n, code in enumerate(("revoked", "cancelled", "error", "error")):
+        held = run(gate.reserve(rule, f"operation-{n}"))
+        run(gate.finish(held.attempt_id, failure_code=code))
+    escalation = run(conn.fetchval("SELECT escalation_id FROM watcher_escalation"))
+    body = run(claim(conn, escalation, OWNER))["body"]
+    states = [line.rsplit("  ", 1)[1] for line in body.splitlines() if line.startswith("- ")]
+    assert states == ["failed", "failed", "interrupted", "interrupted"]

@@ -64,7 +64,10 @@ The supervisor checks the approved class and generation before dispatch, every
 Revocation, an unreadable policy or an unavailable gate cancels pending work.
 Cleanup finishes before settlement. Cancellation and revocation still consume the
 reservation and appear as interruptions in the digest. They do not count as
-repeated target failures. An uncertain settlement requires operator reconciliation.
+repeated target failures, and they do not reset a streak of equal failures. Only
+the supervisor records an interruption: an operation that returns one, or cancels
+itself, settles as an error. A caller cancelled during settlement waits for the
+receipt. A second cancellation abandons it. An uncertain settlement requires operator reconciliation.
 
 This boundary does not undo a completed external action. Do not register detached
 processes, blocking callbacks or remote jobs without a verified cancellation path.
