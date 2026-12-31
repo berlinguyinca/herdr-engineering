@@ -103,6 +103,91 @@ def test_recurring_incident_does_not_duplicate_a_pending_or_open_issue(database,
     assert run(issues.claim(conn, latest, OWNER)) is None
 
 
+def recur(database, **changed):
+    """Release the open pause and record the next one, with the given columns changed."""
+    _, conn, run = database
+    run(conn.execute("UPDATE watcher_escalation SET resolved_at=clock_timestamp()"))
+    row = dict(run(conn.fetchrow("SELECT * FROM watcher_escalation"))) | changed
+    return run(
+        conn.fetchval(
+            """INSERT INTO watcher_escalation(escalation_id,target,agent,project,reason,failure_code)
+            VALUES ($1,$2,$3,$4,$5,$6) RETURNING escalation_id""",
+            uuid4(),
+            *(row[name] for name in ("target", "agent", "project", "reason", "failure_code")),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"failure_code": "another-diagnostic"},
+        {"reason": "cap_exhausted", "failure_code": None},
+        {"target": "other-service"},
+    ],
+)
+def test_a_different_incident_is_not_blocked_by_an_open_receipt(database, changed):
+    from herdr_engineering.control_plane.watcher_issues import claim, outstanding
+
+    _, conn, run = database
+    owners = OWNER | {"other-service": OWNER["pi-launcher"]}
+    assert run(claim(conn, paused(database), owners))
+    latest = recur(database, **changed)
+    assert run(outstanding(conn, latest, owners)) is None
+    assert run(claim(conn, latest, owners))
+
+
+def test_a_repeated_cap_pause_without_a_failure_code_is_blocked(database):
+    from herdr_engineering.control_plane.watcher_issues import claim, outstanding
+
+    _, conn, run = database
+    draft = draft_after(database, 1, limit=1)
+    latest = recur(database)
+    assert run(conn.fetchval("SELECT bool_and(failure_code IS NULL) FROM watcher_escalation"))
+    assert run(outstanding(conn, latest, OWNER))["marker"] in draft["body"]
+    assert run(claim(conn, latest, OWNER)) is None
+
+
+def test_a_receipt_survives_a_change_of_case_in_the_owner_map(database):
+    from herdr_engineering.control_plane import watcher_issues as issues
+
+    _, conn, run = database
+    previous = paused(database)
+    run(issues.claim(conn, previous, OWNER))
+    renamed = {"pi-launcher": ("agar", "BerlinGuyInCA/AGAR")}
+    latest = recur(database)
+    assert run(issues.outstanding(conn, latest, renamed))["repo"] == "berlinguyinca/agar"
+    run(issues.linked(conn, previous, "BerlinGuyInCA/AGAR", 84))
+    run(issues.confirm_closed(conn, previous, "BerlinGuyInCA/AGAR", 84))
+    assert run(issues.claim(conn, latest, renamed))
+
+
+def test_confirming_a_closure_is_idempotent_and_validates_its_input(database):
+    from herdr_engineering.control_plane import watcher_issues as issues
+
+    _, conn, run = database
+    escalation = paused(database)
+    repo = run(issues.claim(conn, escalation, OWNER))["repo"]
+    with pytest.raises(ValueError, match="no matching issue receipt"):
+        run(issues.confirm_closed(conn, escalation, repo, 84))
+    run(issues.linked(conn, escalation, repo, 84))
+    for number in (0, -1, 2**63, True, "84", None):
+        with pytest.raises(ValueError, match="invalid issue number"):
+            run(issues.confirm_closed(conn, escalation, repo, number))
+    run(conn.execute("BEGIN"))
+    try:
+        with pytest.raises(RuntimeError, match="must commit independently"):
+            run(issues.confirm_closed(conn, escalation, repo, 84))
+    finally:
+        run(conn.execute("ROLLBACK"))
+    closed = "SELECT confirmed_closed_at FROM watcher_issue_receipt"
+    assert run(conn.fetchval(closed)) is None
+    run(issues.confirm_closed(conn, escalation, repo, 84))
+    first = run(conn.fetchval(closed))
+    run(issues.confirm_closed(conn, escalation, repo, 84))
+    assert first and run(conn.fetchval(closed)) == first
+
+
 def draft_after(database, attempts, *, limit, settle=()):
     """Reach the attempt cap, then return the one draft of the resulting escalation."""
     from herdr_engineering.control_plane.watcher_issues import claim
