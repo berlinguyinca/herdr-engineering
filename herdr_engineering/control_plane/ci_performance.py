@@ -145,17 +145,23 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
     start, baseline_start = now - days * 86400, now - 2 * days * 86400
     window = {'start': _iso(start), 'end': _iso(now)}
     # Retained exact repository/run matches may enrich identity, never branch or time.
+    from .project_links import _commit
     by_run = defaultdict(list)
     for row in pipelines:
         by_run[(row.get('repository'), row.get('run_number'))].append(row)
-    identity_fields = ('provider_repo_id', 'provider_url', 'repository_id', 'forge_host',
-                       'project_id', 'revision', 'related_sessions', 'related_missions')
+    identity_fields = ('provider_repo_id', 'provider_url', 'repository_id', 'repository_id_format', 'forge_host',
+                       'project_id', 'revision', 'related_sessions', 'repository_identity_conflict')
     samples = []
     for original in records:
         row = copy.deepcopy(original)
         candidates = by_run.get((row.get('repository'), row.get('run_number')), [])
         if len(candidates) == 1:
+            row["revision"] = None if candidates[0].get("commit_identity_conflict") else _commit(candidates[0])
             for field in identity_fields:
+                if field == "revision":
+                    continue
+                if field == "repository_identity_conflict" and row.get(field):
+                    continue
                 if field in candidates[0]:
                     row[field] = candidates[0][field]
         cache = row['record_type'] == 'cache-operation-v1'
@@ -192,6 +198,29 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
         return {key: copy.deepcopy(row.get(key)) for key in (
             'repository', 'branch', *identity_fields)}
 
+    def group_metadata(rows):
+        result = metadata(rows[0])
+        withheld = conflict = any(row.get("repository_identity_conflict") for row in rows)
+        for key in ("provider_url", "repository_id", "forge_host"):
+            # Telemetry without a retained pipeline lacks these fields; only two different values disagree.
+            known = [row for row in rows if row.get(key) is not None]
+            # A conflicted row withheld its forge identity, so the group must not take one from another row.
+            if len({row[key] for row in known}) > 1 or (
+                    withheld and key != "provider_url" and len(known) < len(rows)):
+                conflict = True
+                result[key] = None
+            elif known:
+                result[key] = known[0][key]
+                if key == "repository_id":
+                    result["repository_id_format"] = known[0].get("repository_id_format")
+        if conflict:
+            result["repository_identity_conflict"] = True
+        revisions = {None if row.get("commit_identity_conflict") else _commit(row) for row in rows}
+        result["revision"] = next(iter(revisions)) if len(revisions) == 1 and not conflict else None
+        if result["revision"] is None:
+            result["related_sessions"] = []
+        return result
+
     def alert(group, rule, metric, value, baseline, count, baseline_count=0):
         alerts.append(dict(metadata(group), rule=rule, kind=group.get('kind'), metric=metric,
                            phase=group.get('phase'), measurement_source=group.get('measurement_source'),
@@ -201,7 +230,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
     for _, rows in sorted(cache_groups.items(), key=lambda item: str(item[0])):
         restore = [row for row in rows if row['operation'] == 'restore']
         hits = sum(row['outcome'] == 'hit' for row in restore)
-        group = dict(metadata(rows[0]), kind=rows[0]['kind'], sample_count=len(rows),
+        group = dict(group_metadata(rows), kind=rows[0]['kind'], sample_count=len(rows),
                      hit_count=hits, restore_count=len(restore), hit_rate=hits / len(restore) if restore else None,
                      measurement_source='cache_operation', time_source='ingestion_time')
         for operation in ('restore', 'save'):
@@ -220,7 +249,7 @@ def performance(records, pipelines, *, now, persistence, repository=None, branch
             continue
         baseline = _stats([row['wall_seconds'] for row in rows if _timestamp(row['observed_at']) < start])
         stats = _stats([row['wall_seconds'] for row in current])
-        trend = dict(metadata(current[0]), **stats, baseline=baseline, phase=current[0]['phase'],
+        trend = dict(group_metadata(rows), **stats, baseline=baseline, phase=current[0]['phase'],
                      measurement_source=current[0]['measurement_source'],
                      samples=sorted(current, key=lambda row: (row['observed_at'], row['operation_id'])))
         if stats['p95'] is not None and baseline['p95'] is not None and stats['p95'] >= 2 * baseline['p95']:

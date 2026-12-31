@@ -71,7 +71,7 @@ def test_public_listener_serves_only_collab_surfaces(stack):
     pub = stack.pub
     assert pub.call("GET", "/", headers=H)[0] == 200
     assert pub.call("GET", f"{BASE}/config", headers=H)[0] == 200
-    for path in ("/api/v1/health", "/api/v1/missions", "/api/v1/activity", "/api/v1/sessions",
+    for path in ("/api/v1/health", "/api/v1/services", "/api/v1/activity", "/api/v1/sessions",
                  "/api/v1/events/stream", "/app.js", "/index.html", "/../etc/passwd",
                  "/api/v1/hosts", "/collab-view.js/../app.js"):
         assert pub.call("GET", path, headers={**H, "X-API-Key": "op"})[0] == 404, path
@@ -98,7 +98,7 @@ def test_public_static_carries_security_headers(stack):
 def test_public_listener_refuses_plain_http_and_main_listener_is_unchanged(stack):
     assert stack.pub.call("GET", f"{BASE}/config")[0] == 400                     # no X-Forwarded-Proto
     assert stack.main.call("GET", "/api/v1/health", headers={"X-API-Key": "op"})[0] == 200
-    assert stack.main.call("GET", "/api/v1/missions")[0] == 401                  # legacy gate intact
+    assert stack.main.call("GET", "/api/v1/sessions")[0] == 401                  # legacy gate intact
 
 
 def test_public_listener_requires_collab():

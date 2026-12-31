@@ -17,7 +17,7 @@ STEPS = {"5m": 300, "1h": 3600, "1d": 86400}
 MAX_POINTS = 500
 MIN_SAMPLES = 5
 MIN_GEN_MS = 50          # a shorter generation phase makes tokens/s meaningless
-GROUPS = ("all", "model", "project", "session", "route", "mission")
+GROUPS = ("all", "model", "project", "session", "route")
 METRICS = ("requests", "tokens_out", "errors", "ttft_p95", "speed_p50", "queue_p95")
 # Log-spaced bucket upper bounds, 10 ms .. 600 s for latencies (about 12% apart), and
 # 0.1 .. 10 000 for tokens/s. A percentile is the upper bound of the bucket holding
@@ -159,8 +159,6 @@ def group_key(by, p, resolve):
         return p.get("project") or "unknown"
     if by == "route":
         return p.get("route") or "unknown"
-    if by == "mission":      # a record that belongs to no mission is left out, like one without a session
-        return p.get("mission_id") or None
     raw = p.get("session_id")
     if not raw:
         return None
@@ -169,7 +167,7 @@ def group_key(by, p, resolve):
 
 
 def select(events, payload_of, *, since, until=None, project=None, model=None, session=None,
-           mission=None, resolve=None):
+           resolve=None):
     """``(ts, payload)`` for each event inside the window that passes the filters. An
     older record carries its session id only on the event envelope; it is copied into
     the payload so every grouping sees it."""
@@ -181,13 +179,9 @@ def select(events, payload_of, *, since, until=None, project=None, model=None, s
         p = payload_of(ev)
         if not p.get("session_id") and ev.get("session_id"):
             p = {**p, "session_id": ev["session_id"]}
-        if not p.get("mission_id") and ev.get("mission_id"):
-            p = {**p, "mission_id": ev["mission_id"]}
         if project and p.get("project") != project:
             continue
         if model and p.get("model") != model:
-            continue
-        if mission and ev.get("mission_id") != mission:
             continue
         if session:
             raw = p.get("session_id")

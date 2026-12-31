@@ -24,7 +24,7 @@ Key tokens (from `theme.css`):
 
 `--status-ok` (green), `--status-active` (blue), `--status-waiting` (gray),
 `--status-attention` (amber), `--status-blocked` (orange), `--status-failed`
-(red), plus mission-stage tokens (`--status-planning` violet, etc. — Spec §10).
+(red), plus lifecycle tokens (`--status-planning` violet, etc. — Spec §10).
 
 **Status is never communicated by color alone** — always pair with text and/or
 an icon (see `herdr-web-components`).

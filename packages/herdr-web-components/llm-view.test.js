@@ -216,7 +216,7 @@ const spendData = (over = {}) => ({
     { day: '2026-10-28', cost: 7.5, unpriced_tokens: 10, models: [{ model: 'mystery', tokens: { input: 7, output: 3, cache_read: 0 }, cost: null }] }],
   unpriced: [{ model: 'mystery', tokens: { input: 7, output: 3, cache_read: 0 } }], ...over,
 });
-const pageState = { window: '24h', filters: {}, projects: [], modelNames: [], missionNames: [], names: {} };
+const pageState = { window: '24h', filters: {}, projects: [], modelNames: [], names: {} };
 
 test('money formats dollars, keeps a deliberate zero and says when a cost is under a cent', () => {
   assert.equal(money(12.5), '$12.50');

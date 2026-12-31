@@ -6,7 +6,7 @@ import { liveRefresher } from './refresh-bus.js';
 import { snapshotText, animateChanges } from './motion.js';
 import { escapeHtml as esc } from './herdr-web-components/util.js';
 
-const TITLES = { '': 'Analytics', sessions: 'Session status', models: 'Model analytics', tokens: 'Token usage', hosts: 'Host analytics', stages: 'Stage analytics', usage: 'Usage' };
+const TITLES = { '': 'Analytics', sessions: 'Session status', models: 'Model analytics', tokens: 'Token usage', hosts: 'Host analytics', usage: 'Usage' };
 
 const DASHBOARD_STYLE = `<style>
       .an-dashboard{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:var(--density-gap,16px);align-items:start;width:100%}.an-panel{min-width:0;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:var(--density-panel-padding,16px)}.an-panel h2{font-size:16px;margin:0 0 12px}.an-panel p{font-size:12px;color:var(--text-secondary)}
@@ -21,7 +21,6 @@ export async function loadAnalytics(client, sub = '') {
   if (sub === 'models') return { models: await client.analytics('models') };
   if (sub === 'tokens') return { tokens: await client.analytics('tokens') };
   if (sub === 'hosts') return { hosts: await client.analytics('hosts') };
-  if (sub === 'stages') return { stages: await client.analytics('stages') };
   if (sub === 'usage') return { usage: await client.analytics('usage') };
   const [models, hosts] = await Promise.all([client.analytics('models'), client.analytics('hosts')]);
   return { models, hosts };
@@ -114,26 +113,6 @@ function hostsPage({ hosts: h }) {
     </div>`;
 }
 
-// Per-stage p50/p95 durations, the bottleneck stage, and currently open runs.
-function stagesPage({ stages }) {
-  const entries = Object.entries(stages.stages || {});
-  const bottleneck = stages.bottleneck;
-  const inProgress = Object.entries(stages.in_progress || {});
-  const fmt = (ms) => (typeof ms === 'number' ? `${ms}ms` : '—');
-  const rows = entries.map(([stage, s]) => `
-      <tr data-key="${esc(stage)}"><td>${esc(stage)}</td><td>${fmt(s.p50_ms)}</td>
-      <td>${fmt(s.p95_ms)}</td><td>${esc(s.runs)}</td></tr>`).join('');
-  return `<div class="hd-grid">
-      <herdr-metric label="Bottleneck" value="${esc(bottleneck || 'None')}"></herdr-metric>
-      <herdr-metric label="Stages measured" value="${esc(entries.length)}"></herdr-metric>
-    </div>
-    <h3 style="margin-top:20px">Per-stage duration</h3>
-    <table class="hd-table"><thead><tr><th>Stage</th><th>p50</th><th>p95</th><th>Runs</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="4">No closed stage runs recorded yet.</td></tr>'}</tbody></table>
-    <h3 style="margin-top:20px">In progress</h3>
-    ${inProgress.length ? `<ul class="an-model-list">${inProgress.map(([workId, stagesList]) => `<li data-key="${esc(workId)}"><span>${esc(workId)}</span><strong>${esc(stagesList.join(', '))}</strong></li>`).join('')}</ul>` : '<p class="hd-card__sub">No mission is currently mid-stage.</p>'}`;
-}
-
 // Token counts by model and resource totals by kind.
 function usagePage({ usage }) {
   const tokens = usage.tokens || {};
@@ -159,7 +138,7 @@ function usagePage({ usage }) {
     <tbody>${resRows || '<tr><td colspan="4">No resource usage recorded.</td></tr>'}</tbody></table>`;
 }
 
-const PAGES = { '': dashboard, sessions: sessionsPage, models: modelsPage, tokens: tokensPage, hosts: hostsPage, stages: stagesPage, usage: usagePage };
+const PAGES = { '': dashboard, sessions: sessionsPage, models: modelsPage, tokens: tokensPage, hosts: hostsPage, usage: usagePage };
 
 const CHANGING = '[data-field], .hd-table td, herdr-metric .hd-metric__value';
 const changeKey = (el) => el.closest('herdr-metric')?.getAttribute('label') ?? el;

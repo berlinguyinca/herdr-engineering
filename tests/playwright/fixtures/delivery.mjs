@@ -51,7 +51,7 @@ function runsFor(ctx) {
         url: `${PROVIDER}/repos/${repo.id}/pipeline/${number}`, default_branch: repo.default_branch, forge_url: repo.forge_url,
         project_id: `proj-${repo.id}`, can_retry: state === 'failure' || state === 'killed', can_cancel: done,
         ...(repo.id === 17 && index < 3 ? {mission_id: IDS.piMissions[index % 2], session_id: IDS.sessions[index % 3],
-          related_missions: [{mission_id: IDS.piMissions[index % 2]}], related_sessions: [{session_id: IDS.sessions[index % 3]}]} : {}),
+          related_sessions: [{session_id: IDS.sessions[index % 3]}]} : {}),
       });
     });
   }
