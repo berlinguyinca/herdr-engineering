@@ -167,7 +167,7 @@ def validate_fleet_rollout(entity_id, event_type, payload) -> dict:
 # Entity types an ingest principal may write. Dispatched types have handlers; the generic ones are
 # plain activity records nothing authoritative reads back. Adding a type here is a security decision.
 DISPATCHED_ENTITY_TYPES = frozenset({"lineage", "host", "session", "mission", "service", "inspector",
-                                     "mission_activity", "test_run", "build", "review",
+                                     "test_run", "build", "review",
                                      "review_finding", "pull_request", "token_usage", "resource_usage",
                                      "ai_sync", "fleet_rollout"})
 # ledger / platform / lifecycle are the Pi envelope adapters' activity streams (envelopeAdapters.ts)
@@ -419,9 +419,9 @@ class IngestService:
         ack = {"event_id": env["event_id"], "source": env["source"],
                "source_sequence": env["source_sequence"]}
         head = {"entity_type": entity_type, "entity_id": entity_id, "event_type": event_type}
-        # Inspector/mission_activity payloads are redacted per field by their
+        # Inspector payloads are redacted per field by their
         # own stores, so the envelope row never carries them.
-        row_payload = {} if entity_type in ("inspector", "mission_activity") else payload
+        row_payload = {} if entity_type == "inspector" else payload
         with ledger.lock:
             if ledger.check(env) == "duplicate":
                 return {**head, "envelope": {**ack, "duplicate": True}}
@@ -631,11 +631,6 @@ class IngestService:
                 except (ValueError, PermissionError) as exc:
                     log.warning("system-graph ingest skipped %s %s (%s): %s",
                                 entity_type, entity_id, env["event_type"], exc)
-        if entity_type == "mission_activity":
-            if event_type != "mission_activity.snapshot":
-                raise ValueError("invalid mission activity event_type")
-            result = self.repo.mission_activity.ingest(entity_id, payload, source=source)
-            return {"entity_type": entity_type, "entity_id": entity_id, **result}
         if entity_type == "ai_sync":
             # Latest-per-host config-sync status; the event stream is the durable record (repo.list_ai_sync).
             self.repo.record_event("ai_sync", entity_id, event_type, validate_ai_sync(entity_id, event_type, payload))

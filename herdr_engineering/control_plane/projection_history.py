@@ -9,10 +9,11 @@ from datetime import UTC, datetime, timedelta
 
 # The writer is retired. Previously private event types remain private on replay.
 OUTCOME_EVENT = "MissionOutcome"
+RETIRED_SNAPSHOT_TYPE = "mission_activity_store"
 
 PRIVATE_TYPES = frozenset({'lineage', 'review_request', 'inspector', 'host_metrics',
                            'agent_identity', 'agent_summary', 'deployment', 'deployment_plan',
-                           'deployment_request', 'deployment_escalation', 'mission_activity_store'})
+                           'deployment_request', 'deployment_escalation', RETIRED_SNAPSHOT_TYPE})
 ENVELOPE_ONLY = ('host', 'session', 'mission', 'service', 'inspector', 'mission_activity', 'lineage')
 
 
@@ -323,7 +324,7 @@ class PostgresHistory:
             rows = [dict(row) async for row in conn.cursor(
                 f'SELECT * FROM {self.table} WHERE entity_type<>ALL($1::text[]) '
                 'ORDER BY ingest_timestamp,sequence,event_id',
-                ['agent_identity','agent_summary','inspector','host_metrics','mission_activity_store','collab'], prefetch=1000)]
+                ['agent_identity','agent_summary','inspector','host_metrics',RETIRED_SNAPSHOT_TYPE,'collab'], prefetch=1000)]
         streams, order = _rebuild_events(rows, reuse=True)
         order = [row for row in order if not hidden_history(row[0])]
         return streams, order

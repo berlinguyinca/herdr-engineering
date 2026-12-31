@@ -4758,14 +4758,14 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                         raise ValueError("events must contain between 1 and 64 envelopes")
                     if any(not isinstance(envelope, dict) for envelope in envelopes):
                         raise ValueError("each event must be an object")
-                    sanitized = [envelope if envelope.get('entity_type') in ('inspector', 'mission_activity')
+                    sanitized = [envelope if envelope.get('entity_type') == 'inspector'
                                  else redact_ingest_body(envelope) for envelope in envelopes]
                     entities = server.ingest.ingest_batch(sanitized, principal=self._principal())
                     return self._json({"ok": True, "entities": entities})
                 # Inspector envelopes are redacted per field by the store: the
                 # blanket key-hint redaction would mangle ``input_tokens`` and
                 # ``passed``.
-                if isinstance(body, dict) and body.get("entity_type") in ("inspector", "mission_activity"):
+                if isinstance(body, dict) and body.get("entity_type") == "inspector":
                     entity = server.ingest.ingest(body, principal=self._principal())
                 else:
                     entity = server.ingest.ingest(redact_ingest_body(body), principal=self._principal())
