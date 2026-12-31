@@ -28,7 +28,7 @@ async function stub(page, { capabilities = ['project_intelligence_v1'], projects
     if (url.pathname === '/api/v1/health') return json({ status: 'ok', capabilities });
     if (url.pathname === '/api/v1/intelligence/projects') return fail ? json({ error: 'boom' }, 500) : json({ items: projects });
     if (url.pathname.endsWith('/timeline')) return json(timeline);
-    return json({ items: [], hosts: [], missions: [], sessions: [] });
+    return json({ items: [], hosts: [], sessions: [] });
   });
 }
 
