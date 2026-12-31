@@ -69,6 +69,10 @@ remain in private context. A retry must carry the same request.
 The list and voice confirmation expose the exact `class_proposal` terms.
 Resolving with `approve_as_class` stores the inactive proposal and resolution
 atomically. A class name collision returns HTTP 409 and leaves the decision
-pending. An ordinary approval or denial creates no proposal. Older items with
+pending. The derived name holds only the action and the target, so the same
+action and target in another project or milestone collides too; review the
+existing class or resolve the decision another way. A full policy catalog also
+returns HTTP 409 and leaves the decision pending: revoke a class that is no
+longer needed, then resolve again. An ordinary approval or denial creates no proposal. Older items with
 only a class name retain the handoff for manual review. Nothing in this flow
 executes a command.

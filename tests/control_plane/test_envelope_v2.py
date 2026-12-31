@@ -450,7 +450,7 @@ def test_gaps_and_sources_are_bounded():
 def test_http_sequence_collision_is_409_and_storage_errors_are_not_echoed():
     conn = V2Conn()
     repo = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=asyncio.run))
-    import hashlib   # the same key's earlier event: the sequence domain is (principal, source)
+    import hashlib  # the same key's earlier event: the sequence domain is (principal, source)
     same_key = {"kind": "ingest", "id": "key:" + hashlib.sha256(b"ing-1").hexdigest()[:12],
                 "authenticated_by": "api_key"}
     IngestService(repo).ingest(body(0, event_id="secret-other-event"), same_key)

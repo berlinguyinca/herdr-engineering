@@ -412,7 +412,9 @@ class DecisionService:
                     conn, "propose", proposal["name"], actor, proposal
                 )
             except class_lifecycle.VersionConflict as exc:
-                raise ProposalConflict("proposal already exists") from exc
+                raise ProposalConflict("review the existing policy class") from exc
+            except class_lifecycle.CatalogFull as exc:
+                raise ProposalConflict(str(exc)) from exc
             except ValueError as exc:
                 raise InboxError("invalid proposal") from exc
         await conn.execute(
@@ -467,8 +469,8 @@ def route(handler, server, parts):
                 )
             )
         return handler._deny(404, "not found")
-    except ProposalConflict:
-        return handler._json({"error": "review the existing policy class"}, 409)
+    except ProposalConflict as exc:
+        return handler._json({"error": str(exc)}, 409)
     except (ItemAlreadyResolved, VoiceConfirmRequired):
         return handler._json({"error": "refresh the decision and confirm again"}, 409)
     except (InboxError, ValueError):

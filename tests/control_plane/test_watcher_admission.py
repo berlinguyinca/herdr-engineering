@@ -158,15 +158,16 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
         assert call(operator, path="weekly")[1]["classes"] == []
         assert call(operator, path="status")[1]["targets"] == []
 
-        def board(key):
+        def board(key, section="health"):
             request = Request(
                 f"http://127.0.0.1:{server.port}/api/v1/boards", headers={"X-API-Key": key}
             )
             with urlopen(request, timeout=5) as response:
-                return json.load(response)["health"]["watchers"]
+                return json.load(response)[section].get("watchers")
 
         assert board(viewer)["stopped"] is False
         assert "targets" not in board(viewer)
+        assert board(viewer, "budget") is None
         rule = approved(database)
         gate = WatcherGate(conn, notify=server._broadcast)
         stream_url = f"http://127.0.0.1:{server.port}/api/v1/events/stream"
@@ -180,6 +181,18 @@ def test_authenticated_stop_and_owner_only_release(database, checkpoints):
             assert target_row["state"] == "fixing"
             assert target_row["limit"] == 3 and target_row["window_seconds"] == 21600
             assert target_row["attempts_in_window"] == 1
+            report = board(operator, "budget")
+            assert report["available"] and not report["truncated"]
+            [budget] = report["items"]
+            assert budget == {
+                "agent": rule.agent,
+                "target": rule.target,
+                "limit": rule.limit,
+                "window_seconds": rule.window_seconds,
+                "agent_attempts": 1,
+                "target_attempts": 1,
+            }
+            assert "agent-one" not in json.dumps(board(viewer))
             run(gate.finish(held.attempt_id))
             assert b"WatcherStatusChanged" in stream.readline()
             assert board(operator)["targets"][0]["state"] == "settled"

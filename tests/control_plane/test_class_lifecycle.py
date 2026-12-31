@@ -218,6 +218,23 @@ def test_revoked_and_expired_grants_do_not_fill_the_live_class_limit(controls):
     assert call("", RULE)[0] == 201
 
 
+def test_a_full_catalog_tells_the_operator_to_revoke_a_class(controls):
+    from herdr_engineering.control_plane.class_lifecycle import _operation
+    from herdr_engineering.control_plane.policy_classes import MAX_ENTRIES
+
+    call, conn, run, actor = controls
+
+    async def fill():
+        for n in range(MAX_ENTRIES):
+            name = f"live-{n}"
+            await _operation(conn, "propose", name, actor, {**RULE, "name": name})
+
+    run(fill())
+    status, refused = call("", RULE)
+    assert status == 409
+    assert refused["error"] == "the policy catalog is full; revoke a class first"
+
+
 def test_unconfigured_or_invalid_owner_cannot_approve():
     from herdr_engineering.control_plane.class_lifecycle import check_owner
 
