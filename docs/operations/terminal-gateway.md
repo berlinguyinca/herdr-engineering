@@ -180,6 +180,8 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `GET /v1/panes/{pane}/text` | `{text}`: the pane as plain text to copy from; the last 2000 lines with `control`, else what is on the screen |
 | `POST /v1/panes/{pane}/message` | `{text}`: text and Return for the agent in the pane, up to 64 KB; 409 while the agent waits for a decision |
 | `POST /v1/panes/{pane}/answer` | `{screen, keys}` or `{screen, text}`: keys, or a line and Return, for the question the pane shows; 409 if the screen has changed |
+| `GET /v1/panes/{pane}/review` | `control` only: the checkout of the pane's agent, see [review records](native-review-records.md) and below |
+| `POST /v1/panes/{pane}/review/publish` | `control` only: commit, push and open a draft pull request, see below |
 | `POST /v1/files?name=…` | body `application/octet-stream`, up to 25 MB; answers 201 `{path}` |
 | `GET /v1/panes/{pane}/conversation?limit=1..100` | the agent's conversation as text, see below |
 | `GET /v1/tunnel/{port}` (WebSocket) | a TCP connection to that port on the loopback of the agents' computer, `control` only |
@@ -284,6 +286,62 @@ agent's own session record (claude, codex, pi, opencode): what a person wrote an
 calls and results, injected reminders and wrappers, or subagents. Up to 64 KB a message and 1 MB an answer; of a large record
 only the last 16 MB are read. Send `If-None-Match` with the `ETag` to get 304 when nothing changed. A shell, or an agent whose
 record Herdr does not name, gets 409.
+
+## Publish a draft pull request
+
+Off by default. It takes the review's checkout list and a second list of the ones that may be published:
+
+```yaml
+terminal_gateway:
+  review_roots: [/home/alice/code/garden]
+  publish_roots: [/home/alice/code/garden]   # each must also be in review_roots; not with ssh_host
+```
+
+The computer needs `git`, `gh` signed in (`gh auth status`, as the account that runs the gateway) and a `PATH` that finds
+both; the overview then lists `draft_pr_v1`. Naming a checkout here trusts it: its git hooks and git configuration run as
+you, as they do when you commit there yourself.
+
+**What is committed** is what `git add -A` would take: staged, unstaged and untracked files that are not ignored. A file
+staged and then edited again is committed as it is on disk. The review shows that, together with the commits the branch
+already has over `origin`'s default branch, so it is what the pull request will contain. Nothing is fetched: the comparison
+uses the `origin/HEAD` this checkout knows. The review's `publication` is `{available, reason, base, files, commits}`, with
+`files` as `{path, state}` (`staged`, `unstaged`, `staged and unstaged`, `untracked`, `committed`). The suggested commit
+message, title and description are made from the branch and file names alone; no code is sent anywhere to write them. An
+open draft of the branch brings its own title and description, and its status, files and comments as `pull_request`.
+Reading a review writes git objects for uncommitted files into the checkout, but changes neither its index nor its files.
+
+**The request** is `{mode: "draft", branch, revision, commit_message, title, description}` with the header
+`X-Herdr-Session`, plus optionally `request_id` (8 to 64 letters, digits, dashes), `confirmed: true` and the review's
+project ids. It answers 201 `{status: "draft", number, url, branch, commit, request_id, repeated}`. The revision covers
+the branch, the commit, every file's content, the base and the repository; anything that changed answers 409. Without
+`request_id` the content of the request is its id. The same id again answers 200 with the first result and does nothing;
+the same id with other content is refused.
+
+**If it stops half way** (a failed push or pull request), the review keeps showing the same revision and changes while the
+checkout stays as the attempt left it, and sending the request again continues: no second commit, no second pull request.
+
+**Refused**, with the reason in the answer, in `publication.reason` and in the suggested description:
+
+- a detached HEAD, an unfinished merge, rebase, cherry-pick or bisect, conflicts, changed submodules or nested repositories;
+- the default branch, `main`, `master`, `trunk`, `develop`, `production`, `release*`, `gh-pages`, and whatever GitHub
+  protects (branch protection or rules that stop a push);
+- an `origin` that is not on GitHub, is a fork or archived, has another push address, or that this login cannot push to;
+  a branch set to push elsewhere; commits on the remote branch that the checkout lacks;
+- files that look like secrets by name (`.env`, keys, key stores, credentials) or content (private keys, common tokens),
+  in the changes or in any commit that would be pushed; also such a token in the message, title or description;
+- `.herdr/pipeline.yaml` at `mode: on` (that repository publishes through `herdr-eng ship`, run it in the session), and
+  an `AGENTS.md` or `CLAUDE.md` that forbids pushing or pull requests or asks for `herdr-eng ship` or `merge-it`, in the
+  checkout or on the default branch. This reads sentences, not intent: `@` imports are not followed, and a rule worded
+  unusually can be missed or refuse wrongly;
+- an open pull request of the branch that is ready for review or set to auto-merge;
+- another agent `working` in the same checkout;
+- nothing that differs from the default branch.
+
+The secret check is a filter for the usual mistakes, not a scanner. Git hooks run for the commit and the push; if the
+commit they leave is not exactly what was reviewed, it stays local and is not pushed. Nothing is ever forced, merged or
+armed to merge, and the pull request is always a draft. The audit log has `session.publish` with the pane, branch,
+revision and request id, and the outcome's status, never the text. What was asked is kept in `publications/` beside the
+audit log.
 
 ## Know before you type
 
