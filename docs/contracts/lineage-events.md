@@ -135,6 +135,8 @@ commutative merge that trusts stored events. A refused event is not persisted an
 - `visibility_scope` of a node/edge is the NARROWEST scope of any event that defined it; never widens. Only node events define
   a node; an edge to a node with no `node.upsert`/`node.state` yet creates an invisible placeholder, and edge events never
   alter a node's scope, owner or event ids. Producers must upsert endpoints.
+- A served `handoff` node also has `room_id`: the room its `room` scope names, or null with another scope or when its events
+  named several rooms. Handoff chains join only handoffs with the same `room_id`.
 - Edge identity is `(edge_type, from_id, to_id)`, extended with the binding for `reviewed`/`validated`. Binding = `attrs.commit`
   if present, else `attrs.plan_digest`. A `plan_digest` accompanying a commit is an ordinary attr, not a different binding.
 - `removed` = the effective remove (own or wildcard, best by the cross-source rule) is newer than the effective add (later add

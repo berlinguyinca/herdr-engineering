@@ -369,7 +369,8 @@ class HandoffRegistry:
         """The single path of handoffs through this one: backwards to the handoff that delivered the work to its source session,
         forwards to the one that took it on from its target session (the same session ids the Usage tab joins on). A session that
         received or gave many handoffs contributes only the nearest one in time, so the chain stays a path, not a blob.
-        Every hop stays in the same room; handoffs without a room only join each other.
+        Every hop stays in the same room; handoffs without a room only join each other. A lineage handoff's room is the one its
+        visibility scope names, so one Pi sent with another scope, or to several rooms, has none.
         Vision delegations are side trips, not hops of the work: a walk from a real handoff skips them, and the chain of a vision
         row is just its out and back pair (the rows sharing its request id, out first) (H8)."""
         with self.repo._event_lock:
