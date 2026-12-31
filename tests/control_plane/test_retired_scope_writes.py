@@ -160,3 +160,36 @@ def test_server_key_scopes_hold_rooms_only():
     assert server.ingest.key_scopes[COLLAB["id"]] == {"rooms": frozenset({ROOM})}
     with pytest.raises(ValueError, match="retired"):
         server._external_lineage(body("task:z", "mission", 2, room_id=ROOM, mission_id="m1"), COLLAB)
+
+
+@pytest.mark.parametrize("node_writer,remover,allowed", [
+    ("key:owner", "key:op", True), ("key:owner", "key:owner", True), ("key:other", "key:owner", False)],
+    ids=["operator", "owner-of-both", "edge-owner-only"])
+def test_a_stored_edge_to_a_retired_node_can_still_be_removed(node_writer, remover, allowed):
+    repo = ControlPlaneRepo()
+    edge = {"edge_type": "dependency", "from_id": "task:a", "to_id": "mission:m1"}
+    stored = [("node.upsert", {"node_type": "task", "node_id": "task:a", "label": "l"}, "key:owner"),
+              ("node.upsert", {"node_type": "mission", "node_id": "mission:m1", "label": "l"}, node_writer),
+              ("edge.add", edge, "key:owner")]
+    events = {}
+    for n, (event_type, payload, writer) in enumerate(stored, 1):
+        events[f"lineage|old-{n}"] = [{
+            "event_id": f"old-{n}", "entity_type": "lineage", "entity_id": f"old-{n}", "sequence": 1, "source": "old",
+            "source_sequence": n, "event_type": event_type, "payload": {**payload, "_envelope": {"lineage_seq": n}},
+            "visibility_scope": "org", "actor": {"kind": "agent", "id": writer, "authenticated_by": "api_key"},
+            "ingest_timestamp": f"2026-11-01T10:00:0{n}+00:00"}]
+    repo.import_state({"events": events})
+    operator = {"kind": "operator", "id": "key:op", "authenticated_by": "api_key"}
+    who = operator if remover == "key:op" else {"kind": "agent", "id": remover, "authenticated_by": "api_key"}
+    ingest = IngestService(repo, key_scopes=_AnyRoom())
+    removal = body(event_type="edge.remove", payload={**edge, "reason": "gone"})
+
+    def removed():
+        return repo.graph.get_edge(operator, "dependency", "task:a", "mission:m1")["edges"][0]["removed"]
+    assert removed() is False
+    if allowed:
+        ingest.ingest(removal, who)
+    else:
+        with pytest.raises(PermissionError):
+            ingest.ingest(removal, who)
+    assert removed() is allowed

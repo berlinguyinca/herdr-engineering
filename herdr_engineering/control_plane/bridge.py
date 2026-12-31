@@ -540,6 +540,8 @@ def _rebuild_events(rows: list[dict], *, reuse: bool = False) -> tuple[dict, lis
             **{name: _v2_value(name, row.get(name))
                for name in V2_COLUMNS if row.get(name) is not None},
         }
+        if etype == "lineage" and row.get("mission_id") is not None:
+            event["mission_id"] = row["mission_id"]      # part of a stored retired label (graph.scope_label); dropping it could widen a read
         if reuse:
             row.clear()
             row.update(event)

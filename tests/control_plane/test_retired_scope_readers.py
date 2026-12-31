@@ -6,11 +6,18 @@ subset of it, and the only facts that may disappear are mission-KIND nodes (and 
 who are not operators.
 """
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from herdr_engineering.control_plane.bridge import PostgresSource, load_into
 from herdr_engineering.control_plane.graph import GraphProjection
+from herdr_engineering.control_plane.repo import ControlPlaneRepo
+from tests.control_plane.test_inspector_write_modes import database as private_database
+from tests.control_plane.test_projection_checkpoint_e2e import DSN, durable  # noqa: F401
+
+database = private_database
 
 BEFORE = Path(__file__).parent / "fixtures" / "retired_scope_readers.json"
 
@@ -219,3 +226,55 @@ def test_rebuild_order_does_not_change_the_readers():
         current = {f for f in collect(backward, PRINCIPALS[name], events)
                    if f.split(":")[0] in ("node", "get_edge", "list", "context")}
         assert current == {f for f in forward[name] if f.split(":")[0] in ("node", "get_edge", "list", "context")}
+
+
+def _assert_readers_unchanged(graph):
+    before = json.loads(BEFORE.read_text())
+    events = stored_events()
+    direct = collect_all(GraphProjection, events)
+    for name, principal in PRINCIPALS.items():
+        facts = collect(graph, principal, events)
+        assert facts - set(before[name]) == set(), name
+        assert facts == set(direct[name]), name
+
+
+def _stored_row(event):
+    stamp = datetime.fromisoformat(event["ingest_timestamp"])
+    return {"event_id": event["event_id"], "sequence": event["source_sequence"], "event_type": event["event_type"],
+            "entity_type": "lineage", "entity_id": event["payload"].get("node_id") or event["payload"]["from_id"],
+            "source": event["source"], "source_sequence": event["source_sequence"], "actor": event["actor"],
+            "visibility_scope": event["visibility_scope"], "room_id": event.get("room_id"),
+            "mission_id": event.get("mission_id"), "workspace_id": event.get("workspace_id"),
+            "payload": {**event["payload"], "_envelope": {"lineage_seq": event["lineage_seq"]}},
+            "source_timestamp": stamp, "ingest_timestamp": stamp, "schema_version": 2}
+
+
+def _insert(run, conn, events):
+    for event in events:
+        row = {k: json.dumps(v) if isinstance(v, dict) else v for k, v in _stored_row(event).items()}
+        run(conn.execute(f"INSERT INTO fabric_events({','.join(row)}) VALUES({','.join(f'${n + 1}' for n in range(len(row)))})",
+                         *row.values()))
+
+
+@pytest.mark.skipif(not DSN, reason="dedicated HERDR_PERF_PG_DSN required")
+def test_a_checkpoint_restore_keeps_the_labels_of_stored_rows(durable):  # noqa: F811
+    conn, run, recover = durable
+    events = stored_events()
+    _insert(run, conn, events[:-20])
+    recover(publish=True)
+    _insert(run, conn, events[-20:])
+    repo, source = recover()[:2]
+    assert source.recovery_info["tail_events"] > 0
+    _assert_readers_unchanged(repo.graph)
+
+
+def test_a_journal_load_keeps_the_labels_of_stored_rows(database):
+    """The context id is part of a stored label: without it several labels fold into one and a cut one comes back."""
+    _, conn, run = database
+    _insert(run, conn, stored_events())
+    repo = ControlPlaneRepo()
+    load_into(repo, PostgresSource(conn, run=run, use_checkpoints=False))
+    _assert_readers_unchanged(repo.graph)
+    again = ControlPlaneRepo()
+    again.import_state(repo.export_state())
+    _assert_readers_unchanged(again.graph)

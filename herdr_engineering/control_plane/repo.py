@@ -3584,7 +3584,8 @@ class ControlPlaneRepo:
         self._stream_sequences.clear()
         for key, stream in state.get("events", {}).items():
             t, i = key.split("|")
-            self._events[(t, i)] = [{k: v for k, v in e.items() if k != "mission_id"} for e in stream]
+            # a stored lineage row keeps it: it is part of a retired visibility label (graph.scope_label)
+            self._events[(t, i)] = [{k: v for k, v in e.items() if k != "mission_id" or t == "lineage"} for e in stream]
         self._event_order = [tuple(x) for x in state.get("event_order", [])]
         phase("copy event streams")
         # A journal replay can hand over every row ever written: keep what the derived state and capsule can use.

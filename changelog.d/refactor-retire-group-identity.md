@@ -6,4 +6,4 @@
 - The list and usage methods no longer filter by it, and handoff chains follow session links only.
 - Old rows, journals, exports and checkpoints load with the field dropped. No row is deleted or rewritten and there is no migration.
 - Projection schema 8 requires a fresh checkpoint before a checkpoint-required deployment.
-- Not changed: raw event payloads recorded before this change keep the fields they were stored with.
+- Not changed: raw event payloads recorded before this change keep the fields they were stored with, and stored graph rows keep the id because it is part of their visibility label.
