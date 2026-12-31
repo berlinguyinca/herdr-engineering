@@ -204,3 +204,10 @@ scope on the policy class list. The configured policy owner must separately
 confirm activation. If the name already exists, review that class before
 resolving the pending decision. A name-only handoff has no executable terms
 and needs a separate proposal. See the [decision workflow](decision-inbox.md#producing-a-scoped-class-proposal).
+
+## Reading a watcher budget
+
+Compare both counts in [attempt budgets](console-boards.md#attempt-budgets)
+with the recorded limit. The agent may already have spent its allowance
+on a different target. A shared target may also be full because other agents
+used it. Check the current policy and STOP state before considering any action.
