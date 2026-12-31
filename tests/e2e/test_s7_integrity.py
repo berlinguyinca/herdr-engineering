@@ -260,7 +260,7 @@ def test_pi_plan_gate_through_the_real_bridge_stores_pis_digest_and_the_git_head
     assert review["status"] == "approved" and review["decision"] == "approved"
     assert review["plan_digest"] == pi["planDigest"], "the server holds the digest Pi computed for its plan"
     assert review["revision"] == head, "the bridge bound the review to the repository's git HEAD"
-    assert review["mission_id"] == pi["missionId"]
+    assert "mission_id" not in review, "the retired id a sender still puts on a review is not stored"
     assert bridge.reviewed() == [pi["planDigest"]], "the upstream reviewer saw exactly the plan Pi digested"
 
 

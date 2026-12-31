@@ -50,7 +50,7 @@ function runsFor(ctx) {
         provider_url_run: `${PROVIDER}/repos/${repo.id}/pipeline/${number}`,
         url: `${PROVIDER}/repos/${repo.id}/pipeline/${number}`, default_branch: repo.default_branch, forge_url: repo.forge_url,
         project_id: `proj-${repo.id}`, can_retry: state === 'failure' || state === 'killed', can_cancel: done,
-        ...(repo.id === 17 && index < 3 ? {mission_id: IDS.piMissions[index % 2], session_id: IDS.sessions[index % 3],
+        ...(repo.id === 17 && index < 3 ? {session_id: IDS.sessions[index % 3],
           related_sessions: [{session_id: IDS.sessions[index % 3]}]} : {}),
       });
     });
@@ -163,7 +163,7 @@ const CI_LOG = ['go: downloading modules', '=== RUN   TestDispatchRetriesWithBac
 // ---------------------------------------------------------------- reviews
 function reviews(ctx) {
   const row = (n, kind, status, decision, title, hours, extra = {}) => ({review_id: `rv-${n}`, id: `rv-${n}`, kind, status, decision, title, repository: 'org/repo',
-    branch: 'feature/queue-retry', revision: SHA(60 + n), review_url: `https://plannotator.herdr.example/r/rv-${n}`, mission_id: IDS.piMissions[n % 4], session_id: IDS.sessions[n % 4],
+    branch: 'feature/queue-retry', revision: SHA(60 + n), review_url: `https://plannotator.herdr.example/r/rv-${n}`, session_id: IDS.sessions[n % 4],
     pull_request_number: extra.pr ?? null, summary: extra.summary || '', created_at: ctx.ago(hours * H + 1800), updated_at: ctx.ago(hours * H), ...(status === 'approved' || status === 'changes_requested' || status === 'failed' ? {completed_at: ctx.ago(hours * H)} : {}), reviewer: extra.reviewer || 'operator'});
   return [
     row(1, 'plan', 'awaiting_review', null, 'Plan: add retry budget to dispatch queue', 0.7, {summary: 'Three steps, touches scheduler and gateway. Needs a decision on the backoff ceiling.'}),
