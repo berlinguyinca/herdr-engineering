@@ -3973,19 +3973,11 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     # Per-entity stream for a specific session, host or service.
                     etype = _q(self.path, "entity_type")
                     eid = _q(self.path, "entity_id")
-                    from .projection_history import (
-                        PRIVATE_FEED_STREAMS,
-                        hidden_history,
-                        private_activity,
-                    )
-                    if etype and (hidden_history(etype) or etype.casefold() in PRIVATE_FEED_STREAMS):
-                        return self._json({'error':'not found'},404)
-                    if etype == "lineage":
-                        return self._json({"error": "not found"}, 404)  # read via the scope-checked /api/v1/graph
-                    if etype == "review_request":
-                        return self._json({"error": "not found"}, 404)  # read through the review-quorum route
-                    if etype and etype.startswith("collab"):
-                        return self._json({"error": "not found"}, 404)  # HCN has its own authenticated API
+                    from .projection_history import PUBLIC_TYPES, private_activity
+                    if etype and etype not in PUBLIC_TYPES:
+                        # Retired and unknown types, and those with their own checked route: lineage (/api/v1/graph),
+                        # review_request (review quorum) and collab (its own authenticated API).
+                        return self._json({"error": "not found"}, 404)
                     if not etype or not eid:
                         return self._json(
                             {"error": "entity_type and entity_id required"}, 400)
@@ -6030,8 +6022,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             if isinstance(event, dict) and event.get("entity_type") == "watcher_control":
                 from .watcher_admission import can_view
                 return can_view(self, server)
-            from .projection_history import private_activity
-            if isinstance(event, dict) and private_activity(event):
+            from .projection_history import private_live_event
+            if isinstance(event, dict) and private_live_event(event):
                 return False
             if isinstance(event, dict) and event.get("entity_type") == "decision_inbox":
                 from .decision_routes import operator as decision_operator
