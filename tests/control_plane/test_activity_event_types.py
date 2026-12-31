@@ -156,3 +156,4 @@ def test_every_type_the_control_plane_writes_is_either_approved_or_private():
     assert not PUBLIC_TYPES & private
     undecided = {kind: where for kind, where in writers.items() if kind not in PUBLIC_TYPES | private}
     assert not undecided, f"add these to PUBLIC_TYPES or to the private types: {undecided}"
+    assert not PUBLIC_TYPES - set(writers), "nothing writes these types: remove them from PUBLIC_TYPES"

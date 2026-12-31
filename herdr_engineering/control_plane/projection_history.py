@@ -32,10 +32,7 @@ PUBLIC_TYPES = frozenset("""
     task note workspace ledger platform lifecycle repository request span communication
     ai_sync fleet_rollout token_usage resource_usage skill build_cache llm_key custom_model
     ci_fix ci_logtests ci_observation ci_pipeline ci_report ci_telemetry
-    dispatch_failed dispatch_launch dispatch_plan dispatch_refused
-    restart_action restart_escalate restart_failed restart_plan restart_refused restart_skipped
     scheduler_lease scheduler_observation scheduler_reservation
-    peer_expired peer_outcome peer_reclaimed peer_rejected peer_request peer_response
     deployment_action deployment_alert plannotator_review
     pr_gate pr_gate_author pr_gate_main pr_gate_notice review_job
     architecture_snapshot architecture_job architecture_link
