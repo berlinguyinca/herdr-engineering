@@ -13,6 +13,7 @@ from dataclasses import asdict, fields, replace
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import class_lifecycle, policy_classes
 from .console_storage import console_query
 from .decision_inbox import (
     DecisionDraft,
@@ -34,6 +35,10 @@ from .redact import redact_payload, redact_text
 PENDING = """ FROM console_decision d
     WHERE tenant_id=$1 AND NOT routine AND (visible_until IS NULL OR visible_until>clock_timestamp()) AND NOT EXISTS
     (SELECT FROM console_resolution r WHERE r.tenant_id=d.tenant_id AND r.decision_id=d.decision_id)"""
+
+
+class ProposalConflict(InboxError):
+    """The source decision remains pending for a different resolution."""
 
 
 def schedule_from(config):
@@ -85,6 +90,64 @@ def _snapshot(draft):
     if len(raw) > 65536:
         raise InboxError("decision snapshot too large")
     return raw
+
+
+def submit_action(
+    server, draft: DecisionDraft, request: policy_classes.ActionRequest, *, source_ref: str
+) -> str:
+    """Trusted producer path for a priced one-off action. No class is active on submission."""
+    if (
+        draft.kind != "out_of_class"
+        or draft.proposed_class is not None
+        or request.project != draft.project_id
+        or request.milestone != draft.milestone_id
+        or "approval_request" in draft.context
+    ):
+        raise ValueError("action and decision scope must agree")
+    proposed = policy_classes.propose_from_approval(
+        {
+            "id": "pending",
+            "actor": request.actor,
+            "action_type": request.action_type,
+            "target": request.target,
+            "cost": request.estimated_cost,
+            "currency": request.currency,
+            "at": request.at,
+            "project": request.project,
+            "milestone": request.milestone,
+        },
+        history=(),
+        now=datetime.now(UTC).timestamp(),
+    )
+    terms = {
+        "name": proposed.name,
+        "action_types": list(proposed.action_types),
+        "scope": {key: list(value) for key, value in asdict(proposed.scope).items() if value},
+        "project": proposed.project,
+        "milestone": proposed.milestone,
+        "spend_ceiling": proposed.ceiling.cap,
+        "currency": proposed.ceiling.currency,
+        "window_seconds": proposed.window.seconds,
+    }
+    keys = set(server._keys)
+    if server.ci_fix is not None:
+        keys.add(server.ci_fix_config["agent_api_key"])
+    context = {**draft.context, "approval_request": {"actor": request.actor, "at": request.at}}
+    class_lifecycle._validate(
+        "propose",
+        {**terms, "request": context["approval_request"]},
+        keys,
+        server.fleet_config.current() if server.fleet_config else None,
+    )
+    class_lifecycle._apply(None, "propose", request.actor, proposed.created_at, terms)
+    key = server.decisions._submit(
+        replace(draft, proposed_class=proposed.name, context=context),
+        source_ref=source_ref,
+        proposal=terms,
+    )
+    if not key:
+        raise InboxError("one-off decision was not queued")
+    return key
 
 
 def _summary(row):
@@ -162,6 +225,9 @@ class DecisionService:
         )
 
     def submit(self, draft: DecisionDraft, *, source_ref: str) -> str | None:
+        return self._submit(draft, source_ref=source_ref, proposal=None)
+
+    def _submit(self, draft, *, source_ref, proposal):
         _label(source_ref, 256)
         if redact_text(source_ref) != source_ref:
             raise InboxError("source reference must not contain credentials")
@@ -173,6 +239,12 @@ class DecisionService:
             )
         except RoutineItemRejected:
             item = None
+        if proposal is not None:
+            raw = json.dumps(
+                {**json.loads(raw), "class_proposal": proposal}, sort_keys=True, allow_nan=False
+            )
+            if len(raw) > 65536:
+                raise InboxError("decision snapshot too large")
         key, created = self._run(self._insert, source_ref, raw, item)
         if item and created and item.urgent and self.schedule.urgency_override_enabled:
             self._changed()
@@ -282,9 +354,9 @@ class DecisionService:
         if row["visible_until"] is not None and row["visible_until"] <= now:
             raise KeyError(key)
         inbox = DecisionInbox(self.schedule)
-        inbox.restore_pending(
-            key, DecisionDraft(**json.loads(row["snapshot"])), at=row["created_at"]
-        )
+        stored = json.loads(row["snapshot"])
+        proposal = stored.pop("class_proposal", None)
+        inbox.restore_pending(key, DecisionDraft(**stored), at=row["created_at"])
         if action == "show":
             inbox.show_voice_confirmation(key, choice, actor=actor, at=now)
             token = secrets.token_urlsafe(32)
@@ -331,6 +403,18 @@ class DecisionService:
         else:
             record = inbox.resolve(key, choice, resolved_by=actor, at=now)
         handoff = asdict(record.handoff) if record.handoff else None
+        created = None
+        if handoff and proposal is not None:
+            if handoff["proposed_class"] != proposal["name"]:
+                raise InboxError("proposal mismatch")
+            try:
+                created = await class_lifecycle._operation(
+                    conn, "propose", proposal["name"], actor, proposal
+                )
+            except class_lifecycle.VersionConflict as exc:
+                raise ProposalConflict("proposal already exists") from exc
+            except ValueError as exc:
+                raise InboxError("invalid proposal") from exc
         await conn.execute(
             """INSERT INTO console_resolution
             (tenant_id,decision_id,actor,resolution,via_voice,snapshot,handoff,resolved_at)
@@ -349,6 +433,7 @@ class DecisionService:
             "resolution": choice.value,
             "resolved_at": now.isoformat(),
             "class_requested": bool(handoff),
+            **({"proposal": created} if created else {}),
         }
 
 
@@ -382,6 +467,8 @@ def route(handler, server, parts):
                 )
             )
         return handler._deny(404, "not found")
+    except ProposalConflict:
+        return handler._json({"error": "review the existing policy class"}, 409)
     except (ItemAlreadyResolved, VoiceConfirmRequired):
         return handler._json({"error": "refresh the decision and confirm again"}, 409)
     except (InboxError, ValueError):

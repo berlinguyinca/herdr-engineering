@@ -42,7 +42,7 @@ async def outstanding(
     if not row or not (repo := _owner(row, owners)):
         return None
     prior = await conn.fetchrow(
-        """SELECT r.escalation_id,r.marker,r.issue_number
+        """SELECT r.escalation_id,r.repository,r.marker,r.issue_number
            FROM watcher_issue_receipt r JOIN watcher_escalation e USING(escalation_id)
            WHERE lower(r.repository)=lower($1) AND r.confirmed_closed_at IS NULL
              AND e.project=$2 AND e.target=$3 AND e.reason=$4
@@ -57,7 +57,7 @@ async def outstanding(
     if not prior:
         return None
     return {
-        "repo": repo,
+        "repo": prior["repository"],
         "escalation": str(prior["escalation_id"]),
         "marker": str(prior["marker"]),
         "number": prior["issue_number"],
@@ -155,7 +155,7 @@ async def linked(conn: asyncpg.Connection, escalation: UUID, repository: str, nu
     result = await conn.fetchval(
         """UPDATE watcher_issue_receipt SET issue_number=$3,
         linked_at=coalesce(linked_at,clock_timestamp())
-        WHERE escalation_id=$1 AND repository=$2 AND (issue_number IS NULL OR issue_number=$3)
+        WHERE escalation_id=$1 AND lower(repository)=lower($2) AND (issue_number IS NULL OR issue_number=$3)
         RETURNING true""",
         escalation,
         repository,
