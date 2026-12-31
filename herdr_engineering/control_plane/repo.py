@@ -242,7 +242,7 @@ class ControlPlaneRepo:
         self._pull_requests = {}
         self.pull_request_version = 0      # bumped on every change to a PR record: lets a consumer tell cheaply that nothing moved
         self._token_usage = {}  # request_id -> token usage record (issue #36)
-        self._resource_usage = {}  # (mission_id, kind) -> [resource usage record, ...]
+        self._resource_usage = {}  # kind -> [resource usage record, ...]
         self._telemetry = {}  # host_id -> [sample, ...]
         # Derived only. Singletons carry their own sequence and CI has its global high-water mark.
         self._stream_sequences = {}
@@ -318,7 +318,7 @@ class ControlPlaneRepo:
             raise RuntimeError("durable deployment persistence requires an acknowledged sink")
         stamp = self._stamp()
         row = {"event_id": new_id("event"), "schema_version": 1, "source_timestamp": stamp,
-               "ingest_timestamp": stamp, "mission_id": None, "session_id": None, **ev}
+               "ingest_timestamp": stamp, "session_id": None, **ev}
         # Callers hold a store lock (the force requests, the escalation ledger): a hung
         # database must fail this write (fail closed), not pin the permit and inbox threads.
         # A write that lands after the timeout only ever errs towards "not done".
@@ -346,7 +346,7 @@ class ControlPlaneRepo:
         stamp = self._stamp()
         self._sink.record({"event_id": new_id("event"), "schema_version": 1,
                            "source_timestamp": stamp, "ingest_timestamp": stamp,
-                           "mission_id": None, "session_id": None, **ev})
+                           "session_id": None, **ev})
 
     def _persist_source_state(self, state):
         """Mirror per-source state to the durable sink when it supports it."""
@@ -1339,7 +1339,6 @@ class ControlPlaneRepo:
         self,
         run_id,
         *,
-        mission_id=None,
         session_id=None,
         repository=None,
         status=None,
@@ -1359,7 +1358,6 @@ class ControlPlaneRepo:
             rec = {
                 "test_run_id": run_id,
                 "kind": kind,
-                "mission_id": mission_id,
                 "session_id": session_id,
                 "repository": repository,
                 "status": status,
@@ -1382,7 +1380,6 @@ class ControlPlaneRepo:
                     k: copy.deepcopy(rec[k])
                     for k in (
                         "kind",
-                        "mission_id",
                         "session_id",
                         "repository",
                         "status",
@@ -1395,13 +1392,11 @@ class ControlPlaneRepo:
                         "results",
                     )
                 },
-                mission_id=mission_id,
                 session_id=session_id,
             )
             return _deep_copy(rec)
         existing["updated_at"] = stamp
         for k, v in {
-            "mission_id": mission_id,
             "session_id": session_id,
             "repository": repository,
             "status": status,
@@ -1425,7 +1420,6 @@ class ControlPlaneRepo:
                 k: copy.deepcopy(existing[k])
                 for k in (
                     "kind",
-                    "mission_id",
                     "session_id",
                     "repository",
                     "status",
@@ -1438,7 +1432,6 @@ class ControlPlaneRepo:
                     "results",
                 )
             },
-            mission_id=existing["mission_id"],
             session_id=existing["session_id"],
         )
         return _deep_copy(existing)
@@ -1449,11 +1442,9 @@ class ControlPlaneRepo:
     def get_test_run(self, run_id):
         return _deep_copy(self._test_runs.get(run_id))
 
-    def list_test_runs(self, mission_id=None, kind=None):
+    def list_test_runs(self, kind=None):
         out = []
         for rec in self._test_runs.values():
-            if mission_id is not None and rec.get("mission_id") != mission_id:
-                continue
             if kind is not None and rec.get("kind") != kind:
                 continue
             out.append(_deep_copy(rec))
@@ -1464,7 +1455,6 @@ class ControlPlaneRepo:
         self,
         review_id,
         *,
-        mission_id=None,
         session_id=None,
         reviewer=None,
         status=None,
@@ -1486,7 +1476,6 @@ class ControlPlaneRepo:
         if existing is None:
             rec = {
                 "review_id": review_id,
-                "mission_id": mission_id,
                 "session_id": session_id,
                 "reviewer": reviewer,
                 "status": status,
@@ -1507,7 +1496,6 @@ class ControlPlaneRepo:
                 {
                     k: rec[k]
                     for k in (
-                        "mission_id",
                         "session_id",
                         "reviewer",
                         "status",
@@ -1518,13 +1506,11 @@ class ControlPlaneRepo:
                         "pull_request_number",
                     )
                 },
-                mission_id=mission_id,
                 session_id=session_id,
             )
             return _deep_copy(rec)
         existing["updated_at"] = stamp
         for k, v in {
-            "mission_id": mission_id,
             "session_id": session_id,
             "reviewer": reviewer,
             "status": status,
@@ -1543,7 +1529,6 @@ class ControlPlaneRepo:
             {
                 k: existing[k]
                 for k in (
-                    "mission_id",
                     "session_id",
                     "reviewer",
                     "status",
@@ -1554,7 +1539,6 @@ class ControlPlaneRepo:
                     "pull_request_number",
                 )
             },
-            mission_id=existing["mission_id"],
             session_id=existing["session_id"],
         )
         return _deep_copy(existing)
@@ -1586,18 +1570,15 @@ class ControlPlaneRepo:
             review_id,
             "ReviewFindingAdded",
             copy.deepcopy(finding),
-            mission_id=review["mission_id"],
         )
         return copy.deepcopy(finding)
 
     def get_review(self, review_id):
         return _deep_copy(self._reviews.get(review_id))
 
-    def list_reviews(self, mission_id=None):
+    def list_reviews(self):
         out = []
         for rec in self._reviews.values():
-            if mission_id is not None and rec.get("mission_id") != mission_id:
-                continue
             out.append(_deep_copy(rec))
         return _sort_by(out, "created_at", id_key="review_id")
 
@@ -1606,7 +1587,6 @@ class ControlPlaneRepo:
         self,
         pr_id,
         *,
-        mission_id=None,
         repository=None,
         number=None,
         url=None,
@@ -1624,7 +1604,6 @@ class ControlPlaneRepo:
         if existing is None:
             rec = {
                 "pr_id": pr_id,
-                "mission_id": mission_id,
                 "repository": repository,
                 "number": number,
                 "url": url,
@@ -1647,7 +1626,6 @@ class ControlPlaneRepo:
                 {
                     k: rec[k]
                     for k in (
-                        "mission_id",
                         "repository",
                         "number",
                         "url",
@@ -1661,7 +1639,6 @@ class ControlPlaneRepo:
                         "end_count",
                     )
                 },
-                mission_id=mission_id,
             )
             if rec["status"] == "merged":
                 self._record_pr_merged(pr_id, rec)
@@ -1673,7 +1650,6 @@ class ControlPlaneRepo:
         existing.setdefault("ended_source", None)
         self._stamp_pr_end(existing, status, merged_at, closed_at, stamp, ended_source)
         for k, v in {
-            "mission_id": mission_id,
             "repository": repository,
             "number": number,
             "url": url,
@@ -1691,7 +1667,6 @@ class ControlPlaneRepo:
             {
                 k: existing.get(k)
                 for k in (
-                    "mission_id",
                     "repository",
                     "number",
                     "url",
@@ -1705,7 +1680,6 @@ class ControlPlaneRepo:
                     "end_count",
                 )
             },
-            mission_id=existing.get("mission_id"),
         )
         if existing["status"] == "merged" and old_status != "merged":
             self._record_pr_merged(pr_id, existing)
@@ -1748,22 +1722,18 @@ class ControlPlaneRepo:
             "PullRequestMerged",
             {
                 "pr_id": pr_id,
-                "mission_id": rec.get("mission_id"),
                 "repository": rec["repository"],
                 "number": rec["number"],
                 "status": rec["status"],
             },
-            mission_id=rec.get("mission_id"),
         )
 
     def get_pull_request(self, pr_id):
         return _copy(self._pull_requests.get(pr_id))
 
-    def list_pull_requests(self, mission_id=None):
+    def list_pull_requests(self):
         out = []
         for rec in self._pull_requests.values():
-            if mission_id is not None and rec.get("mission_id") != mission_id:
-                continue
             out.append(_copy(rec))
         return _sort_by(out, "created_at", id_key="pr_id")
 
@@ -2138,7 +2108,7 @@ class ControlPlaneRepo:
                     fields = ((*_REPORT_FIELDS, 'report_id', 'summary', 'attempt', 'source', 'runners',
                                'index_complete', 'skipped_steps') if kind in ('ci_report', 'ci_logtests')
                               else (*_PIPELINE_FIELDS, 'event', 'ref', 'url', 'coverage', 'stale',
-                                    'project_id', 'language', 'mission_id', 'mission_key', 'session_id'))
+                                    'project_id', 'language', 'session_id'))
                     payloads = [{key: row[key] for key in fields if key in row} for row in payloads]
                 return copy.deepcopy(payloads)
             pipelines = rows("ci_observation")
@@ -2758,7 +2728,7 @@ class ControlPlaneRepo:
             self._event_order.append((kind, identity, stream[-1]["sequence"]))
 
     def record_event(self, entity_type, entity_id, event_type, payload=None,
-                     mission_id=None, session_id=None, require_durable=False, publish=True,
+                     session_id=None, require_durable=False, publish=True,
                      envelope=None, feed=True, journal=True):
         """Record one event. ``journal=False`` keeps it out of the durable sink (and the durable feed counts) but leaves
         the in-memory stream and the listeners as they are: a no-op write that is not worth a journal row. ``envelope`` (a normalised v2 envelope) makes it the
@@ -2783,7 +2753,7 @@ class ControlPlaneRepo:
                 "source_timestamp": self._stamp(),
                 "ingest_timestamp": self._stamp(),
                 "entity_type": entity_type, "entity_id": entity_id,
-                "mission_id": mission_id, "session_id": session_id,
+                "session_id": session_id,
                 "sequence": seq, "event_type": event_type,
                 "payload": payload or {},
             }
@@ -2794,7 +2764,6 @@ class ControlPlaneRepo:
                 ev["schema_version"] = env["schema_version"]
                 ev["source_timestamp"] = env["occurred_at"] or env["received_at"]
                 ev["ingest_timestamp"] = env["received_at"]
-                ev["mission_id"] = mission_id or env.get("mission_id")
                 meta = {"content_sha256": env["content_hash"]}
                 if env.get("agent_ops"):
                     meta["agent_ops"] = dict(env["agent_ops"])
@@ -3032,7 +3001,7 @@ class ControlPlaneRepo:
     def record_token_usage(self, project, model, input_tokens=0, output_tokens=0, *,
                            reasoning_tokens=0, cache_read_tokens=0, cache_write_tokens=0,
                            duration_ms=None, success=True, request_id=None, session_id=None,
-                           mission_id=None, key_id=None, source="llm-proxy", v2=None):
+                           key_id=None, source="llm-proxy", v2=None):
         """One usage record. ``v2`` (already whitelisted, see ``record_token_usage_row``)
         makes it a schema-2 record whose unreported token fields stay None (unknown);
         a v1 record keeps the old shape, with missing token counts stored as 0."""
@@ -3050,14 +3019,13 @@ class ControlPlaneRepo:
         if v2 is not None:
             payload.update(v2, schema=2, session_id=session_id)
         event = self.record_event("token_usage", project, "token_usage.recorded",
-                                  payload, mission_id=mission_id, session_id=session_id)
-        # The mission-scoped usage projection (issue #36) must reflect the same
+                                  payload, session_id=session_id)
+        # The usage projection (issue #36) must reflect the same
         # record so usage_analytics() is populated during normal runtime, not
         # only after an event-only reload. The event above is the single durable
         # record, so the projection is fed without emitting a duplicate event.
         self.add_token_usage({
             "request_id": request_id,
-            "mission_id": mission_id,
             "session_id": session_id,
             "model": payload.get("model"),
             "occurred_at": event.get("source_timestamp"),
@@ -3081,7 +3049,6 @@ class ControlPlaneRepo:
         model = _usage_str(row.get("model"), 256) or "unknown"
         common = {"request_id": _usage_str(row.get("request_id"), 128),
                   "session_id": _usage_id(row.get("session_id")),
-                  "mission_id": _usage_id(row.get("mission_id")),
                   "key_id": _usage_str(row.get("key_id"), 128),
                   "duration_ms": _usage_int(row.get("duration_ms"))}
         # Idempotent on request_id: the proxy retries a POST whose reply it never saw, and the first
@@ -3176,7 +3143,7 @@ class ControlPlaneRepo:
                     p = _payload(ev)
                     request_id = p.get("request_id")
                     if request_id:
-                        # The mission-scoped usage projection is idempotent on request_id;
+                        # The usage projection is idempotent on request_id;
                         # keep token_analytics consistent so a retried request is counted once.
                         if request_id in seen_requests:
                             continue
@@ -3185,7 +3152,7 @@ class ControlPlaneRepo:
 
         for p, day, raw in records():
             _accumulate(total, p, grouped=history is not None)
-            # The mission-scoped ingest path may record rows without the legacy
+            # add_token_usage may record rows without the legacy
             # project field; skip/normalize them here so /analytics/tokens never
             # 500s on a missing key (they still count in total and usage).
             if p.get("project") is not None:
@@ -3212,13 +3179,13 @@ class ControlPlaneRepo:
                 "by_day": dict(sorted(by_day.items())), "by_session": by_session}
 
     # -------------------------------------------------------------- usage (#36)
-    # Mission-scoped token and resource usage, idempotent on request_id, mirroring
+    # Token and resource usage records, idempotent on request_id, mirroring
     # the token_usage / resource_usage tables. Missing fields stay None (never 0).
     _TOKEN_COUNT_FIELDS = ("input_tokens", "output_tokens", "reasoning_tokens",
                            "cache_read_tokens", "cache_write_tokens")
 
     def add_token_usage(self, rec, record_event=True):
-        """Store one mission-scoped token usage record, idempotent on request_id.
+        """Store one token usage record, idempotent on request_id.
 
         ``record_event`` is False when an envelope already persisted the durable
         row (schema-v2 ingest), so the projection does not write a duplicate.
@@ -3229,7 +3196,6 @@ class ControlPlaneRepo:
         if not request_id:
             request_id = uuid4().hex  # a stable key; never a registered entity id
         clean = {"request_id": request_id,
-                 "mission_id": _usage_id(rec.get("mission_id")),
                  "session_id": _usage_id(rec.get("session_id")),
                  "agent_id": _usage_id(rec.get("agent_id")),
                  "host_id": _usage_id(rec.get("host_id")),
@@ -3250,18 +3216,17 @@ class ControlPlaneRepo:
         self._token_usage[request_id] = clean
         if record_event:
             self.record_event("token_usage", request_id, "token_usage.recorded", clean,
-                              mission_id=clean["mission_id"], session_id=clean["session_id"])
+                              session_id=clean["session_id"])
         return clean
 
     def add_resource_usage(self, rec, record_event=True):
-        """Store one mission-scoped resource usage record."""
+        """Store one resource usage record."""
         if not isinstance(rec, dict):
             raise ValueError("resource usage must be an object")
-        mission_id = _usage_id(rec.get("mission_id"))
         kind = _usage_str(rec.get("kind"), 128)
         if not kind:
             raise ValueError("resource kind is required")
-        clean = {"mission_id": mission_id, "kind": kind,
+        clean = {"kind": kind,
                  "session_id": _usage_id(rec.get("session_id")),
                  "value": rec.get("value"), "unit": _usage_str(rec.get("unit"), 32),
                  "payload": rec.get("payload"),
@@ -3271,30 +3236,26 @@ class ControlPlaneRepo:
                 or not math.isfinite(value) or value < 0):
             raise ValueError("resource value must be a finite non-negative number")
         with self._event_lock:
-            key = (mission_id, kind)
-            bucket = self._resource_usage.setdefault(key, [])
+            bucket = self._resource_usage.setdefault(kind, [])
             bucket.append(clean)
             if record_event:
                 self.record_event("resource_usage", new_id("event"),
-                                  "resource_usage.recorded", clean, mission_id=mission_id,
+                                  "resource_usage.recorded", clean,
                                   session_id=clean["session_id"])
         return clean
 
-    def usage_analytics(self, mission_id=None, *, session_id=None):
+    def usage_analytics(self, *, session_id=None):
         """Aggregate usage, optionally filtered by the exact recorded session."""
         with self._event_lock:
             tokens = tuple(self._token_usage.values())
-            buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
-                       if mission_id is None or key[0] == mission_id]
+            buckets = [(kind, tuple(rows)) for kind, rows in self._resource_usage.items()]
         history = getattr(self._sink, "hourly_usage", None)
         if history is not None:
-            tokens = history.read(mission_id=mission_id)
+            tokens = history.read()
         tokens_by_model = {}
         token_totals = {}
         for rec in tokens:
             if session_id is not None and rec.get("session_id") != session_id:
-                continue
-            if mission_id is not None and rec.get("mission_id") != mission_id:
                 continue
             model = rec.get("model") or "unknown"
             b = tokens_by_model.setdefault(model, {k: 0 for k in self._TOKEN_COUNT_FIELDS})
@@ -3303,9 +3264,7 @@ class ControlPlaneRepo:
             for k in self._TOKEN_COUNT_FIELDS:
                 token_totals[k] = token_totals.get(k, 0) + int(rec.get(k) or 0)
         resources = {}
-        for (mid, kind), recs in buckets:
-            if mission_id is not None and mid != mission_id:
-                continue
+        for kind, recs in buckets:
             for rec in recs:
                 if session_id is not None and rec.get("session_id") != session_id:
                     continue
@@ -3570,7 +3529,7 @@ class ControlPlaneRepo:
                 "reviews": _copy(self._reviews),
                 "pull_requests": _copy(self._pull_requests),
                 "token_usage": _copy(self._token_usage),
-                "resource_usage": {json.dumps(list(k)): [dict(x) for x in v]
+                "resource_usage": {json.dumps([k]): [dict(x) for x in v]
                                     for k, v in resource_usage.items()},
             },
             "events": events,
@@ -3609,21 +3568,23 @@ class ControlPlaneRepo:
                           for k, v in state.get("telemetry", {}).items()}
         delivery_present = "delivery" in state
         delivery = state.get("delivery", {})
-        self._test_runs = dict(delivery.get("test_runs", {}))
-        self._reviews = dict(delivery.get("reviews", {}))
-        self._pull_requests = dict(delivery.get("pull_requests", {}))
+        self._test_runs = _without_retired_identity(delivery.get("test_runs", {}))
+        self._reviews = _without_retired_identity(delivery.get("reviews", {}))
+        self._pull_requests = _without_retired_identity(delivery.get("pull_requests", {}))
         for pull in self._pull_requests.values():      # a record stored before end_count existed has ended once if it has an end time
             if isinstance(pull, dict) and (pull.get("merged_at") or pull.get("closed_at")) and not pull.get("end_count"):
                 pull["end_count"] = 1
         self.pull_request_version += 1
-        self._token_usage = dict(delivery.get("token_usage", {}))
-        self._resource_usage = {tuple(json.loads(k)): [dict(x) for x in v]
-                                for k, v in delivery.get("resource_usage", {}).items()}
+        self._token_usage = _without_retired_identity(delivery.get("token_usage", {}))
+        self._resource_usage = {}
+        for key, rows in delivery.get("resource_usage", {}).items():      # an old key is [retired id, kind]
+            self._resource_usage.setdefault(json.loads(key)[-1], []).extend(
+                {k: v for k, v in row.items() if k != "mission_id"} for row in rows)
         self._events = {}
         self._stream_sequences.clear()
         for key, stream in state.get("events", {}).items():
             t, i = key.split("|")
-            self._events[(t, i)] = [dict(e) for e in stream]
+            self._events[(t, i)] = [{k: v for k, v in e.items() if k != "mission_id"} for e in stream]
         self._event_order = [tuple(x) for x in state.get("event_order", [])]
         phase("copy event streams")
         # A journal replay can hand over every row ever written: keep what the derived state and capsule can use.
@@ -3848,7 +3809,7 @@ class ControlPlaneRepo:
         Used by the durable reload path (bridge.py) which restores event streams
         but carries no delivery snapshot: replaying the stored payloads rebuilds
         the test_run/build/review/pull_request projections so delivery APIs and
-        mission pages show them after a restart. Idempotent — re-runs overwrite
+        dashboard shows them after a restart. Idempotent — re-runs overwrite
         the same records in place. Event recording is suppressed so the rebuilt
         streams are not duplicated by the upsert methods.
         """
@@ -3869,20 +3830,15 @@ class ControlPlaneRepo:
                 for ev in self._events.get((entity_type, ids), []):
                     payload = dict(_payload(ev))
                     try:
-                        # mission_id/session_id/timestamp live on the event envelope,
-                        # not necessarily in the payload, so merge them back for the
-                        # projection (namespace by the event's source so the rebuild
-                        # matches live ingest; keep the backdated occurred_at so
-                        # retention ages the rebuilt record out correctly).
+                        # session_id and timestamp live on the event envelope, not necessarily in the
+                        # payload, so merge them back for the projection (keep the backdated
+                        # occurred_at so retention ages the rebuilt record out correctly).
                         payload.setdefault("session_id", ev.get("session_id"))
                         occurred = payload.get("occurred_at")
                         if entity_type == "resource_usage":
                             occurred = _normalize_occurred_at(occurred)
                         if not occurred and ev.get("source_timestamp"):
                             payload["occurred_at"] = ev.get("source_timestamp")
-                        payload["mission_id"] = _usage_mission_key(
-                            payload.get("mission_id") or ev.get("mission_id"),
-                            ev.get("source") or "herdr")
                         if entity_type == "token_usage":
                             self.add_token_usage(payload)
                         else:
@@ -3906,7 +3862,6 @@ class ControlPlaneRepo:
                         if entity_type in ("test_run", "build"):
                             self.upsert_test_run(
                                 ids, kind=payload.get("kind") or entity_type,
-                                mission_id=payload.get("mission_id"),
                                 session_id=payload.get("session_id"),
                                 repository=payload.get("repository"),
                                 status=payload.get("status"),
@@ -3929,7 +3884,7 @@ class ControlPlaneRepo:
                                 )
                             else:
                                 self.upsert_review(
-                                    ids, mission_id=payload.get("mission_id"),
+                                    ids,
                                     session_id=payload.get("session_id"),
                                     reviewer=payload.get("reviewer"),
                                     status=payload.get("status"),
@@ -3943,7 +3898,7 @@ class ControlPlaneRepo:
                             if event_type == "PullRequestMerged":
                                 continue  # subset of the last Opened/Updated event
                             self.upsert_pull_request(
-                                ids, mission_id=payload.get("mission_id"),
+                                ids,
                                 repository=payload.get("repository"),
                                 number=payload.get("number"),
                                 url=payload.get("url"),
@@ -4058,18 +4013,10 @@ def _usage_int(value):
         return None
 
 
-def _usage_mission_key(mission_id, source):
-    """Namespace a raw mission_id by its source, mirroring ingest's
-    ``_delivery_mission_key`` so usage projections and their event-only rebuild
-    store the same key (e.g. ``pi:M1``). Already-namespaced ids pass through.
-    """
-    if mission_id is None:
-        return None
-    if not isinstance(mission_id, str) or not mission_id:
-        raise ValueError("mission_id must be a non-empty string")
-    if ":" in mission_id:
-        return mission_id
-    return mission_id if source == "herdr" else f"{source}:{mission_id}"
+def _without_retired_identity(records):
+    """Records of an old export without the retired id. Records that never had it are adopted, not copied."""
+    return {key: record if "mission_id" not in record else {k: v for k, v in record.items() if k != "mission_id"}
+            for key, record in records.items()}
 
 
 def _normalize_occurred_at(value):
@@ -4096,7 +4043,7 @@ def _usage_str(value, limit):
 
 
 def _usage_id(value):
-    """Session/agent/mission ids: the gateway's metadata charset, else None."""
+    """Session/agent ids: the gateway's metadata charset, else None."""
     return value if isinstance(value, str) and _USAGE_ID.match(value) else None
 
 

@@ -111,6 +111,7 @@ class HandoffRegistry:
                     payload = event.get("payload") or {}
                     if event.get("event_type") == "HandoffQueued":
                         row = copy.deepcopy(payload)
+                        row.pop("mission_id", None)      # retired; old queued rows carry it
                         # Older queued payloads could alias the mutable live row.
                         # Seed only creation; persisted transitions rebuild history.
                         row["state"] = "queued"
@@ -165,7 +166,7 @@ class HandoffRegistry:
                 "validation": list(body.get("validation") or [])[:200],
                 "provenance": dict(body.get("provenance") or {}),
                 "artifact_refs": list(body.get("artifact_refs") or [])[:100],
-                "mission_id": body.get("mission_id"), "room_id": body.get("room_id"),
+                "room_id": body.get("room_id"),
                 "idempotency_key": body.get("idempotency_key"),
                 "fingerprint": fingerprint,
                 "history": [{"state": "queued", "actor": actor, "at": now}],
@@ -174,7 +175,7 @@ class HandoffRegistry:
                 row["memory_context"] = memory_context
             row = copy.deepcopy(row)
             self.repo.record_event("handoff", hid, "HandoffQueued", copy.deepcopy(row),
-                                   mission_id=row.get("mission_id"), session_id=row["source"].get("session_id"),
+                                   session_id=row["source"].get("session_id"),
                                    require_durable=self.repo._sink is not None)
             self._rows[hid] = row
             return copy.deepcopy(row), False
@@ -202,7 +203,7 @@ class HandoffRegistry:
             row["history"].append({"state": state, "actor": copy.deepcopy(actor), "at": now})
             self.repo.record_event("handoff", handoff_id, "HandoffStateChanged", {
                 "from": old, "to": state, "actor": copy.deepcopy(actor),
-            }, mission_id=row.get("mission_id"), session_id=row["source"].get("session_id"),
+            }, session_id=row["source"].get("session_id"),
                 require_durable=self.repo._sink is not None)
             self._rows[handoff_id] = row
             return copy.deepcopy(row)
@@ -404,8 +405,7 @@ class HandoffRegistry:
                 # Time picks the nearest hop when both have a time; a lineage handoff carries none, so the session join stands alone.
                 sid = (current.get(side) or {}).get("session_id")
                 pool = [r for r in index.get(sid, []) if r["handoff_id"] != current["handoff_id"]
-                        and (not timed(r, current) or (key(r) > key(current)) == later)
-                        and (not current.get("mission_id") or r.get("mission_id") in (None, current["mission_id"]))] if sid else []
+                        and (not timed(r, current) or (key(r) > key(current)) == later)] if sid else []
                 return (min if later else max)(pool, key=key) if pool else None
 
             def walk(index, side, later, taken):

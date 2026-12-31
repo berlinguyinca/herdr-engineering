@@ -18,7 +18,6 @@ class Event:
         default_factory=lambda: datetime.now(UTC))
     entity_type: str = ""
     entity_id: str = ""
-    mission_id: str | None = None
     session_id: str | None = None
     sequence: int = 0
     event_type: str = ""
@@ -77,7 +76,6 @@ def _is_unique_violation(exc: BaseException) -> bool:
 
 def make_event(entity_type: str, entity_id: str, event_type: str, *,
                payload: dict[str, Any] | None = None,
-               mission_id: str | None = None,
                session_id: str | None = None,
                source: datetime | None = None) -> Event:
     now = source or datetime.now(UTC)
@@ -87,7 +85,6 @@ def make_event(entity_type: str, entity_id: str, event_type: str, *,
         ingest_timestamp=datetime.now(UTC),
         entity_type=entity_type,
         entity_id=entity_id,
-        mission_id=mission_id,
         session_id=session_id,
         event_type=event_type,
         payload=payload or {},
@@ -132,7 +129,7 @@ class EventStore:
             payload = json.dumps(payload or {})
         legacy_args = (
             event.event_id, event.sequence, event.event_type,
-            event.entity_type, event.entity_id, event.mission_id,
+            event.entity_type, event.entity_id,
             event.session_id, payload, event.source_timestamp,
             event.ingest_timestamp, event.schema_version,
         )
@@ -143,13 +140,13 @@ class EventStore:
             sql = (
                 f"INSERT INTO {self._table} "
                 "(event_id, sequence, event_type, entity_type, entity_id, "
-                " mission_id, session_id, payload, source_timestamp, "
+                " session_id, payload, source_timestamp, "
                 " ingest_timestamp, schema_version, "
                 " source, source_sequence, causation_id, correlation_id, "
                 " actor, visibility_scope, evidence_refs, org_id, project_id, "
                 " room_id, workspace_id, task_id, agent_id) "
                 "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,"
-                "$16,$17,$18,$19,$20,$21,$22,$23,$24) "
+                "$16,$17,$18,$19,$20,$21,$22,$23) "
                 "ON CONFLICT DO NOTHING RETURNING event_id")
             args = legacy_args + (
                 event.source, event.source_sequence, event.causation_id,
@@ -164,14 +161,14 @@ class EventStore:
             sql = (
                 f"INSERT INTO {self._table} "
                 "(event_id, sequence, event_type, entity_type, entity_id, "
-                " mission_id, session_id, payload, source_timestamp, "
+                " session_id, payload, source_timestamp, "
                 " ingest_timestamp, schema_version) "
-                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) "
                 "ON CONFLICT DO NOTHING RETURNING event_id")
             args = legacy_args
         if v2 and event.trace_id is not None:
             sql = sql.replace("room_id, workspace_id, task_id, agent_id)", "room_id, workspace_id, task_id, agent_id, trace_id)") \
-                     .replace("$22,$23,$24)", "$22,$23,$24,$25)")
+                     .replace("$21,$22,$23)", "$21,$22,$23,$24)")
             args = args + (event.trace_id,)
         try:
             row = await self._conn.fetchrow(sql, *args)
@@ -257,7 +254,6 @@ def _row_to_event(row: dict[str, Any]) -> Event:
         ingest_timestamp=row["ingest_timestamp"],
         entity_type=row["entity_type"],
         entity_id=row["entity_id"],
-        mission_id=row.get("mission_id"),
         session_id=row.get("session_id"),
         sequence=row["sequence"],
         event_type=row["event_type"],
