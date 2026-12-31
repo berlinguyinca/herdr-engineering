@@ -1,9 +1,11 @@
 # Work Command Center: operator guide
 
-This guide describes the current code. The files in `handoffs/` record how the feature was built and still mention parts that were removed later: missions, the Work context header, the Pi snapshot feed and `GET /api/v1/mission-outcomes`. No observation from production is recorded here.
+This guide describes the current code. The [README](README.md) links the original design package, which still describes parts that were removed later. No observation from production is recorded here.
+
+The pages involved are `/overview`, `/herd` and `/herd/session/:id`. The card is built in [overview-view.js](../../../packages/overview-view.js) and its counts in [work-week.js](../../../packages/work-week.js).
 
 ## Two-minute walkthrough
-1. Open the dashboard Overview (`#/overview`). Below Attention is the **This week** card: five counts (Started, Finished, Open, Quota-paused, Needs attention) and rows in up to six groups: Active, Paused by quota, Other pauses, Completed this week, Ended without a finish recorded this week, Unconfirmed.
+1. Open the dashboard Overview (`#/overview`). Below Attention is the **This week** card: five counts (Started, Finished, Open, Quota-paused, Needs attention) and rows in up to six groups: Active, Paused by quota, Other pauses, Completed this week, Ended without a finish recorded this week, Unconfirmed. "Ended without a finish recorded this week" appears only while the Started filter is on.
 2. Click a row. Each row is one agent and opens its session page (`#/herd/session/<id>`). A row has no link when two hosts report the same session ID.
 3. If the session has a terminal to attach to, its page has a **Terminal** button that shows commands to copy. The browser never opens or focuses a terminal.
 4. On **Projects** (`#/github/projects`), each card links to GitHub. No card shows **Open in Herdr**, because nothing supplies recorded references to the board today.
@@ -32,4 +34,4 @@ This guide describes the current code. The files in `handoffs/` record how the f
 - The card has no repository filter, because the rows carry no repository.
 - Filters, expanded groups and open details last until the page is reloaded.
 - In an Overview layout that was saved before the card existed, This week comes last until the user moves it.
-- Pi activity snapshots are retired. The server refuses new `mission_activity` events and does not load the stored ones. Existing `mission_activity_store` rows stay in the database, hidden from `/events` and the feeds; nothing deletes them.
+- Pi activity snapshots are retired. The server refuses new ones and does not load the stored ones. Their rows stay in the database, hidden from `/events` and the feeds; nothing deletes them.

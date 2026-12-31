@@ -50,7 +50,7 @@ const COLLAB_SURFACES = [
       { name: 'wbcomments', selector: 'ul.wb-comments' }, { name: 'wbfork', selector: '.wb-table-wrap' }, { name: 'wbpropose', selector: 'form[data-wb-form="propose"]' }, { name: 'wbsteers', selector: 'ul.wb-steers' }] },
   { slug: 'collab-lineage-gantt', sub: 'lineage', proof: 'svg.lin-svg', resetScroll: true, steps: async (page) => { await page.locator('[data-view="gantt"]').click(); await page.locator('svg.lin-svg[role=img]').waitFor(); },
     regions: [{ name: 'gantt', selector: 'svg.lin-svg[role=img]' }] },
-  // The Mission Workbench scenario (a 12-session Pi chain, a Claude branch and a Pi continuation, PR, CI, reviews, artifacts, a blocked
+  // The Lineage Workbench scenario (a 12-session Pi chain, a Claude branch and a Pi continuation, PR, CI, reviews, artifacts, a blocked
   // task and a merge gate): its own seeded room. The step goes to the newest end of the chain and selects the last session before the fork.
   { slug: 'collab-workbench', sub: 'lineage', proof: 'svg.lin-svg g[data-node]', resetScroll: true, fixture: { empty: true, workbench: true },
     // select through the table (every node is a button there), which also centres it in the graph when the graph is shown again
@@ -65,7 +65,7 @@ const COLLAB_SURFACES = [
 ];
 export const SURFACES = [
   ...COLLAB_SURFACES.map((s) => ({ skip: DESKTOP_ONLY, ...s })),
-  // The dashboard app (Missions, Personal Assistant tabs): served from packages/ over a stubbed API, no server process (visual-dashboard.mjs)
+  // The dashboard app (Sessions, Personal Assistant tabs): served from packages/ over a stubbed API, no server process (visual-dashboard.mjs)
   ...DASHBOARD_SURFACES,
 ];
 
@@ -86,7 +86,7 @@ export async function newDeterministicServer(extra = {}) {
   return startRealServer({ fixed_clock: true, ...extra });
 }
 
-/** A surface may need its own seeded room (the Mission Workbench scenario): `fixture` is extra real_server.py config. Surfaces with
+/** A surface may need its own seeded room (the Lineage Workbench scenario): `fixture` is extra real_server.py config. Surfaces with
  *  the same fixture share one server; the default surfaces use `defaultServer`. */
 export const fixtureKey = (surface) => (surface.fixture ? JSON.stringify(surface.fixture) : '');
 export async function serversFor(surfaces, defaultServer) {

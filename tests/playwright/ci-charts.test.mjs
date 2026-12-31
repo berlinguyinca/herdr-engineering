@@ -28,7 +28,7 @@ test('native CI charts follow context/search across tabs and preserve focus thro
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate(async()=>{
       const {mountIntegrations}=await import('/integrations-view.js');
-      const row=(run_number,state,branch='main')=>({run_number,state,branch,project_id:'Project Alpha',language:'JavaScript',mission_key:'pi:one',session_id:'session-one',url:`https://ci.example/org/app/${run_number}`,repository:'org/app',repository_id:'github.com/org/app',created_at:new Date().toISOString(),started_at:1792497600,finished_at:1792497660});
+      const row=(run_number,state,branch='main')=>({run_number,state,branch,project_id:'Project Alpha',language:'JavaScript',session_id:'session-one',url:`https://ci.example/org/app/${run_number}`,repository:'org/app',repository_id:'github.com/org/app',created_at:new Date().toISOString(),started_at:1792497600,finished_at:1792497660});
       window.chartSnapshot={available:true,status:'partial',stale:true,pipelines:{'org/app':[row(1,'success'),row(2,'failure','feature'),row(3,'running'),{...row(4,'success'),repository_id:'other-forge.example/org/app'}]}};
       window.chartHistory={reports:[],pipelines:[{...row(1,'success'),provider_url:'https://ci.example',url:undefined}],scope:{persistence:'memory_only',pipeline_limit:1000}};
       const client={getCi:async()=>window.chartSnapshot,getCiReports:async()=>window.chartHistory};

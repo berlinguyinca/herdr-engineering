@@ -20,7 +20,7 @@ async function browser() {
 
 async function withComponents(run) {
   const server=createServer(async(req,res)=>{
-    if(req.url==='/'){res.setHeader('content-type','text/html');res.end('<!doctype html><html><body><div id="services"></div><div id="sessions"></div><div id="missions"></div><div id="overview"></div></body></html>');return;}
+    if(req.url==='/'){res.setHeader('content-type','text/html');res.end('<!doctype html><html><body><div id="services"></div><div id="sessions"></div><div id="overview"></div></body></html>');return;}
     const file=path.resolve(packages,'.'+decodeURIComponent(req.url));
     if(!file.startsWith(packages+path.sep)){res.writeHead(404);res.end();return;}
     try{const contents=await readFile(file);res.setHeader('content-type','text/javascript');res.end(contents);}catch{res.writeHead(404);res.end();}

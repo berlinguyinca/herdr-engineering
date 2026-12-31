@@ -1,4 +1,5 @@
-"""Run visual evidence collection against a real Git checkout with committed PNG fixtures."""
+"""Run visual evidence collection against a real Git checkout with a small PNG."""
+import base64
 import os
 import subprocess
 from pathlib import Path
@@ -6,6 +7,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+PNG = base64.b64decode(  # one black pixel
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==")
 
 
 def test_main_push_checks_ui():
@@ -27,10 +30,9 @@ def test_visual_archive_contains_only_failed_views(tmp_path):
     git("commit", "-qm", "session view", "--no-gpg-sign")
     reports = tmp_path / "reports"
     reports.mkdir()
-    png = next((ROOT / "tests").rglob("*.png")).read_bytes()
     files = ("dashboard-agents__desktop.actual.png", "collab-chat--logo__desktop-dark.diff.png")
     for name in (*files, "baseline.png"):
-        (reports / name).write_bytes(png)
+        (reports / name).write_bytes(PNG)
     (reports / "evil__mobile.actual.png").symlink_to(reports / "baseline.png")
     result = subprocess.run(
         ["python3", str(ROOT / "scripts/ci/visual-evidence.py"), str(reports), str(tmp_path / "archive")],
@@ -39,7 +41,7 @@ def test_visual_archive_contains_only_failed_views(tmp_path):
     assert "matching changed path" in result.stdout and "no matching changed path" in result.stdout
     assert {p.name for p in (tmp_path / "archive").iterdir()} == set(files)
     for name in files:
-        assert (tmp_path / "archive" / name).read_bytes() == png
+        assert (tmp_path / "archive" / name).read_bytes() == PNG
         assert str(tmp_path / "archive" / name) in result.stdout
 
 

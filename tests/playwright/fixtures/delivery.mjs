@@ -20,7 +20,7 @@ const REPOS = [
   {id: 20, repository: 'org/docs-site', default_branch: 'main', forge_url: 'https://github.com/org/docs-site'},
 ];
 const TITLES = {
-  17: ['Fix scheduler leak on host reconnect', 'Add retry budget to dispatch queue', 'Bump msgpack to 1.1.2', 'Refactor inspector stream backpressure', 'Handle empty mission plan on resume', 'Tighten gateway token expiry check', 'Cache fleet roster between polls'],
+  17: ['Fix scheduler leak on host reconnect', 'Add retry budget to dispatch queue', 'Bump msgpack to 1.1.2', 'Refactor inspector stream backpressure', 'Handle empty session plan on resume', 'Tighten gateway token expiry check', 'Cache fleet roster between polls'],
   18: ['Redesign attention inbox rows', 'Fix sticky header overlap on mobile', 'Lazy-load analytics charts', 'Update Playwright to 1.51'],
   19: ['Rotate beast TLS certificate', 'Add nibbler to inventory', 'Pin woodpecker agent image'],
   20: ['Document review gate states'],
@@ -105,7 +105,7 @@ const TESTS = [
   {name: 'TestInspectorStreamBackpressure', classname: 'inspector', file: 'internal/inspector/stream_test.go', fails: 3, total: 60, flaky: true, last: 2650, message: 'timeout waiting for drain', trace: ''},
   {name: 'TestTokenExpiryRejectsSkew', classname: 'gateway', file: 'internal/gateway/token_test.go', fails: 2, total: 58, flaky: false, last: 40, message: 'accepted token 31s past expiry', trace: ''},
   {name: 'TestFleetRosterCache', classname: 'fleet', file: 'internal/fleet/roster_test.go', fails: 0, total: 61, flaky: false, last: 12, message: '', trace: ''},
-  {name: 'TestMissionPlanResumeEmpty', classname: 'mission', file: 'internal/mission/resume_test.go', fails: 0, total: 59, flaky: false, last: 31, message: '', trace: ''},
+  {name: 'TestSessionPlanResumeEmpty', classname: 'session', file: 'internal/session/resume_test.go', fails: 0, total: 59, flaky: false, last: 31, message: '', trace: ''},
   {name: 'renders attention rows with long titles that wrap onto a second line without clipping the action buttons', classname: 'web-console', file: 'src/attention/rows.spec.ts', fails: 1, total: 22, flaky: false, last: 410, message: 'locator resolved to 0 elements', trace: ''},
 ];
 function ciTests(ctx, params) {
@@ -172,7 +172,7 @@ function reviews(ctx) {
     row(4, 'plan', 'approved', 'approved', 'Plan: inspector stream backpressure', 20, {summary: 'Approved with a note to keep the buffer bounded.'}),
     row(5, 'code', 'approved', 'approved', 'Code review: roster cache', 28, {pr: 6}),
     row(6, 'code', 'closed', null, 'Code review: abandoned lease refactor', 52, {pr: 4, summary: ''}),
-    row(7, 'plan', 'approved', 'approved', 'Plan: empty mission resume', 80, {}),
+    row(7, 'plan', 'approved', 'approved', 'Plan: empty session resume', 80, {}),
     row(8, 'code', 'changes_requested', 'changes_requested', 'Code review: sticky header overlap on narrow screens with a deliberately long title that should wrap', 120, {pr: 12, reviewer: 'zapp-reviewer'}),
     row(9, 'code', 'failed', null, 'Code review: msgpack bump', 150, {pr: 8}),
   ];
