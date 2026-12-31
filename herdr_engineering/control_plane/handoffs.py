@@ -369,6 +369,7 @@ class HandoffRegistry:
         """The single path of handoffs through this one: backwards to the handoff that delivered the work to its source session,
         forwards to the one that took it on from its target session (the same session ids the Usage tab joins on). A session that
         received or gave many handoffs contributes only the nearest one in time, so the chain stays a path, not a blob.
+        Every hop stays in the same room; handoffs without a room only join each other.
         Vision delegations are side trips, not hops of the work: a walk from a real handoff skips them, and the chain of a vision
         row is just its out and back pair (the rows sharing its request id, out first) (H8)."""
         with self.repo._event_lock:
@@ -383,7 +384,8 @@ class HandoffRegistry:
                 rid = row["vision"].get("request_id")
                 pair = [row]
                 if isinstance(rid, str) and rid:          # an unparseable id (request_id "") pairs with nothing (H3)
-                    pair = sorted((r for r in rows.values() if _is_vision(r) and r["vision"].get("request_id") == rid),
+                    pair = sorted((r for r in rows.values() if _is_vision(r) and r["vision"].get("request_id") == rid
+                                   and r.get("room_id") == row.get("room_id")),
                                   key=lambda r: (r["vision"].get("phase") != "out", key(r)))
                 return {"handoff_id": handoff_id, "position": [r["handoff_id"] for r in pair].index(handoff_id),
                         "more_before": False, "more_after": False,
@@ -405,7 +407,8 @@ class HandoffRegistry:
                 # Time picks the nearest hop when both have a time; a lineage handoff carries none, so the session join stands alone.
                 sid = (current.get(side) or {}).get("session_id")
                 pool = [r for r in index.get(sid, []) if r["handoff_id"] != current["handoff_id"]
-                        and (not timed(r, current) or (key(r) > key(current)) == later)] if sid else []
+                        and (not timed(r, current) or (key(r) > key(current)) == later)
+                        and r.get("room_id") == current.get("room_id")] if sid else []
                 return (min if later else max)(pool, key=key) if pool else None
 
             def walk(index, side, later, taken):

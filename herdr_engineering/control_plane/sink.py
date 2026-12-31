@@ -409,12 +409,6 @@ class DurableEventSink:
             self._note_failure(exc, f"event {event_id}")
             raise
 
-    def stored_identity(self, event_id: str, actor_id: str = ""):
-        """(source, source_sequence) of this principal's stored event, or None when absent."""
-        with self._write_lock:
-            self._ensure_store()
-            return self._call(self._store.identity(event_id, actor_id))
-
     def record_source_state(self, state: dict) -> None:
         """Best-effort upsert of per-source ingest state (fabric_event_sources)."""
         import json

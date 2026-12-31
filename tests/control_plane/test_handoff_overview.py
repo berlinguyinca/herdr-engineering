@@ -118,14 +118,14 @@ def test_a_busy_session_contributes_only_its_nearest_handoff_to_a_chain():
     assert len(reg.chain("fan07")["chain"]) <= 3
 
 
-def test_a_long_chain_is_cut_with_explicit_more_markers_and_follows_its_sessions():
+def test_a_long_chain_is_cut_with_explicit_more_markers_and_stays_in_its_room():
     clock = [NOW]
     reg = registry(clock)[1]
     for i in range(40):
         clock[0] = f"2026-10-30T10:{i:02d}:00+00:00"
-        make(reg, f"L{i:02d}", src=f"t{i}", dst=f"t{i + 1}")
+        make(reg, f"L{i:02d}", src=f"t{i}", dst=f"t{i + 1}", room_id="r-long")
     clock[0] = "2026-10-30T11:00:00+00:00"
-    make(reg, "stranger", src="t21", dst="elsewhere")
+    make(reg, "stranger", src="t21", dst="elsewhere", room_id="r-other")
     out = reg.chain("L20")
     ids = [r["handoff_id"] for r in out["chain"]]
     assert len(ids) == 21 and out["more_before"] and out["more_after"] and ids[out["position"]] == "L20"
@@ -183,3 +183,12 @@ def test_workspace_fallback_is_explicit_and_cannot_come_from_a_title():
     repo.upsert_session("local",workspace_id="ws",workspace_name="Docs")
     make(reg,"work",src="local")
     assert reg.overview()["workspaces"][0]["workspace"]=="Docs"
+
+
+def test_a_chain_never_joins_handoffs_of_different_rooms_or_of_no_room():
+    _, reg = registry([NOW])
+    make(reg, "a", src="first", dst="shared", room_id="one")
+    make(reg, "b", src="shared", dst="second", room_id="two")
+    make(reg, "c", src="shared", dst="third")
+    for hid in ("a", "b", "c"):
+        assert [row["handoff_id"] for row in reg.chain(hid)["chain"]] == [hid]

@@ -470,10 +470,12 @@ class IngestService:
                 raise EnvelopeConflict("source_sequence is already used by another event", reason="sequence_conflict",
                                        last_sequence=ledger.last_sequence(env.get("actor"), env["source"])) from None
             except EventAlreadyStored:
-                # Durable insert landed earlier but the ack was lost (or the
-                # in-memory index evicted it): same identity => already stored.
-                if self._stored_identity(env["event_id"], (env.get("actor") or {}).get("id") or "") != (env["source"], env["source_sequence"]):
-                    raise EnvelopeConflict("event_id already stored for a different source sequence") from None
+                # Durable insert landed earlier but the ack was lost (or the in-memory index evicted it). Same content
+                # => already stored. A row written before digests were stored has none: identity alone decides.
+                receipt = self._stored_identity(env["event_id"], (env.get("actor") or {}).get("id") or "")
+                if (receipt[:2] != (env["source"], env["source_sequence"])
+                        or receipt[2] not in (None, env["content_hash"])):
+                    raise EnvelopeConflict("event_id already stored with different content") from None
                 ledger.commit(env)
                 return {**head, "envelope": {**ack, "duplicate": True}}
             try:
@@ -517,7 +519,7 @@ class IngestService:
         return {"entity_type": "lineage", "entity_id": entity_id, "event_type": event_type}
 
     def _stored_identity(self, event_id, actor_id=""):
-        lookup = getattr(getattr(self.repo, "_sink", None), "stored_identity", None)
+        lookup = getattr(getattr(self.repo, "_sink", None), "stored_envelope_identity", None)
         if not callable(lookup):
             raise RuntimeError("durable event identity is unavailable")
         found = lookup(event_id, actor_id)
