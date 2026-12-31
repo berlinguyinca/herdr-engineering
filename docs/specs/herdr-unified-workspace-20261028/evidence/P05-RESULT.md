@@ -1,7 +1,5 @@
 # P05 result: PARTIAL (library slice only)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-unified-workspace-20261028/evidence/P05-RESULT.md) for the complete record.
-
 Spec: `phases/P05.md`. Gate: assigned task executes once across retry/crash; independent review enforced; aborted
 execution does not leak privileges; task result links back to room/project/issue.
 
@@ -29,8 +27,8 @@ Library-level gate behaviour is demonstrated by unit tests only. The gate as wri
 nothing routes a task through this, no route uses either store, and "task result links back to room/project/issue" is not implemented.
 
 ## Not done
-`/assign`, `/tasks`, `/skill`, `/session attach`, steer, cancel; Pi task admission;
-session migration and fabric scheduler placement with exclusions; skill execution with audited artifacts;
+`/assign`, `/tasks`, `/skill`, `/session attach`, steer, cancel; Pi authoritative mission admission; room-to-mission
+binding; session migration and fabric scheduler placement with exclusions; skill execution with audited artifacts;
 UI. Agents stay unable to submit tasks (decision recorded in P01 answers).
 
 ## Rollback
@@ -49,7 +47,7 @@ Delete `team_tasks.py` and its test; no schema, route or config was added.
    recommended: one source of truth, restart-safe by replay, no cross-store consistency problem); (b) call `PgLeaseStore` from a
    worker and mirror the result into collab (two stores to keep consistent). Also needs a rule for what happens to an accepted
    task whose agent dies (requeue after lease expiry vs. leave for the owner).
-3. **Run admission.** "Submit tasks through Pi authoritative run admission" crosses the Pi boundary: Pi owns admission,
+3. **Mission admission.** "Submit tasks through Pi authoritative mission admission" crosses the Pi boundary: Pi owns admission,
    Herdr owns the room. The request/response contract (who signs, what budget Pi enforces, how a rejection reaches the room) is
    not defined in the spec package and is not guessed here.
 4. **Scheduler placement** is skipped by the operator's earlier decision (the scheduler native-launch stack stays archived).

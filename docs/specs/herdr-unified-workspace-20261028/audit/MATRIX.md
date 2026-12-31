@@ -1,7 +1,5 @@
 # P00 audit matrix (REUSE / EXTEND / CONSOLIDATE / NEW / BLOCKED)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-unified-workspace-20261028/audit/MATRIX.md) for the complete record.
-
 Sources: herdr-engineering origin/main `fb964ed` at first audit; production now runs `676b442` (36 commits later, incl. merged #348/#349/#351, #317, #353/#357); pi-engineering origin/main `c270af3` (re-checked `6082fb9`); herdr-artifacts `1b651f0`; InferWeave boundary only.
 Deployed column verified by read-only smoke tests and docker/systemd inspection: audit/SMOKE.md.
 
@@ -41,4 +39,4 @@ Deployed column verified by read-only smoke tests and docker/systemd inspection:
 | InferWeave | inference only | REUSE (no change) | llm_proxy.py identity headers, graph_trace.py; no scheduler work in any phase | deployed elsewhere (llm-proxy container `herdr-llm-proxy` present); not probed |
 | Fabric scheduler | host placement | REUSE | scheduler.py; PRs #322/#327 in flight | DEPLOYED (fabric gateway runs older 17d2b21b3149) |
 
-Ownership confirmed: HCN CollabService=rooms; Pi=execution/runs/leases; Artifact Registry+RustFS=artifacts; fabric_events+Postgres=graph; assistant.py=Rakazo; InferWeave=inference. Zero new services proposed.
+Ownership confirmed: HCN CollabService=rooms; Pi=execution/missions/leases; Artifact Registry+RustFS=artifacts; fabric_events+Postgres=graph; assistant.py=Rakazo; InferWeave=inference. Zero new services proposed.

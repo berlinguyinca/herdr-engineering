@@ -1,7 +1,5 @@
 # P01 result: canonical identity, contracts and authorization
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-unified-workspace-20261028/evidence/P01-RESULT.md) for the complete record.
-
 **Status: COMPLETED for the P01 gate as a contract/library phase (schema fixtures, permission matrix, adversarial tests, consumer compatibility).**
 **Not delivered, by design:** no live route calls the broker, no persistence, no migration. Those are P02+.
 Branch `feat/uw-p01-contracts` off origin/main 676b442 (PR #364). Spec snapshot copied from `spec/unified-workspace-20261028` @ 543f787216b190da8f7f6a3b5d1c4b0261a49100 (SHA256SUMS verified; `audit/` and `evidence/P00-RESULT.md` are frozen copies from that commit).
@@ -17,7 +15,7 @@ Branch `feat/uw-p01-contracts` off origin/main 676b442 (PR #364). Spec snapshot 
 | Flag | `control_plane.unified_workspace.enabled` (YAML, default off) -> health capability `unified_workspace_v1` (`api.py`, `cli.py`) |
 
 ## Existing vs added (graph.py)
-Existing node types reused: room, run, issue, task, agent, session (agent_session), host, artifact, review, decision. Added by P02: project, team, artifact_version, external_action. Existing edges reused: assigned_to, implements, produced, references, plus aliases depends_on->dependency, delegated_to->delegation, spawned->spawn, reviews->reviewed, supersedes->supersession. Added by P02: contains, derived_from, discussed_in, approved_by, notified_via. graph.py is NOT modified (asserted by `test_live_graph_vocabulary_is_unchanged_by_p01`).
+Existing node types reused: room, mission, issue, task, agent, session (agent_session), host, artifact, review, decision. Added by P02: project, team, artifact_version, external_action. Existing edges reused: assigned_to, implements, produced, references, plus aliases depends_on->dependency, delegated_to->delegation, spawned->spawn, reviews->reviewed, supersedes->supersession. Added by P02: contains, derived_from, discussed_in, approved_by, notified_via. graph.py is NOT modified (asserted by `test_live_graph_vocabulary_is_unchanged_by_p01`).
 
 ## Test evidence (actual output)
 New tests:

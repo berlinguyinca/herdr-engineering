@@ -1,7 +1,5 @@
 # Audit — Herdr Architecture Explorer (A01–A04)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-codeboarding-native-port-2026-10-23/audit.md) for the complete record.
-
 Date: 2026-10-23. Auditor: Claude (Sonnet 5.5) on `bender`. Read-only audit; no implementation code was written before this file.
 
 ## A01 Pinned revisions
@@ -58,17 +56,17 @@ Nothing architecture-related exists (no code-graph, tree-sitter, snapshot of cod
 | Client | `HerdrClient.request` (`client.js`), `connectEvents` | **Extend** |
 | Collab | `CollabService`; messages have no entity link; guests read-only, no flow | **Extend** (D03) with link record |
 | GitHub/CI | `github.py` (repos/issues only), `CIMonitor`, `project_links.annotate_ci`, `review_gate` `PrKey`/`github_app` | **Reuse**; PR changed-files is a gap (D01) |
-| Session lineage | `sessions.parent_session_id` and explicit repository and worktree references |
+| Missions/lineage | `mission_activity*`, `sessions.parent_session_id`, `linkedAgents`, `record-state.js` | **Reuse**; `worktree_id` is a gap |
 
 Tests/commands: `python3 -m pytest -q tests/control_plane tests/review_gate` (6 sample tests pass); `npm run test:client` works without node_modules; Playwright (`npm run test:ui`) needs `npm ci` or shared `node_modules` (present in the user's main checkout); browsers in `~/.cache/ms-playwright`; fixture servers in `tests/playwright/server.py` (prints `PORT=`).
 
 ## A03 Pi audit (origin/main 96dfd2be)
 
-No code graph/snapshot/symbol IDs exist (only regex `RepoIntel.symbolIndex`). Identities: platform `Run` (`RUN-`), `Worker` (`WRK-`, `parentWorkerId`, free-form `worktree`), orchestration `Task`/`Execution`, Herdr runtime `HERD-xxxxxx`. **Platform Run is not linked to orchestration tasks.** `resolveWorktreeIdentity()` (`src/runtime/isolation/WorktreeIdentity.ts:23-37`; `sha256(realpath(gitCommonDir)\0realpath(worktreeRoot))[:24]`) is the only stable worktree id and is unused on the Herdr path. Pi→Herdr ingest (`ControlPlaneIngest.ts`, `POST /api/v1/ingest`) has no event_id/idempotency key (entity upsert only); entities `host/session/inspector`; PR only via `InspectorAssociation.pr`.
+No code graph/snapshot/symbol IDs exist (only regex `RepoIntel.symbolIndex`). Identities: platform `Run` (`RUN-`), `Worker` (`WRK-`, `parentWorkerId`, free-form `worktree`), orchestration `Mission`/`Task`/`Execution`, Herdr runtime `HERD-xxxxxx`. **Platform Run is not linked to Mission/Task.** `resolveWorktreeIdentity()` (`src/runtime/isolation/WorktreeIdentity.ts:23-37`; `sha256(realpath(gitCommonDir)\0realpath(worktreeRoot))[:24]`) is the only stable worktree id and is unused on the Herdr path. Pi→Herdr ingest (`ControlPlaneIngest.ts`, `POST /api/v1/ingest`) has no event_id/idempotency key (entity upsert only); entities `host/mission/session/inspector`; PR only via `InspectorAssociation.pr`.
 
 Correlation mapping and gaps (fields with NO source today, to be stored as unknown/null, never invented): `issue_ref`, `room_ref` (derivable from workspace/pane link only), `autospec_ref` (partial), `commit_sha` (not on events; from git), `pr_ref` (transient). `worktree_id`: compute on owning host via the same algorithm (port in Python) — decision: Herdr-side `worktree_id` = identical sha256 scheme so ids join with Pi.
 
-**Pi changes: none planned.** Attribution is built Herdr-side from existing `session` records (repository_id, commit_sha, cwd, parent_session_id).
+**Pi changes: none planned.** Attribution is built Herdr-side from existing `mission`/`session` records (repository_id, commit_sha, cwd, parent_session_id).
 
 ## A04 Decisions, conflicts, flag, rollback
 

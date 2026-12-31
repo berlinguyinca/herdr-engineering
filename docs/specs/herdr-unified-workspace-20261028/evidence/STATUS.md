@@ -1,7 +1,5 @@
 # Unified workspace: implementation status (2026-10-30)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-unified-workspace-20261028/evidence/STATUS.md) for the complete record.
-
 Honest status per phase. "Merged" means on main with the feature flag off by default; nothing was deployed.
 Deploys are the operator's step.
 
@@ -12,7 +10,7 @@ Deploys are the operator's step.
 | P02 Persistent Work Graph | Merged, flag off | herdr-engineering #387 (migrations 0033, 0034); Pi ids in pi-engineering #474 | scheduled live reconcile in production; graph UI |
 | P03 Artifacts | Foundation merged; scheduled reconcile in the worker (off by default) | #380 (provenance, ACL-filtered lookups, resumable uploads, archive/tombstone/purge, reconcile; 0031) and #376 (skill registry); share links and `artifacts share` landed from another author (migration 0041); `artifacts show|versions|for|links|link`; room-derived read access (off unless `unified_workspace.room_artifact_access`) | WebUI gallery beyond the "Linked to" filter and links section (no comments, approvals or share UI), Pi `/artifact`, CLI `artifacts diff` (no server route), agent-role skill install receipt (the spec does not define the receipt) |
 | P04 Room client (Pi) | Partial | pi-engineering #521: `/room log` on the existing client | live follow (streaming), keychain storage, interactive composer, `@agent` completion, user Bearer mode; not tested against a live HCN |
-| P05 Teams, delegation, skills | Partial | herdr-engineering #482 (templates, admission, lease contract; library), #485 (durable Postgres leases, 0040), #489 (independent review enforced at task creation), #491 (review lineage in the work graph), #495 (safe retry of a completion), #500/#501 (crash takeover, rule A, off unless `control_plane.collab.task_lease_seconds`); `evidence/P05-RESULT.md` | Pi run admission (contract not defined), Pi `/assign`/`/tasks` beyond the existing `/room assign`, scheduler placement (skipped by choice), result linking to issue, skill execution with audited artifacts, attention/approval consolidation |
+| P05 Teams, delegation, skills | Partial | herdr-engineering #482 (templates, admission, lease contract; library), #485 (durable Postgres leases, 0040), #489 (independent review enforced at task creation), #491 (review lineage in the work graph), #495 (safe retry of a completion), #500/#501 (crash takeover, rule A, off unless `control_plane.collab.task_lease_seconds`); `evidence/P05-RESULT.md` | Pi mission admission (contract not defined), Pi `/assign`/`/tasks` beyond the existing `/room assign`, scheduler placement (skipped by choice), result linking to issue, skill execution with audited artifacts, attention/approval consolidation |
 | P06 Team-first WebUI and visual map | Partial (Team Map screen for one project; "Your teams" list page; explicit-team producer; browser gate only in CI) | `team-map-model.js`, `team-map-view.js`/`.css`, `#/team-map`, `teams-view.js`, `#/teams`, `/api/v1/graph/work/teams`, `herdr-eng teams`, client methods, 32 node tests, 15 Postgres-backed server/CLI tests; `evidence/P06-RESULT.md` | team-card Home with Attention, Conversation view, deep links into the map, non-operator team creation; browser/ui-gates run |
 | P07 Rakazo agent and safeguarded external actions | Partial (two approval-gated actions: a GitHub issue for a team and a Gmail DRAFT reply; tested against contract-level fakes only, never against GitHub or Gmail) | branch `feat/uw-slice5-external-actions`, PR open, NOT deployed; `external_actions.py`, `collab_team_external.py`; threat model section 3.9 | calendar actions, any send, the Rakazo agent itself, web UI, a live GitHub or Gmail run |
 | P08 Subscriptions, attention and automations | Not started | | activity subscriptions, one attention/approval surface over the existing mechanisms, automations |
@@ -40,7 +38,7 @@ Team room screens (web UI for slices 1-3, built on branch `feat/uw-team-room-scr
 - The scheduler native-launch stack is skipped by choice and stays archived on `salvage/*`.
 
 ## Main repairs made on the way (each its own PR)
-- `ui-gates`: #389 (lineage filter coverage), #420 (collab baselines after #406), #439 (runs mobile baseline after #427), #457 (dashboard colour-contrast ratchet after #406). No floor or rule was relaxed; #457 tightened one.
+- `ui-gates`: #389 (lineage filter coverage), #420 (collab baselines after #406), #439 (missions mobile baseline after #427), #457 (dashboard colour-contrast ratchet after #406). No floor or rule was relaxed; #457 tightened one.
 - `unit-gates`: #390 (inspector_snapshots test stub). P02/P03 test clash (committed versions are immutable) fixed inside #380.
 - Open item for the operator: the focus-control floor on main was lowered to 470 in `643d2b5f` by someone else.
 

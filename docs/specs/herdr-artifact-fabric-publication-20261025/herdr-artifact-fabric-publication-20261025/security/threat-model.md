@@ -1,8 +1,6 @@
 # Threat model and trust boundaries
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-artifact-fabric-publication-20261025/herdr-artifact-fabric-publication-20261025/security/threat-model.md) for the complete record.
-
-Assets: private RustFS objects, agent credentials, source trees, run metadata, auth sessions, public delivery snapshots, build workers, gateway config, certificate keys.
+Assets: private RustFS objects, agent credentials, source trees, mission metadata, auth sessions, public delivery snapshots, build workers, gateway config, certificate keys.
 Actors: public anonymous visitor; invited guest; hostile external agent; compromised fabric worker; malicious document; operator with publication rights; third-party exposure provider.
 
 Trust boundaries: public browser → internet edge → public gateway → narrow artifact delivery/live proxy; agent → authenticated control plane → storage; rendering sandbox → immutable outputs. No implicit identity transfer from Tailscale/Funnel or from trusted browser headers.

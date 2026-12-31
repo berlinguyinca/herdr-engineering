@@ -1,7 +1,5 @@
 # Execution log — P0–P6 run evidence (this task)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-system-graph-20261020/12-execution-log.md) for the complete record.
-
 Timestamped evidence for the P0–P6 execution task. Every command below was run
 in this session against the canonical repo at `HEAD == origin/main`
 (`b30a634a`); all deliverables are committed, pushed, and byte-identical to
@@ -24,7 +22,7 @@ satisfies the phase gates, so this log records the gate runs (per the
 | 3 | P1 contract — duplicate / out-of-order replay | `test_graph.py -k "idempotent_replay or out_of_order or shuffled_replay"` | **3 passed** |
 | 4 | P1 permissions | `test_graph_membership.py` | **30 passed** |
 | 5 | P1 permissions (scope/authorization) | `test_graph.py -k "scope_only or authorized_and_scoped or non_owner"` | **3 passed** |
-| 6 | P2 run slice (E2E + offline reconnect) | historical graph slice tests | **4 passed** |
+| 6 | P2 mission slice (E2E + offline reconnect) | `test_graph_slices.py::TestMissionSlice` | **4 passed** |
 | 7 | P3 repository slice (dep parsing, rename) | `test_graph_slices.py::TestRepoSlice` | **4 passed** |
 | 8 | P4 trace slice (real-trace mapping, honesty) | `test_graph_slices.py::TestTraceSlice` | **3 passed** |
 | 9 | P5 artifact (deterministic snapshot, malicious HTML, CSP) | `test_graph_artifact.py` | **4 passed** |
@@ -48,7 +46,7 @@ $ sha256sum snap.html snap2.html                     # render twice
 ## Reuse verification (source-checked this session)
 - Emitters own **no store**; they apply through the existing
   `GraphProjection.apply` (`graph.py:1008`, commutative + idempotent) —
-  `graph_repo.py:129`, `graph_trace.py:108`.
+  `graph_mission.py:114`, `graph_repo.py:129`, `graph_trace.py:108`.
 - No parallel event schema: emitters build stored-style envelopes via the
   existing `from_stored`/`validate_lineage` path (`graph.py:1016`).
 - History/diff/impact are pure functions over `GraphProjection.snapshot()`
@@ -155,7 +153,7 @@ tests pass/fail, blockers, measured velocity, remaining work"):
 |---|---|---|---|---|
 | P0 audit + baseline | repos located, baseline green | 4/4 | 182 passed | none |
 | P1 contract/prototype | schema compat, dup/out-of-order replay, permissions | 4/4 | 79 + 30 + 3 passed | none |
-| P2 run slice | event→UI E2E, offline reconnect | 4/4 | 4 passed | none |
+| P2 mission slice | event→UI E2E, offline reconnect | 4/4 | 4 passed (`TestMissionSlice`) | none |
 | P3 repository slice | fixture accuracy, rename, ACL | 4/4 | 4 passed (`TestRepoSlice`) | none |
 | P4 request slice | real trace evidence, sampling/unknown-span honesty | 3/3 | 3 passed (`TestTraceSlice`) | none |
 | P5 artifacts | deterministic snapshot, malicious HTML/CSP | 3/3 | 4 passed + CLI determinism | none |
@@ -179,9 +177,9 @@ fast-forwarded to it (`git merge-base --is-ancestor HEAD origin/main` → true,
 
 ### Repository-authority / lease findings (F-9RlQKA, F-gBkAX6, F-Co3O7Z, F-0ryVI5,
 F-mrH71u, F-dY4o27, F-bAQYn4, F-T7P7Hk, F-X2nkQH)
-The recorded lease events reflected stale fencing identities.
-The candidate worktree was
-preserved (`preserved=true`) when the run generation advanced. Repository
+These are control-plane lease/fencing events (`stale mission fencing identity for
+MSN-dziFUI: generation=3/4/5`), not source defects: the candidate worktree was
+preserved (`preserved=true`) when the mission generation advanced. Repository
 authority was re-acquired in this pass by operating on the canonical checkout at
 `origin/main` and reconciling the local branch to it (fast-forward, no divergence:
 `git rev-list --left-right --count origin/main...HEAD` → `0 0` before the

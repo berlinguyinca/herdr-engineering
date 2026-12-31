@@ -1,6 +1,4 @@
-# Implementation manifest
-
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/2026-11-12-agent-operations-map/MANIFEST.md) for the complete record.
+# Mission manifest
 
 Branch: feat/agent-operations-map (worktree ~/IdeaProjects/herdr-engineering-wt/agent-ops-map), base 22ecf0f1.
 Integration branch: feat/agent-operations-map. Merged to main as PR #783 (squash f3adb917, 2026-11-14).
@@ -24,7 +22,7 @@ Known flaky: test_pi_null_context_after_compaction_emits_compaction_not_a_metric
 Test evidence at the merged head 3b899a5b: 365 Python (agent_ops, envelope, health, adapters, tui, collab_http, graph), 65 node, tests/playwright/agent-ops.test.mjs 12/12.
 CI and merge of PR #783: unit-gates had been green on af8d31df. The merge used an admin bypass; the Opus-agent-review status was posted by the operator after an Opus subagent approved 3b899a5b.
 Earlier at 5cc60e00: 240 Python tests (agent_ops, envelope, health, adapters, tui; two clean runs), 61 node tests (model 36, view 21, lineage 4), tests/playwright/agent-ops.test.mjs 11/11.
-Known flaky: test_interactive_pane_in_a_real_pty_against_the_real_server (timing); a Claude-hook adapter test once under load. nav-groups.test.mjs and calm.test.mjs fail/hang on the original base 22ecf0f1 too.
+Known flaky: test_interactive_pane_in_a_real_pty_against_the_real_server (timing); a Claude-hook adapter test once under load. nav-groups.test.mjs and calm.test.mjs fail/hang on the pre-mission base 22ecf0f1 too.
 
 ## Authz follow-up (after round 5)
 - MERGED: guest-only viewers see only `room:` sources of their guest rooms (8ef5d6b1 + test fd9ea17e; red without the fix, green with it; Opus review found no leak path).

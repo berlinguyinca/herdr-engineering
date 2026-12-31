@@ -1,7 +1,5 @@
 # Herdr System Intelligence — P0–P6 Status & Operational Runbook
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-system-graph-20261020/11-p0-p6-status-and-runbook.md) for the complete record.
-
 **Branch:** `feat/herdr-system-graph` (PR-ready small commits)
 **Spec path:** `docs/specs/herdr-system-graph-20261020/`
 **Status date:** 2026-10-21
@@ -23,8 +21,8 @@ explicitly forbids parallel graph stores and duplicate implementations.
    (`calls`, `observed_in`, `blocked_by`, ...). This is backward-compatible: the
    new kinds default to per-writer OWNED semantics exactly like the existing
    non-commons kinds, and every existing test still passes.
-2. Adds **emitters** (`graph_repo.py`, `graph_trace.py`)
-   that translate session, repository, and InferWeave request/span
+2. Adds **emitters** (`graph_mission.py`, `graph_repo.py`, `graph_trace.py`)
+   that translate mission/session, repository, and InferWeave request/span
    state into lineage events, applied through the existing
    `GraphProjection.apply` (or `admit` on live ingest). They own **no store**.
 3. Adds a **deterministic sanitized artifact renderer** (`graph_artifact.py`)
@@ -42,7 +40,7 @@ Independent review by both `codex` and `claude` confirmed this
 |---|---|---|---|
 | **P0** | Repo audit + integration matrix (`10-p0-*.md`) | key repos verified; baseline green | 72 baseline |
 | **P1** | Reused existing `GraphProjection`; widened kind registry | all 72 existing graph tests still pass | 72 |
-| **P2** | Historical lineage emitter | Event replay and offline reconnection | 4 |
+| **P2** | `graph_mission.py` — mission/session/handoff/blocked_by emitter | E2E event→graph + offline replay | 4 |
 | **P3** | `graph_repo.py` — repo + dependency/supersession emitter; manifest dep parser | fixture accuracy, rename | 3 |
 | **P4** | `graph_trace.py` — request/span/calls/observed_in emitter; honesty for sampling | real-trace mapping, gap indicators | 2 |
 | **P5** | `graph_artifact.py` + `graph-artifact render` CLI — deterministic sanitized snapshot | deterministic snapshot, malicious-HTML/security | 4 + CLI |
@@ -69,7 +67,7 @@ SLO/load: 1000-node + 999-edge fixture projected well under a 1.0s budget
 - **No second graph store** — emitters feed the existing `GraphProjection`;
   diff/impact/render operate on `snapshot()`.
 - **No second orchestration service** — graph is derived from authoritative
-  event stores. The emitters were read-only.
+  mission/event stores; emitters are read-only w.r.t. missions.
 - **Archify NOT vendored** — spec requires verifying upstream license/API
   before pinning (05, 09). `graph_artifact.py` is the safe deterministic
   snapshot contract a pinned Archify adapter can later consume.
@@ -81,9 +79,14 @@ SLO/load: 1000-node + 999-edge fixture projected well under a 1.0s budget
 
 ## 4. Operational runbook
 
-### 4.1 Session lineage
-
-The original emitter example has been retired. Use the [event envelope contract](../../contracts/event-envelope-v2.md) for session events and authenticated lineage writes.
+### 4.1 Emit mission/session into the graph
+```python
+from herdr_engineering.control_plane.graph import GraphProjection
+from herdr_engineering.control_plane.graph_mission import MissionGraphEmitter, mission_lineage_events
+g = GraphProjection()
+MissionGraphEmitter.apply_all(g, mission_lineage_events(
+    MissionGraphEmitter(), [{"kind": "mission", "id": "m1", "state": "running", "stage": "plan"}]))
+```
 
 ### 4.2 Build a graph snapshot artifact
 ```bash
@@ -101,7 +104,7 @@ d = diff(before_snapshot, after_snapshot)   # added/removed nodes + edges
 ### 4.4 Impact analysis
 ```python
 from herdr_engineering.control_plane.graph_history import impact
-impact(graph.snapshot(), "task:t0")   # reachable (dependency) closure
+impact(graph.snapshot(), "mission:m0")   # reachable (dependency) closure
 ```
 
 ### 4.5 Rollback
@@ -137,7 +140,7 @@ restored.
   Archify if an interactive canvas or the WebUI artifact surface is later
   required.
 - **Live ingest wiring — DONE (follow-up PR).** `GraphIngestAdapter`
-  (`graph_ingest.py`) translates session/repository/request/span
+  (`graph_ingest.py`) translates mission/session/repository/request/span
   lifecycle events into lineage envelopes and routes them through the real
   `repo.ingest` path (admit + persist + apply). Opt-in via
   `--system-graph` / fleet config `control_plane.system_graph`; off by
@@ -161,7 +164,7 @@ restored.
 | Area | Accepted / Total | Notes |
 |---|---|---|
 | Reuse existing graph (P1) | ✅ complete | registry widened, 72 tests green |
-| Run slice (P2) | ✅ complete | 4 tests |
+| Mission slice (P2) | ✅ complete | 4 tests |
 | Repository slice (P3) | ✅ complete | 3 tests |
 | Request/trace slice (P4) | ✅ complete | 2 tests |
 | Artifact renderer + CLI (P5) | ✅ complete | 4 tests + CLI |

@@ -1,7 +1,5 @@
 # Staged delivery plan
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-collaboration-network-2026-10-21/IMPLEMENTATION_PLAN.md) for the complete record.
-
 ## P0: Inventory and architecture decision (required first)
 - Identify canonical editable repositories; establish branch and access. Inspect internal Pi Engineering/Fabric/Herdr and upstream public Herdr components, current artifacts, auth and event stores.
 - Produce `docs/specs/herdr-collaboration-network-2026-10-21/audit.md` with path/test evidence and REUSE/EXTEND/CONSOLIDATE/NEW classifications.
@@ -42,4 +40,4 @@
 7. Audit displays the full chain without prompts/secrets from private contexts.
 
 ## Definition of done
-Each milestone includes code + tests + migration + operator documentation + backwards compatibility + UI observability + concrete security regression checks. No new duplicate queue, event store, run engine or memory system.
+Each milestone includes code + tests + migration + operator documentation + backwards compatibility + UI observability + concrete security regression checks. No new duplicate queue, event store, mission engine or memory system.

@@ -1,7 +1,4 @@
 # Technical specification
-
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-codeboarding-native-port-2026-10-23/SPEC.md) for the complete record.
-
 ## Architecture
 Herdr owns UX, authorization, collaboration, control-plane API, events and persistence. Pi Engineering owns run/task/worker/worktree orchestration and execution history. CodeBoarding provides a selectively ported Python static analysis engine, symbol extraction, dependency edges, hierarchy/clustering, incremental fingerprints and structured outputs. Keep Python as isolated worker initially; do not rewrite into Go/Rust without benchmark justification.
 
@@ -14,7 +11,7 @@ Herdr owns UX, authorization, collaboration, control-plane API, events and persi
 6. Static edges are grounded in source span, extractor, provenance and confidence. AI grouping/explanation and unresolved cross-repo links marked inferred; never invent call edges.
 
 ## User experience
-Native Architecture tab in existing workspace: repository/host/branch/worktree/commit picker; architecture graph overview, drilldown to file/symbol/source line, search/filter/zoom, accessible tabular alternative, edge evidence, stale/partial/unsupported warnings. Snapshot comparison (added/removed/modified nodes and edges) with PR/commit link. Overlay task, spawned agent, parent agent, worker, worktree, issues, CI, plans, optional Planotator review, autospec or non-autospec. Timeline tracks architecture and agent spawning independently with correlation links. Collaboration annotations link existing rooms/threads to stable graph entity and snapshot, respecting guest permissions. Dark/light and mobile/4K layouts.
+Native Architecture tab in existing workspace: repository/host/branch/worktree/commit picker; architecture graph overview, drilldown to file/symbol/source line, search/filter/zoom, accessible tabular alternative, edge evidence, stale/partial/unsupported warnings. Snapshot comparison (added/removed/modified nodes and edges) with PR/commit link. Overlay mission, task, spawned agent, parent agent, worker, worktree, issues, CI, plans, optional Planotator review, autospec or non-autospec. Timeline tracks architecture and agent spawning independently with correlation links. Collaboration annotations link existing rooms/threads to stable graph entity and snapshot, respecting guest permissions. Dark/light and mobile/4K layouts.
 
 ## Execution pipeline
 Existing Herdr request/API -> existing scheduler or job mechanism -> isolated analyzer on owning host -> normalized immutable graph artifact -> existing persistence/event stream -> existing web client graph view. Use existing event envelope and idempotency; emit analysis requested/started/progress/completed/failed/cancelled and snapshot published/diff computed. Debounce edits, dedupe identical requests, prioritize interactive analysis. Use bounded graph queries, pagination and lazy expansion. Store large outputs as existing artifact references.

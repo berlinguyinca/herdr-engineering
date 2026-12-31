@@ -1,13 +1,11 @@
 # Adapters handoff: slice 02
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/2026-11-12-agent-operations-map/handoffs/adapters-02.md) for the complete record.
-
 Branch `feat/agent-ops-adapters`. Adapters live in `deploy/agent-ops-adapters/` (ESM, no dependencies) and post to the
 existing `POST /api/v1/ingest` (envelope v2, `entity_type: lifecycle`); no new bus, no backend change.
 
 ## Enabling (all adapters are inert by default)
 `HERDR_AGENT_OPS=1` and `HERDR_AGENT_OPS_URL=<control plane>` are both required. Optional: `HERDR_AGENT_OPS_API_KEY`
-(an `ingest` role key), `HERDR_AGENT_OPS_SCOPE=private|org|room` (default `private`, fail closed: only the
+(an `ingest` role key), `HERDR_AGENT_OPS_SCOPE=private|org|room|mission` (default `private`, fail closed: only the
 operator sees it; set `org` for the shared map), `HERDR_AGENT_OPS_TIMEOUT_MS` (default 1500).
 Nothing is installed into Herdr, Claude, Codex or Pi by this slice.
 

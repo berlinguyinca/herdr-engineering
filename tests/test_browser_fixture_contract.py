@@ -12,8 +12,7 @@ def test_browser_fixture_sources_have_no_retired_parents():
     assert not stale, stale
 
 
-def test_retired_screens_are_archived_outside_the_active_checkout():
-    root = Path(__file__).parents[1]
+def test_no_retired_screen_is_kept_as_a_browser_baseline():
+    folder = Path(__file__).parent / "playwright/screenshots"
     retired = re.compile(r"(?<![a-z])missions?(?![a-z])", re.I)
-    for folder in (root / "tests/playwright/screenshots", root / "docs/specs"):
-        assert not [p for p in folder.rglob("*.png") if retired.search(p.name)]
+    assert not [p for p in folder.rglob("*.png") if retired.search(p.name)]

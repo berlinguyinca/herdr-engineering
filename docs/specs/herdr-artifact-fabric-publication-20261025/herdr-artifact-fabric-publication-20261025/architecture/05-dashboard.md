@@ -1,9 +1,7 @@
 # Dashboard UX / integration
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-artifact-fabric-publication-20261025/herdr-artifact-fabric-publication-20261025/architecture/05-dashboard.md) for the complete record.
-
 ## IA
-Add top-level `Artifacts` and `Publications` views to existing dashboard navigation design, retain current typography, spacing, theme, table, drawer and graph patterns. Contextual tabs on workspace, session, collaboration room, agent and graph node show same authorized artifact records filtered by binding. Avoid new UI framework and duplicate composer.
+Add top-level `Artifacts` and `Publications` views to existing dashboard navigation design, retain current typography, spacing, theme, table, drawer and graph patterns. Contextual tabs on workspace, mission, session, collaboration room, agent and graph node show same authorized artifact records filtered by binding. Avoid new UI framework and duplicate composer.
 
 ## Artifacts list
 Search query, type, workspace, host provenance, creator, session, dates, tags, visibility and lifecycle filters; server-side paginated results with ACL enforced before aggregation. Table/grid toggles, thumbnails, size, version, processing state. Empty/loading/error/offline states. Keyboard navigation and accessible metadata.

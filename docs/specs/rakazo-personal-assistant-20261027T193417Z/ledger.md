@@ -1,7 +1,5 @@
 # Implementation ledger — Herdr Personal Assistant (Rakazo integration)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/rakazo-personal-assistant-20261027T193417Z/ledger.md) for the complete record.
-
 Living record of decisions, modified files, test output, failures, remaining
 risks and rollback notes. Updated each phase.
 
@@ -165,9 +163,9 @@ ruff check herdr_engineering/control_plane/assistant.py herdr_engineering/contro
 - Screenshots are of the real view + design tokens, not a mockup.
 
 ### Failures encountered and resolved
-1. **An earlier worker failed during the implementation.** [Archived source, line 166](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/rakazo-personal-assistant-20261027T193417Z/ledger.md#L166)
+1. **Mission MSN-JWzelc implementer worker failed at model init** ("Failed to
    initialize samplers: failed to parse grammar"; "operator switched models").
-   Not a code issue. Run canceled by operator; implementation done directly.
+   Not a code issue. Mission canceled by operator; implementation done directly.
 2. `_read_json` double-read: `_api_post` reads the POST body once; `_assistant_post`
    initially read it again → empty body / 400. Fixed by passing the already-read
    `body` into `_assistant_post`.
@@ -185,7 +183,7 @@ ruff check herdr_engineering/control_plane/assistant.py herdr_engineering/contro
 - **R3** User identity: `X-Herdr-User` is a trusted internal header; per-user
   OIDC mapping is deferred.
 - **R4** P3–P6 not implemented in this slice: durable routines on the scheduler,
-  real memory backend, connectors/computer tools/Pi task delegation, voice,
+  real memory backend, connectors/computer tools/Pi-mission delegation, voice,
   mobile native, production hardening. See `PHASES.md`.
 
 ## Rollback

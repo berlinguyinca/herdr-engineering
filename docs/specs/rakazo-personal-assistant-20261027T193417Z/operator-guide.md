@@ -1,7 +1,5 @@
 # Operator guide + adoption checklist — Herdr Personal Assistant (P1/P2 slice)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/rakazo-personal-assistant-20261027T193417Z/operator-guide.md) for the complete record.
-
 ## Enable
 
 The feature is off by default. To enable on the control plane, set the
@@ -56,5 +54,5 @@ Create a thread, send a message. The P1/P2 slice uses the deterministic
 
 ## Not yet implemented (P3–P6) — see `PHASES.md`
 Durable routines on the scheduler, real InferWeave inference, connectors /
-computer tools / Pi task delegation, voice/mobile, production hardening.
+computer tools / Pi-mission delegation, voice/mobile, production hardening.
 These are out of scope for this slice and are not claimed as done.

@@ -1,8 +1,6 @@
 # ONE-SHOT PROMPT — HERDR AGENT OPERATIONS
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/2026-11-12-agent-operations-map/herdr-agent-operations-spec/ONE_SHOT_PROMPT.md) for the complete record.
-
-You are the lead orchestration agent for a cross-repository Herdr implementation run. Your objective is to implement the attached `herdr-agent-operations-spec` pack, including all four reference images. Do not stop after planning.
+You are the lead orchestration agent for a cross-repository Herdr implementation mission. Your objective is to implement the attached `herdr-agent-operations-spec` pack, including all four reference images. Do not stop after planning.
 
 **First** read README.md, all docs/*.md, and inspect each references/*.png visually. The images are generated concepts, not screenshots of the existing Herdr UI. You MUST discover and screenshot the actual frontend before redesigning it.
 

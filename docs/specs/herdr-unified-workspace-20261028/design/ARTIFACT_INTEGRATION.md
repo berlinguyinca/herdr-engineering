@@ -1,7 +1,5 @@
 # Artifact integration: one registry (A) absorbs the collaboration data platform (B)
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-unified-workspace-20261028/design/ARTIFACT_INTEGRATION.md) for the complete record.
-
 Status: design + P03 foundation implementation (flag-free, additive). Spec: `README.md` invariant 7 ("no overlapping
 implementations"), `phases/P03.md`, `contracts/ENTITY_AND_EVENTS.md`, `security/THREAT_MODEL.md`.
 Date: 2026-10-29. Neither side is in production, so either may change; this document chooses.
@@ -42,8 +40,8 @@ carries `origin_room_id`. B's good ideas become *features of the registry*, neve
 | Archive / restore | none (lifecycle column unused) | Room archive: export manifest, verify, delete live, restore, scrub user | **MERGE (artifact-level)** | `artifacts.lifecycle` becomes a checked state machine `active <-> archived`, `active/archived -> tombstoned -> purged(bytes)`, plus #367's `retracted`. Append-only `artifact_lifecycle_events`. Room-level archive/restore (messages, memberships) is HCN's, not the registry's; it calls the artifact lifecycle for the room's artifacts. B's export manifest format is not adopted (a version row *is* the manifest). |
 | Deletion policy | none | Verified deletion + user scrub | **MERGE** | Explicit policy below: no row is ever deleted; bytes purge only after tombstone + hold window + zero remaining references; every step is an audit event. |
 | Previews | `artifact_preview.PreviewPolicy`, renderers, sandboxed HTML/SVG, report preview route | Client-side parsers (pdf.js worker, text, MSP, FlashEIC) with CSP changes | **REUSE A; DROP B's CSP; keep B's idea as typed classifier** | A already serves previews with `nosniff`, `default-src 'none'`, sandbox for HTML/SVG. Registry gains `preview_kind()` (pdf, image, markdown, json, html(sandboxed), doc/spreadsheet/presentation (download + converted PDF when a renderer exists), plot-data, log, url) surfaced in lookup rows. pdf.js vendoring / `frame-src blob:` is not taken: revisit only as a separate, reviewed UI PR under its own CSP. |
-| Provenance (chat analysis) | `provenance` jsonb, agent/host/session/job columns (FKs) | `collab_analysis_requests` (prompt, files, parent artifact, tool, runtime) | **MERGE** | Typed, indexed provenance columns on `artifact_versions` (plain text, **no FKs**, so it survives session/agent deletion): origin room/task/issue/project, session ref, agent ref, model, prompt revision, skill revision, commit, redacted inputs. B's "harness-reported, not attested" wording is kept. |
-| Linking to work objects | `artifact_bindings` (session/agent/stage/room/issue/commit), no task/project | Room membership only | **EXTEND A** | `task_id`, `project_id`, `link_kind`, `version_id`, `source_event_id`; dedupe index rebuilt; ACL-filtered lookup routes. |
+| Provenance (chat analysis) | `provenance` jsonb, agent/host/session/mission/job columns (FKs) | `collab_analysis_requests` (prompt, files, parent artifact, tool, runtime) | **MERGE** | Typed, indexed provenance columns on `artifact_versions` (plain text, **no FKs**, so it survives session/agent deletion): origin room/task/issue/project, session ref, agent ref, model, prompt revision, skill revision, commit, redacted inputs. B's "harness-reported, not attested" wording is kept. |
+| Linking to work objects | `artifact_bindings` (mission/session/agent/stage/room/issue/commit), no task/project | Room membership only | **EXTEND A** | `task_id`, `project_id`, `link_kind`, `version_id`, `source_event_id`; dedupe index rebuilt; ACL-filtered lookup routes. |
 | ACL | `created_by` + `artifact_acl` grants (read/edit/review/share/admin, expiry), in-memory `ArtifactAcl` write-through to Postgres | Room-membership based file permissions in `CollabService` | **REUSE A; room membership is an input, not a store** | One grant table. Room-derived read (members see room artifacts) is a *decision for P02/P06*: it must be expressed as a grant written when an artifact is linked to a room (so revocation is a delete), never as a second ACL evaluation path. This PR ships owner + explicit grant only. |
 | Lifecycle permissions | Admin permission on artifact | Owner/maintainer rules per lifecycle op | **REUSE A** | archive/restore need `admin`; tombstone needs `admin` + reason; purge is a system operation (operator role), never user-triggered. |
 | Sharing | `publications` (pinned version, token hash, TTL, approval, revoke, providers; audience `unlisted_link`/`authenticated_guest`/`public_discoverable`) | Presigned URLs, 60 s transfer capabilities | **REUSE A** | Share links = publications (already immutable-version-pinned with TTL and revoke). Gaps listed below; not in this PR. |
@@ -59,14 +57,14 @@ tools) is HCN's domain and out of scope here.
 ## Data model (migration 0031, additive, idempotent, `-- DOWN:`)
 
 `artifact_versions` (all nullable, **no foreign keys**: the P03 gate requires survival of session deletion, and the
-existing `agent_id/host_id/session_id` columns *are* FK-bound):
+existing `agent_id/host_id/session_id/mission_id` columns *are* FK-bound):
 `origin_room_id, origin_task_id, origin_issue_ref, origin_project_id, origin_session_ref, origin_agent_ref, model_id,
 prompt_revision, skill_revision, commit_sha, redacted_inputs jsonb, purged_at`. Parent version already exists
 (`parent_version_id`, FK within the registry). A BEFORE UPDATE/DELETE trigger freezes content and provenance.
 
 `artifact_bindings` (used **only for lookup**; per-version provenance lives on the version): `task_id, project_id,
 link_kind ('origin'|'reference'|'derived'), version_id (first version that created the link, no FK), source_event_id`.
-The proposal replaces the old deduplication index with one that
+The old dedupe index `(artifact_id, mission_id, COALESCE(session_id,''), COALESCE(stage,''))` is replaced by one that
 includes `link_kind, task_id, project_id, issue_ref, room_id` so one artifact can be linked to several tasks; a partial
 unique index on `(artifact_id, source_event_id)` makes duplicate events no-ops.
 

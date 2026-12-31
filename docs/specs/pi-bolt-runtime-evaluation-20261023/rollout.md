@@ -1,7 +1,5 @@
 # Rollout, canary, rollback, security (Pi-Bolt) — NOT approved for production
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/pi-bolt-runtime-evaluation-20261023/rollout.md) for the complete record.
-
 Standard Pi is and stays the default. Nothing below is applied to any production host. Every step that changes a default or
 enables a canary requires explicit human approval (PB-014). Implementation: pi-engineering `src/runtime/piRuntime.ts`,
 `scripts/pi-session-auto-resume.ts`, `scripts/pi-runtime.ts` (branch `feat/pi-bolt-runtime-adapter`, commit 890fbd0).
@@ -23,13 +21,14 @@ enables a canary requires explicit human approval (PB-014). Implementation: pi-e
 pi_runtime:
   default: standard-pi            # keep
   roles: { reviewer: pi-bolt }    # example: one role
+  missions: {}                    # <mission-id>: pi-bolt | pi-bolt-jit
   canary: { runtime: pi-bolt, percent: 0 }   # 0 = off; deterministic by pane id
   binaries:
     pi-bolt: { path: /abs/path/pi, version: "1.0.0" }
 ```
-The launcher evaluates role, canary and default settings in that order. Worker identity depends on
-`PI_ENGINEERING_ROLE` and `HERDR_PANE_ID`. The runtime did not supply a role at the time of this review, so
-role overrides only apply where an operator sets them; tracked in PB-004/PB-008.
+Precedence (most specific first): role > mission > canary > default. Worker identity comes from `PI_ENGINEERING_ROLE`,
+`PI_ENGINEERING_MISSION_ID` and `HERDR_PANE_ID` set by the spawner. GAP: HerdrAgentRuntime does not export the first two yet, so
+role/mission overrides only apply where an operator sets them; tracked in PB-004/PB-008.
 `node scripts/pi-runtime.ts status [cwd]` shows what the launcher would choose.
 
 ## 3. Canary plan (after approval only)
@@ -40,7 +39,7 @@ role overrides only apply where an operator sets them; tracked in PB-004/PB-008.
 5. Widen only with a new approval. JIT build only for extensions that need it (`bun:ffi`).
 
 ## 4. Rollback
-- Immediate: set `default: standard-pi`, remove `roles/canary`, or delete `binaries.pi-bolt`. Takes effect on the next agent start;
+- Immediate: set `default: standard-pi`, remove `roles/missions/canary`, or delete `binaries.pi-bolt`. Takes effect on the next agent start;
   running agents finish on the runtime they started on.
 - Hard: delete the `.pi-runtime-verified.json` stamp; every launch then falls back (reason: no verification stamp).
 - Sessions are Pi's own JSONL files; both runtimes read/write the same format. Session restore after rollback has NOT been

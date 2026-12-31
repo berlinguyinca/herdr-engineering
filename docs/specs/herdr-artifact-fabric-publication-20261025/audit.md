@@ -1,7 +1,5 @@
 # Herdr Artifact Fabric Publication — integration audit
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-artifact-fabric-publication-20261025/audit.md) for the complete record.
-
 Date: 2026-10-25  
 Repository: `berlinguyinca/herdr-engineering`  
 Execution host: `bender`  
@@ -86,7 +84,7 @@ The ZIP test passed and all 17 entries in `MANIFEST.sha256.json` match.
   `packages/herdr-web-components/`. Artifact Studio must reuse these patterns
   and add routes rather than introducing a framework.
 - `packages/session-workspace.js` is the contextual integration point for
-Use explicit session identifiers when linking artifacts. The graph provides additional context where available.
+  session-linked artifacts; mission and graph views already provide contextual
   links that can be extended with artifact IDs.
 
 ### Fabric, services, and scheduling

@@ -1,12 +1,10 @@
 # Test matrix
 
-> Historical notes edited to remove retired interfaces. See the [original revision](https://github.com/berlinguyinca/herdr-engineering/blob/dda87b91cb4c81e9b415e57be9f680fe15edf79e/docs/specs/herdr-lineage-assistant-integration-20261028-20261029T034105Z/test-matrix.md) for the complete record.
-
 Status key: **exists** (found, not run), **planned**, **blocked**. Nothing here is a pass result yet.
 
 | Scenario | Spec | Test | Status |
 |---|---|---|---|
-| 10+ sequential handoffs | 4, 10.1, 10.9 | Pi `test/unit` sequence over the Pi task store with real `transitionHandoffRecord` | planned (S3) |
+| 10+ sequential handoffs | 4, 10.1, 10.9 | Pi `test/unit` sequence over `MissionStore` with real `transitionHandoffRecord` | planned (S3) |
 | Cross-model handoff | 4 | Pi `plannerWorker/sessionHandoff.ts` tests (`model-select-handoff.test.ts`) | exists, unread; extend |
 | Cross-host recovery | 4, 10.7 | lane claims `lanes-git.test.ts:80-92`; host attr `lineage-emitter.test.ts:344` | partial; add host-move graph test |
 | Parallel branching | 5, 10.2 | `test_forks.py` (31) | exists; add two-worktree drive |
@@ -21,7 +19,7 @@ Status key: **exists** (found, not run), **planned**, **blocked**. Nothing here 
 | Assistant observation | 7A, 10.3 | `read_lineage` tests | planned (S1) |
 | Assistant controlled delegation | 7B | grant/approval negative tests incl. self-approval | planned (S0, S6) |
 | Duplicate/out-of-order events | 10.8 | `test_graph.py:93,133,749` | exists |
-| Desktop/mobile UI | 6 | `tests/playwright` ui-gates (workbench, states, visual baselines); former dashboard page and assistant Proposals/Notifications/Approvals baselines (3 of 6 viewport/scheme combinations each, size cap) plus `ui-gates-dashboard-a11y.test.mjs` (ratchet over known findings) | partial (S5): lineage/workbench, Dashboard and assistant tabs have baselines; tablet, mobile dark, other legacy tabs and detail views do not |
+| Desktop/mobile UI | 6 | `tests/playwright` ui-gates (workbench, states, visual baselines); Missions page and assistant Proposals/Notifications/Approvals baselines (3 of 6 viewport/scheme combinations each, size cap) plus `ui-gates-dashboard-a11y.test.mjs` (ratchet over known findings) | partial (S5): lineage/workbench, Missions and assistant tabs have baselines; tablet, mobile dark, non-default Missions tabs and mission detail do not |
 | 60+ sessions bounded render | 10.9 | `ui-gates-perf` (2k-10k nodes, server-capped at 3,000 loaded), `ui-gates-workbench` 64-session chain, `tests/perf/lineage-scale.mjs` (5k/10k loaded in the client); numbers in `perf.md` | exists |
 
 ## How to run locally (bender)
