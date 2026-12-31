@@ -1851,7 +1851,8 @@ class ControlPlaneServer:
             self._summary_scanner = threading.Thread(target=self._summary_loop, daemon=True)
             self._summary_scanner.start()
         self._start_background_thread(self._sweep_loop)
-        if self._keys and callable(getattr(self.repo._durable_history, "_get_pool", None)):
+        from .console_storage import supports_console
+        if self._keys and supports_console(self.repo._durable_history):
             self._start_background_thread(lambda: self.decisions.run(self._maintenance_stop))
         self._start_background_thread(self._team_roles_loop)
         self._start_background_thread(self._deployments_loop)
