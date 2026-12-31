@@ -87,6 +87,6 @@ keep matching on the target port.
 ## Not covered
 
 The public guest surface (`collab-view`) is deliberately not wired to the resolver: guests never see fabric names.
-Mission activity and mission story views show agent text but are not wired; the agents list resolves without a source
+The agents list resolves without a source
 machine, so only a fleet-unique port links there. A source network namespace is accepted by the API but the dashboard
 does not yet know one to send.

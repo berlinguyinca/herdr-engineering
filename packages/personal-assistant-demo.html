@@ -28,7 +28,7 @@
       threads: [{ thread_id: 'thr_1', assistant_id: 'asst_1', title: 'Morning briefing', created_at: '2026-10-27T08:00:00Z', last_activity_at: '2026-10-27T09:30:00Z' }],
       messages: [
         { message_id: 'm1', thread_id: 'thr_1', role: 'user', content: 'Summarize today’s open items from my inbox.', created_at: '2026-10-27T09:00:00Z', provenance: 'direct', visibility: 'visible' },
-        { message_id: 'm2', thread_id: 'thr_1', role: 'assistant', content: '[local-skeleton runner v1]\nRelevant memory:\n- User prefers concise morning briefings.\n\nHere are today’s open items: 2 calendar events, 1 high-priority email, 0 open missions needing review.', created_at: '2026-10-27T09:00:03Z', provenance: 'run_9', visibility: 'visible' },
+        { message_id: 'm2', thread_id: 'thr_1', role: 'assistant', content: '[local-skeleton runner v1]\nRelevant memory:\n- User prefers concise morning briefings.\n\nToday you have two calendar events and one high-priority email.', created_at: '2026-10-27T09:00:03Z', provenance: 'run_9', visibility: 'visible' },
       ],
       grants: [{ grant_id: 'g1', assistant_id: 'asst_1', tool_id: 'browse', scope: '*', expires_at: '2026-11-27T00:00:00Z', revoked_at: null, created_at: '2026-10-27T10:00:00Z', constraints: {} }],
       approvals: [{ approval_id: 'appr_1', assistant_id: 'asst_1', actor_id: 'u1', decision: 'pending', expires_at: '2026-10-27T12:00:00Z', policy_snapshot: 'send_message:*', created_at: '2026-10-27T10:30:00Z', action_id: 'act_1' }],
@@ -36,7 +36,7 @@
     };
     db.routines = [{ routine_id: 'rout_1', assistant_id: 'asst_1', name: 'Morning briefing', trigger_type: 'daily', trigger_spec: { time: '09:00' }, timezone: 'UTC', quiet_hours: null, enabled: true, last_result: 'triggered', last_run_at: '2026-10-27T09:00:00Z', next_at: '2026-10-28T09:00:00Z', created_at: '2026-10-27T08:00:00Z', updated_at: '2026-10-27T09:00:00Z' }];
     db.connectors = [{ connector_id: 'conn_1', name: 'Weather', kind: 'http', base_url: 'https://w.example.com', auth_present: true, enabled: true, created_at: '2026-10-27T08:00:00Z', updated_at: '2026-10-27T08:00:00Z' }];
-    db.delegations = [{ delegation_id: 'dlg_1', assistant_id: 'asst_1', task: 'Add a health endpoint to the control plane', target_system: 'pi', status: 'running', artifact_refs: ['artifact://mission/MSN-1'], created_at: '2026-10-27T10:00:00Z', updated_at: '2026-10-27T10:05:00Z' }];
+    db.delegations = [{ delegation_id: 'dlg_1', assistant_id: 'asst_1', task: 'Add a health endpoint to the control plane', target_system: 'pi', status: 'running', artifact_refs: ['artifact://session/s-1'], created_at: '2026-10-27T10:00:00Z', updated_at: '2026-10-27T10:05:00Z' }];
     const tools = [
       { tool_id: 'chat', description: 'Respond in conversation.', sensitive: false, granted: true },
       { tool_id: 'read_memory', description: 'Read the user’s assistant memory.', sensitive: false, granted: true },

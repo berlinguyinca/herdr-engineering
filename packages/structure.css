@@ -3,7 +3,7 @@
    2. One primary action per view: filled accent buttons that are not the page's main action look like secondary buttons.
    3. Two corner radii (controls 4 px, containers 10 px; status dots stay round). */
 #view .ov-heading a, #view .ov-row > div > a, #view .ov-history a, #view .as-story a, #view .rel dd a, #view .rel nav a,
-#view .sw-links a, #view a.cia-name, #view .ci-ob-worst button, #view a.mc-title, #view #session-mission a, #view .sw-llm-link, #view .hd-linkbtn, #view .sd-back, #view > a:first-child { display: inline-flex; align-items: center; min-height: 24px; }
+#view .sw-links a, #view a.cia-name, #view .ci-ob-worst button, #view .sw-llm-link, #view .hd-linkbtn, #view .sd-back, #view > a:first-child { display: inline-flex; align-items: center; min-height: 24px; }
 #view .ov-note a { display: inline-block; min-height: 24px; line-height: 24px; }
 #view details > summary { min-height: 24px; box-sizing: border-box; }
 #view input:not([type=checkbox]):not([type=radio]), #view select, #view textarea { min-height: 28px; box-sizing: border-box; }

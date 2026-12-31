@@ -29,7 +29,7 @@ const mount = async (source) => { const el = { innerHTML: '' }; const returned =
 // The sidebar is in EVERY dashboard screenshot the ui-gates compare (docs/operations/ui-gates.md): the five
 // captured surfaces are full-page captures of #/herd and #/personal-assistant, so one new sidebar row
 // re-baselines all of them at desktop light and dark, and the row count is already tight enough that a
-// content change on Missions overflows a phone (pipeline 1243). Diagnostics describes hosts, so it is a tab
+// content change on Agents overflows a phone (pipeline 1243). Diagnostics describes hosts, so it is a tab
 // of the Hosts section instead: one click from every Hosts page, highlighted in the sidebar with them, and
 // the Hosts section has no committed baselines at all, so no captured surface moves.
 // What a page must never show is its own commentary. A `//` line written inside the markup template is not a

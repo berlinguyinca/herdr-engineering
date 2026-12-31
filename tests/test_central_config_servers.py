@@ -536,7 +536,7 @@ def test_keyed_mode_still_serves_a_minimal_health_without_a_key(tmp_path, monkey
         status, body = call("GET", "/api/v1/health")
         assert status == 200
         assert set(_json.loads(body)) == {"status", "version", "commit"}
-        assert call("GET", "/api/v1/missions")[0] == 401
+        assert call("GET", "/api/v1/sessions")[0] == 401
         status, body = call("GET", "/api/v1/health", headers={"X-API-Key": key})
         assert status == 200 and "capabilities" in _json.loads(body)
         # a wrong key gets the minimal view, not an error and not the full payload

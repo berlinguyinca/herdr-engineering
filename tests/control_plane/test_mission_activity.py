@@ -166,15 +166,10 @@ def request(server, path, key='viewer', body=None):
         return error.code, json.load(error)
 
 
-def test_http_routes_roles_empty_detail_and_capability(server):
-    assert request(server, '/api/v1/mission-activity')[1]['activities'] == []
-    assert request(server, '/api/v1/missions/pi%3AMSN-one/activity')[1] == {'activity': None}
+def test_http_ingest_requires_ingest_role_and_does_not_append_events(server):
     assert request(server, '/api/v1/ingest', body=envelope())[0] == 403
     assert request(server, '/api/v1/ingest', key='ingest', body=envelope())[0] == 200
-    assert request(server, '/api/v1/missions/pi%3AMSN-one/activity')[1]['activity']['mission_key'] == KEY
-    assert request(server, '/api/v1/mission-activity', key='bad')[0] == 401
-    assert 'mission_activity_v1' in request(server, '/api/v1/health')[1]['capabilities']
-    assert server.repo.list_missions() == []
+    assert server.repo.mission_activity.get(KEY)['mission_key'] == KEY
     assert server.repo._event_order == []
 
 
