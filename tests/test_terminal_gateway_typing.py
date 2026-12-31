@@ -307,6 +307,27 @@ def test_an_approval_keeps_what_allow_changed_while_the_gateway_ran(home):  # no
     assert gateway.cfg.control_nodes == {IPAD_NODE, LAPTOP_NODE, PHONE_NODE}
 
 
+def test_a_command_waiting_at_its_prompt_does_not_undo_an_approval(home):  # noqa: F811
+    api = localapi("ts.sock", peers=["alice-laptop", "alice-ipad"])
+
+    class Prompt(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+        def readline(self, *_) -> str:  # the approval arrives while the person reads the question
+            gwi.remember_typing(home / CONFIG, PHONE_NODE, state_dir=home)
+            return "y\n"
+    try:
+        install(home, "ts.sock", allow_typing=[IPAD_NODE])
+        with pytest.raises(gwi.InstallError, match="changed meanwhile"):
+            gwi.set_typing(home, ["alice-laptop"], add=True, platform="linux", activate=False, stdin=Prompt(), out=io.StringIO(),
+                           command=[sys.executable, "-m", "herdr_engineering.cli"])
+    finally:
+        api.shutdown()
+        api.server_close()
+    assert nodes(home / CONFIG) == sorted([IPAD_NODE, PHONE_NODE])
+
+
 @pytest.mark.parametrize("second", [True, False])
 def test_two_answers_at_once_write_once_and_neither_fails(tmp_path, second):
     s = Setup(tmp_path, delay=0.3)

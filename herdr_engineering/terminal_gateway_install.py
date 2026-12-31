@@ -414,7 +414,8 @@ def set_typing(home: Path, names: Sequence[str], *, add: bool, platform: str | N
     if new == current:
         print(f"{', '.join(sorted(chosen))} may type already; nothing changed.", file=out)
         return
-    document = yaml.safe_load(path.read_text())
+    before = path.read_text()
+    document = yaml.safe_load(before)
     document["terminal_gateway"]["control_nodes"] = sorted(new)
     try:
         parse_config(document["terminal_gateway"], state_dir=home)
@@ -429,6 +430,8 @@ def set_typing(home: Path, names: Sequence[str], *, add: bool, platform: str | N
     print(f"May type afterwards: {', '.join(sorted(new)) or 'nobody (watch-only)'}\n"
           "A running gateway restarts, which ends its open terminals.", file=out)
     _confirm(yes, stdin, out)
+    if path.read_text() != before:  # such as a device approved in the app
+        raise InstallError(f"{path} changed meanwhile, so nothing was changed; run it again")
     text = _stamp(yaml.safe_dump(document, sort_keys=False))
     if add:
         environment = {"HERDR_ENGINEERING_CONFIG": str(path)}
