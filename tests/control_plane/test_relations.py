@@ -821,3 +821,59 @@ def test_only_an_equal_legacy_observation_yields_to_its_provider_scoped_run(lega
     assert _ids(found, "ci") == ({"7:1"} if collapsed else set())
     assert ("ci" in found["partial"]) is not collapsed
     assert (relations.related(repo, "ci", "7:1") is not None) is collapsed
+
+
+@pytest.mark.parametrize("evidence", ["run", "review"])
+def test_session_links_pull_requests_of_its_own_runs_and_reviews(evidence):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/app", commit_sha="a" * 40)
+    if evidence == "run":
+        repo.observe_ci_pipeline(
+            {
+                "repository": "github.com/org/app",
+                "provider_repo_id": 7,
+                "run_number": 1,
+                "revision": "a" * 40,
+                "ref": "refs/pull/42/head",
+            }
+        )
+    else:
+        repo.upsert_review(
+            "r", session_id="s", repository="github.com/org/app", pull_request_number=42
+        )
+    for key, slug, number in (
+        ("right", "github.com/org/app", 42),
+        ("next", "github.com/org/app", 43),
+        ("foreign", "gitlab.com/org/app", 42),
+    ):
+        repo.upsert_pull_request(key, repository=slug, number=number)
+    assert _ids(relations.related(repo, "session", "s"), "pr") == {"right"}
+
+
+@pytest.mark.parametrize(("other", "found"), [("org/app", True), ("org/different", False)])
+def test_numeric_project_keeps_runs_recorded_before_the_provider_address(other, found):
+    repo = ControlPlaneRepo()
+    row = {"provider_repo_id": 9}
+    repo.observe_ci_pipeline({**row, "repository": f"github.com/{other}", "run_number": 1})
+    repo.observe_ci_pipeline(
+        {
+            **row,
+            "repository": "github.com/org/app",
+            "run_number": 2,
+            "provider_url": "https://ci.test",
+        }
+    )
+    answer = relations.related(repo, "project", "9")
+    assert (_ids(answer, "ci") == {"9:1", "9:2"}) if found else answer is None
+
+
+def test_a_display_name_does_not_contradict_the_qualified_repository():
+    run = relations._run_context(
+        {
+            "repository": "app",
+            "repository_id": "github.com/org/app",
+            "forge_url": "https://github.com/org/app/pull/7",
+        }
+    )
+    assert not run.get("repository_identity_conflict")
+    assert run["repository_id"] == "github.com/org/app" and run["pull_request_number"] == 7

@@ -253,6 +253,12 @@ def _run_context(row):
                 run["repository_identity_conflict"] = True
                 continue
             raw = raw.strip()
+            if (
+                key == "repository"
+                and (link or transport or qualified)
+                and project_links._display_name(raw)
+            ):
+                continue  # a name for people; the qualified fields settle the identity
             if raw.startswith("//"):
                 raw = "https:" + raw
             if "://" not in raw and "@" not in raw:
@@ -405,7 +411,7 @@ def related(repo, kind, entity_id, *, now_llm=True):
             "problems": sum(p.get("count", 0) for p in problems),
         }
 
-    if kind in ("ci", "review", "pr", "project"):
+    if kind in ("session", "ci", "review", "pr", "project"):
         reviews = optional("reviews", repo.list_reviews)
         pulls = optional(
             "pull_requests", lambda: [_pull_context(p) for p in repo.list_pull_requests()]
@@ -496,12 +502,15 @@ def related(repo, kind, entity_id, *, now_llm=True):
                     )
         except Exception:  # noqa: BLE001
             partial.append("services")
-        for row in pipelines():
-            if _repo_match(s, row):
-                c.add("ci", _ci_item(row))
-        for r in optional("reviews", repo.list_reviews):
-            if r.get("session_id") == entity_id:
-                c.add("review", _review_item(r))
+        own_runs = [row for row in runs if _repo_match(s, row)]
+        own_reviews = [r for r in reviews if r.get("session_id") == entity_id]
+        for row in own_runs:
+            c.add("ci", _ci_item(row))
+        for r in own_reviews:
+            c.add("review", _review_item(r))
+        for p in pulls:
+            if any(linked(record, p) for record in (*own_runs, *own_reviews)):
+                c.add("pr", _pr_item(p))
         extra["llm"] = llm(session=entity_id)
     elif kind == "host":
         host = repo.get_host(entity_id)
@@ -592,10 +601,12 @@ def related(repo, kind, entity_id, *, now_llm=True):
             for r in runs
             if r.get("provider_repo_id") is not None and str(r["provider_repo_id"]) == entity_id
         ]
-        providers = {r.get("provider_url") for r in numbered}
+        # Runs recorded before an upgrade have no provider address. They are
+        # kept while their repository agrees with the others.
+        providers = {r["provider_url"] for r in numbered if r.get("provider_url")}
         paths = {r.get("repository_id") or r.get("repository") for r in numbered}
         if numbered and (
-            len(providers) != 1
+            len(providers) > 1
             or entity_id in collisions
             or any(r.get("repository_identity_conflict") for r in numbered)
             or (len(paths) > 1 and not all(matches(next(iter(paths)), path) for path in paths))
