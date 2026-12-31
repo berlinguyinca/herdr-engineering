@@ -23,7 +23,8 @@ Config (``disk_hygiene`` in the herdr-eng config; everything optional, default o
     disk_hygiene: {enabled: true, repos: [], roots: [], finished_roots: [], worktree_ttl_days: 7,
                    min_idle_hours: 2, pr_source: gh,          # gh | git (offline, ancestry only)
                    worktrees: {enabled: true},
-                   tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true},
+                   tmp: {enabled: true, min_age_hours: 6, pytest_keep: 3, postgres: true,
+                         basetemp_roots: [], basetemp_idle_hours: 24},     # pytest --basetemp dirs, opt-in
                    xcode: {enabled: true, min_idle_days: 2},          # macOS only
                    lowdisk: {enabled: true, min_free_gb: 15},         # macOS only; shuts down simulators, clears poster stores
                    ai_sync: {enabled: true, max_age_days: 7, keep: 20},  # prunes ~/.ai-sync-backups snapshots
@@ -113,6 +114,8 @@ class Policy:
     tmp_min_age_hours: float = 6.0
     tmp_pytest_keep: int = 3
     tmp_postgres: bool = True
+    tmp_basetemp_roots: tuple[str, ...] = ()
+    tmp_basetemp_idle_hours: float = 24.0
     xcode_min_idle_days: float = 2.0
     lowdisk_min_free_gb: float = 15.0
     ai_sync_max_age_days: float = 7.0
@@ -141,7 +144,8 @@ _TOP_KEYS = frozenset({"enabled", "repos", "roots", "finished_roots", "worktree_
 _SECTION_KEYS = {"worktrees": frozenset({"enabled"}),
                  "docker": frozenset({"enabled", "min_age_hours", "volume_min_age_hours", "builder_prune",
                                       "builder_keep_storage", "image_prune"}),
-                 "tmp": frozenset({"enabled", "min_age_hours", "pytest_keep", "postgres"}),
+                 "tmp": frozenset({"enabled", "min_age_hours", "pytest_keep", "postgres", "basetemp_roots",
+                                   "basetemp_idle_hours"}),
                  "xcode": frozenset({"enabled", "min_idle_days"}),
                  "lowdisk": frozenset({"enabled", "min_free_gb"}),
                  "ai_sync": frozenset({"enabled", "max_age_days", "keep"})}
@@ -195,6 +199,8 @@ def _parse_policy(cfg: dict[str, Any]) -> Policy:
         tmp_min_age_hours=_number(tmp.get("min_age_hours", 6), "tmp.min_age_hours"),
         tmp_pytest_keep=keep,
         tmp_postgres=_flag(tmp.get("postgres", True), "tmp.postgres"),
+        tmp_basetemp_roots=absolute_roots(tmp.get("basetemp_roots"), "tmp.basetemp_roots"),
+        tmp_basetemp_idle_hours=_number(tmp.get("basetemp_idle_hours", 24), "tmp.basetemp_idle_hours"),
         xcode_min_idle_days=_number(xcode.get("min_idle_days", 2), "xcode.min_idle_days"),
         lowdisk_min_free_gb=_number(lowdisk.get("min_free_gb", 15), "lowdisk.min_free_gb"),
         ttl_days=_number(cfg.get("worktree_ttl_days", 7), "worktree_ttl_days"),
@@ -526,7 +532,9 @@ def _machine_jobs(policy: Policy, *, only: str | None, dry_run: bool, extra_repo
     if policy.tmp and only in (None, "tmp"):
         guarded("tmp", lambda: mh.sweep_tmp(
             temp_roots=list(system_temp_roots()), min_age_seconds=policy.tmp_min_age_hours * 3600,
-            pytest_keep=policy.tmp_pytest_keep, postgres=policy.tmp_postgres, dry_run=dry_run))
+            pytest_keep=policy.tmp_pytest_keep, postgres=policy.tmp_postgres, dry_run=dry_run,
+            basetemp_roots=[Path(r).expanduser() for r in policy.tmp_basetemp_roots],
+            basetemp_idle_seconds=policy.tmp_basetemp_idle_hours * 3600))
     if policy.xcode and only in (None, "xcode"):
         guarded("xcode", lambda: mh.sweep_xcode(
             derived_data_root=mh.default_derived_data(),
@@ -590,7 +598,8 @@ def main_args(args: argparse.Namespace) -> int:
         report = {"policy": {"enabled": policy.enabled, "worktrees": policy.worktrees,
                              "docker": policy.docker, "tmp": policy.tmp, "xcode": policy.xcode,
                              "lowdisk": policy.lowdisk, "ai_sync": policy.ai_sync, "ttl_days": policy.ttl_days,
-                             "pr_source": policy.pr_source, "finished_roots": list(policy.finished_roots)},
+                             "pr_source": policy.pr_source, "finished_roots": list(policy.finished_roots),
+                             "basetemp_roots": list(policy.tmp_basetemp_roots)},
                   "job_failures": job_failures()}
         if policy.config_error:
             report["status"] = "config_unreadable"

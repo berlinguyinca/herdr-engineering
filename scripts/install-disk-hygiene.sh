@@ -3,7 +3,8 @@
 #   worktrees  hourly      herdr-eng disk-hygiene run --only worktrees   (finished worktrees + targets)
 #   docker     nightly     herdr-eng disk-hygiene run --only docker      (labelled test containers, unused anonymous volumes >24h)
 #   tmp        hourly      herdr-eng disk-hygiene run --only tmp         (old pytest run dirs, orphaned test postgres,
-#                                                                         abandoned stopped host-pg-* data dirs)
+#                                                                         abandoned stopped host-pg-* data dirs,
+#                                                                         idle basetemps under tmp.basetemp_roots)
 #   xcode      hourly      herdr-eng disk-hygiene run --only xcode       (idle DerivedData; macOS only)
 #   lowdisk    every 15 m  herdr-eng disk-hygiene run --only lowdisk     (below the free-space threshold, shut down
 #                                                                          unreferenced booted simulators; macOS only)
