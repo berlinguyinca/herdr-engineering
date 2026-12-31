@@ -18,7 +18,7 @@ import re
 import stat
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -226,7 +226,7 @@ def fork(path: Path, history: History, message: str) -> str | None:
     renamed = {e["uuid"]: str(uuid.uuid4()) for e in cut}
     written = [e for e in cut if e.get("type") != "progress"]
     new = str(uuid.uuid4())
-    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     lines = []
     for index, original in enumerate(written):
         parent = original.get("parentUuid")

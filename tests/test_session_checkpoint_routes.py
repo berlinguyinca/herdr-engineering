@@ -1,0 +1,223 @@
+"""Listing and restoring checkpoints over the gateway, on an isolated Herdr server, a real checkout and real session records."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("aiohttp")
+
+from herdr_engineering.terminal_gateway import Gateway, GatewayConfigError, parse_config  # noqa: E402
+from tests.handoff_controller_herdr import isolated_herdr  # noqa: E402
+from tests.test_session_checkpoints import SID, Recorder, git, work  # noqa: E402, F401
+from tests.test_terminal_gateway import IPAD, PHONE, audit, config, drive  # noqa: E402
+
+pytestmark = pytest.mark.herdr_server
+
+
+class Setup:
+    def __init__(self, tmp_path: Path, root: Path, herdr, *, agent: str = "claude", state: str = "idle") -> None:
+        self.tmp, self.root, self.herdr = tmp_path, root, herdr
+        self.env = {**herdr.env, "HERDR_SOCKET_PATH": os.path.relpath(herdr.root / "s.sock")}
+        self.home = Path(herdr.env["HOME"])
+        self.made = Recorder(self.home, root)
+        self.first = self.made.ask("change a")
+        self.made.edit("a.txt", "one\n")
+        self.made.answer()
+        self.second = self.made.ask("add b", **{"a.txt": True})
+        self.made.edit("b.txt", "two\n")
+        self.made.answer()
+        run = lambda *a: json.loads(herdr._herdr(*a).stdout or "{}")  # noqa: E731
+        self.pane = run("workspace", "create", "--cwd", str(root), "--no-focus")["result"]["root_pane"]["pane_id"]
+        self.report(agent, state)
+
+    def report(self, agent: str, state: str) -> None:
+        """The state first: once the agent's own integration reported the session, Herdr takes states from it alone."""
+        source = f"herdr:{agent}"
+        self.herdr._herdr("pane", "report-agent", self.pane, "--source", "test", "--agent", agent, "--state", state)
+        self.herdr._herdr("pane", "report-agent-session", self.pane, "--source", source, "--agent", agent,
+                          "--agent-session-id", SID)
+
+    def gateway(self, **kw) -> Gateway:
+        cfg = config(self.tmp / "state", review_roots=(self.root,), checkpoint_restore=True, **kw)
+        return Gateway(cfg, env=self.env, whois=lambda ip: IPAD if ip == "127.0.0.2" else PHONE)
+
+    async def review(self, client) -> dict:
+        answer = await client.get(f"/v1/panes/{self.pane}/review")
+        assert answer.status == 200, await answer.text()
+        return await answer.json()
+
+    async def restore(self, client, view: dict, message: str, mode: str = "conversation", **change):
+        point = next(p for p in view["checkpoints"] if p["id"].startswith(message))
+        body = {"checkpoint_id": point["id"], "mode": mode, "revision": view["revision"], **change.pop("body", {})}
+        return await client.post(f"/v1/panes/{self.pane}/review/restore", json=body,
+                                 headers={"X-Herdr-Session": change.pop("session", view["session_key"])})
+
+    def records(self) -> list[Path]:
+        return sorted(self.made.path.parent.glob("*.jsonl"))
+
+
+@pytest.fixture
+def host(monkeypatch, tmp_path):
+    """An isolated Herdr whose panes find ``claude`` only where a test puts it."""
+    binaries = tmp_path / "agents"
+    binaries.mkdir()
+    herdr = shutil.which("herdr")
+    if not herdr:
+        pytest.skip("herdr binary not installed")
+    (binaries / "herdr").symlink_to(herdr)
+    monkeypatch.setenv("PATH", f"{binaries}:/usr/bin:/bin")
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    with isolated_herdr("checkpoints") as isolated:
+        # A login shell puts the system's folders first again (macOS path_helper), where a real claude may be installed.
+        for profile in (".profile", ".zprofile", ".zshrc", ".bash_profile"):
+            (Path(isolated.env["HOME"]) / profile).write_text(f"PATH={binaries}:/usr/bin:/bin\nexport PATH\n")
+        yield isolated, binaries
+
+
+def program(binaries: Path, then: str) -> Path:
+    """A ``claude`` for the panes that notes how it was started."""
+    started = binaries / "started.txt"
+    (binaries / "claude").write_text(f'#!/bin/sh\necho "$@" >> {started}\n{then}\n')
+    (binaries / "claude").chmod(0o755)
+    return started
+
+
+def test_review_lists_messages_and_a_refused_restore_changes_nothing(host, work, tmp_path):  # noqa: F811
+    herdr, _ = host
+    setup = Setup(tmp_path, work, herdr)
+    original = setup.made.path.read_bytes()
+
+    async def scenario(client):
+        view = await setup.review(client)
+        assert view["restore"]["available"] and view["restore"]["modes"] == ["conversation", "conversation_and_files"]
+        assert [p["message"] for p in view["checkpoints"]] == ["change a", "add b"]
+        assert "+one" in view["checkpoints"][0]["diff"] and "+two" in view["checkpoints"][1]["diff"]
+        assert "restore_v1" in (await (await client.get("/v1/overview")).json())["features"]
+        for wrong, status in ((dict(session="other"), 409), (dict(body={"revision": "old"}), 409),
+                              (dict(body={"mode": "files"}), 400), (dict(body={"path": "/etc"}), 400)):
+            answer = await setup.restore(client, view, setup.second, **wrong)
+            assert answer.status == status, (wrong, await answer.text())
+        setup.made.ask("one more", **{"a.txt": True, "b.txt": True})  # the conversation went on
+        stale = await setup.restore(client, view, setup.second)
+        assert stale.status == 409 and "changed" in (await stale.json())["error"]
+
+    drive(setup.gateway(), scenario)
+    assert setup.records() == [setup.made.path] and setup.made.path.read_bytes().startswith(original)
+    assert (work / "a.txt").read_text() == "one\n" and (work / "b.txt").read_text() == "two\n"
+
+
+def test_a_busy_agent_is_left_alone(host, work, tmp_path):  # noqa: F811
+    setup = Setup(tmp_path, work, host[0], state="working")
+
+    async def scenario(client):
+        answer = await setup.restore(client, await setup.review(client), setup.second, "conversation_and_files")
+        assert answer.status == 409 and "idle" in (await answer.json())["error"]
+
+    drive(setup.gateway(), scenario)
+    assert setup.records() == [setup.made.path] and (work / "b.txt").exists()
+
+
+def test_files_are_left_alone_while_another_agent_works_in_the_checkout(host, work, tmp_path):  # noqa: F811
+    herdr, _ = host
+    setup = Setup(tmp_path, work, herdr)
+    made = json.loads(herdr._herdr("workspace", "create", "--cwd", str(work), "--no-focus").stdout)
+    herdr._herdr("pane", "report-agent", made["result"]["root_pane"]["pane_id"], "--source", "test", "--agent", "claude",
+                 "--state", "working")
+
+    async def scenario(client):
+        answer = await setup.restore(client, await setup.review(client), setup.second, "conversation_and_files")
+        assert answer.status == 409 and "Another agent" in (await answer.json())["error"]
+
+    drive(setup.gateway(), scenario)
+    assert setup.records() == [setup.made.path] and (work / "b.txt").exists()
+
+
+def test_a_watching_device_cannot_restore(host, work, tmp_path):  # noqa: F811
+    setup = Setup(tmp_path, work, host[0])
+
+    async def scenario(client):
+        answer = await client.post(f"/v1/panes/{setup.pane}/review/restore", json={})
+        assert answer.status == 403
+
+    drive(setup.gateway(), scenario, source="127.0.0.3")
+    assert setup.records() == [setup.made.path]
+
+
+def test_other_agents_say_why_they_cannot(host, work, tmp_path):  # noqa: F811
+    setup = Setup(tmp_path, work, host[0], agent="codex")
+
+    async def scenario(client):
+        view = await setup.review(client)
+        assert view["restore"] == {"available": False, "reason": "Restore is not implemented for Codex on this gateway."}
+        assert "checkpoints" not in view
+
+    drive(setup.gateway(), scenario)
+
+
+def test_files_come_back_when_the_agent_does_not_start(host, work, tmp_path):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    started = program(binaries, "exit 1")
+    herdr_timeout = setup.gateway()
+
+    async def scenario(client):
+        view = await setup.review(client)
+        answer = await setup.restore(client, view, setup.first, "conversation_and_files")
+        body = await answer.json()
+        assert answer.status == 502 and "as before" in body["error"], body
+        assert (await setup.review(client))["operations"][0]["status"] == "rolled_back"
+
+    from herdr_engineering import terminal_gateway
+    previous, terminal_gateway.AGENT_SECONDS = terminal_gateway.AGENT_SECONDS, 5
+    try:
+        drive(herdr_timeout, scenario)
+    finally:
+        terminal_gateway.AGENT_SECONDS = previous
+    assert started.read_text() == "\n"  # before the first message there is nothing to resume: a fresh session
+    assert (work / "a.txt").read_text() == "one\n" and (work / "b.txt").read_text() == "two\n"
+
+
+def test_restore_opens_the_earlier_conversation_and_can_be_undone(host, work, tmp_path):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    started = program(binaries, f"exec {herdr.program}")  # the repository's program that Herdr takes for Claude Code
+    head = git(work, "rev-parse", "HEAD")
+    original = setup.made.path.read_bytes()
+
+    async def scenario(client):
+        view = await setup.review(client)
+        answer = await setup.restore(client, view, setup.second, "conversation_and_files")
+        body = await answer.json()
+        assert answer.status == 201, body
+        assert body["pane_id"] != setup.pane and body["restored_files"] == ["b.txt"]
+        assert not (work / "b.txt").exists() and (work / "a.txt").read_text() == "one\n"
+        again = await setup.restore(client, view, setup.second, "conversation_and_files")
+        assert again.status == 409 and (await again.json())["operation"] == body["operation"]
+        now = await setup.review(client)
+        assert now["checkpoints"][0]["id"] != view["checkpoints"][0]["id"]
+        assert now["operations"][0]["undo_available"]
+        undo = await client.post(f"/v1/panes/{setup.pane}/review/restore/{body['operation']}/undo", json={},
+                                 headers={"X-Herdr-Session": view["session_key"]})
+        assert undo.status == 200, await undo.text()
+        assert (work / "b.txt").read_text() == "two\n"
+        missing = await client.post(f"/v1/panes/{setup.pane}/review/restore/{'0' * 24}/undo", json={},
+                                    headers={"X-Herdr-Session": view["session_key"]})
+        assert missing.status == 404
+
+    drive(setup.gateway(), scenario)
+    [new] = [r.stem for r in setup.records() if r != setup.made.path]
+    assert started.read_text() == f"--resume {new}\n"
+    assert len(setup.records()) == 2 and setup.made.path.read_bytes() == original
+    assert git(work, "rev-parse", "HEAD") == head and not git(work, "stash", "list")
+    kinds = [(r["event"], r.get("action"), r.get("status")) for r in audit(tmp_path / "state")]
+    assert ("changed", "session.restore", 201) in kinds and ("changed", "session.restore.undo", 200) in kinds
+
+
+def test_restore_needs_review_roots(tmp_path):
+    raw = {"bind": "100.64.0.8", "users": ["reader"], "checkpoint_restore": True}
+    with pytest.raises(GatewayConfigError):
+        parse_config(raw, state_dir=tmp_path)
