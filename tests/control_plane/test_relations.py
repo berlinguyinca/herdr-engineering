@@ -5,6 +5,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -327,9 +328,88 @@ def test_provider_local_run_collision_is_unavailable_in_both_directions():
                 "ref": "refs/pull/7/head",
             }
         )
-    assert relations.related(repo, "ci", "7:1") is None
+    ambiguous = relations.related(repo, "ci", "7:1")
+    assert ambiguous["relations"] == {} and ambiguous["partial"] == ["ci"]
+    assert relations.related(repo, "ci", "7:2") is None
     for name in ("one", "two"):
-        assert not _ids(relations.related(repo, "pr", name), "ci")
+        found = relations.related(repo, "pr", name)
+        assert not _ids(found, "ci") and found["partial"] == ["ci"]
+
+
+def test_a_run_collision_is_named_only_where_the_runs_would_have_linked():
+    repo, _ = _world()
+    for name in ("one", "two"):
+        repo.observe_ci_pipeline(
+            {
+                "repository": "github.com/org/elsewhere",
+                "provider_url": f"https://{name}.test",
+                "provider_repo_id": 70,
+                "run_number": 1,
+                "revision": "c" * 40,
+                "ref": "refs/pull/5/head",
+            }
+        )
+    for kind, key in (
+        ("session", "s1"),
+        ("review", "r1"),
+        ("pr", "pr1"),
+        ("ci", "7:12"),
+        ("project", "github.com/org/app"),
+    ):
+        assert relations.related(repo, kind, key)["partial"] == [], kind
+    repo.upsert_session("hit", repository_id="github.com/org/elsewhere", commit_sha="c" * 40)
+    repo.upsert_review(
+        "hit", session_id="hit", repository="github.com/org/elsewhere", pull_request_number=5
+    )
+    repo.upsert_pull_request("hit", repository="github.com/org/elsewhere", number=5)
+    for kind, key in (
+        ("session", "hit"),
+        ("review", "hit"),
+        ("pr", "hit"),
+        ("project", "github.com/org/elsewhere"),
+    ):
+        assert relations.related(repo, kind, key)["partial"] == ["ci"], kind
+
+
+@pytest.mark.parametrize(("hours", "linked"), [(0, True), (-3, False), (3, False), (None, True)])
+def test_a_run_outside_the_time_of_the_session_is_not_its_own(hours, linked):
+    repo = ControlPlaneRepo()
+    repo.upsert_session("s", repository_id="github.com/org/app", commit_sha="a" * 40)
+    repo.upsert_review("r", session_id="s", repository="github.com/org/app", pull_request_number=42)
+    repo.upsert_pull_request("p", repository="github.com/org/app", number=42)
+    row = {
+        "repository": "github.com/org/app",
+        "provider_repo_id": 7,
+        "run_number": 1,
+        "revision": "a" * 40,
+        "ref": "refs/pull/42/head",
+    }
+    if hours is not None:
+        row["created_at"] = (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+    repo.observe_ci_pipeline(row)
+    expected = {"7:1"} if linked else set()
+    assert _ids(relations.related(repo, "session", "s"), "ci") == expected
+    assert _ids(relations.related(repo, "review", "r"), "ci") == expected
+    assert _ids(relations.related(repo, "ci", "7:1"), "agents") == ({"s"} if linked else set())
+
+
+def test_retained_runs_are_normalized_once_until_a_run_changes():
+    repo, _ = _world()
+    read, reads = repo.ci_reports, []
+    repo.ci_reports = lambda: reads.append(1) or read()
+    first = relations.related(repo, "session", "s1")
+    assert relations.related(repo, "session", "s1") == first
+    assert relations.related(repo, "pr", "pr1")["partial"] == [] and len(reads) == 1
+    repo.observe_ci_pipeline(
+        {
+            "repository": "github.com/org/app",
+            "provider_repo_id": 7,
+            "run_number": 14,
+            "revision": "a" * 40,
+        }
+    )
+    assert _ids(relations.related(repo, "session", "s1"), "ci") == {"7:12", "7:14"}
+    assert len(reads) == 2
 
 
 def test_explicit_review_mismatch_suppresses_session_run_links_both_ways():
@@ -820,7 +900,9 @@ def test_only_an_equal_legacy_observation_yields_to_its_provider_scoped_run(lega
     found = relations.related(repo, "session", "s")
     assert _ids(found, "ci") == ({"7:1"} if collapsed else set())
     assert ("ci" in found["partial"]) is not collapsed
-    assert (relations.related(repo, "ci", "7:1") is not None) is collapsed
+    run = relations.related(repo, "ci", "7:1")
+    assert _ids(run, "agents") == ({"s"} if collapsed else set())
+    assert run["partial"] == ([] if collapsed else ["ci"])
 
 
 @pytest.mark.parametrize("evidence", ["run", "review"])
@@ -848,6 +930,9 @@ def test_session_links_pull_requests_of_its_own_runs_and_reviews(evidence):
     ):
         repo.upsert_pull_request(key, repository=slug, number=number)
     assert _ids(relations.related(repo, "session", "s"), "pr") == {"right"}
+    assert _ids(relations.related(repo, "pr", "right"), "agents") == {"s"}
+    for key in ("next", "foreign"):
+        assert not _ids(relations.related(repo, "pr", key), "agents")
 
 
 @pytest.mark.parametrize(("other", "found"), [("org/app", True), ("org/different", False)])
