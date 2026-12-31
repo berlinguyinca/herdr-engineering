@@ -203,8 +203,10 @@ class WatcherGate:
             return bool(at and pc.match(rule.policy, rule.request(at.timestamp())).matched)
 
     async def expired(self, attempt_id: UUID) -> bool:
-        """Whether an attempt that is still approved used up its whole rolling window.
+        """Whether an attempt used up its whole rolling window without a STOP since admission.
 
+        This does not read the approval class or the envelope again. A change to them
+        within the caller's last poll before the window ends still counts as expired.
         ``expires_at`` can be earlier, when the approval's own schedule closes.
         """
         return bool(
