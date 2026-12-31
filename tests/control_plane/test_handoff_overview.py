@@ -118,14 +118,14 @@ def test_a_busy_session_contributes_only_its_nearest_handoff_to_a_chain():
     assert len(reg.chain("fan07")["chain"]) <= 3
 
 
-def test_a_long_chain_is_cut_with_explicit_more_markers_and_follows_the_mission():
+def test_a_long_chain_is_cut_with_explicit_more_markers_and_follows_its_sessions():
     clock = [NOW]
     reg = registry(clock)[1]
     for i in range(40):
         clock[0] = f"2026-10-30T10:{i:02d}:00+00:00"
-        make(reg, f"L{i:02d}", src=f"t{i}", dst=f"t{i + 1}", mission_id="m-long")
+        make(reg, f"L{i:02d}", src=f"t{i}", dst=f"t{i + 1}")
     clock[0] = "2026-10-30T11:00:00+00:00"
-    make(reg, "stranger", src="t21", dst="elsewhere", mission_id="m-other")
+    make(reg, "stranger", src="t21", dst="elsewhere")
     out = reg.chain("L20")
     ids = [r["handoff_id"] for r in out["chain"]]
     assert len(ids) == 21 and out["more_before"] and out["more_after"] and ids[out["position"]] == "L20"

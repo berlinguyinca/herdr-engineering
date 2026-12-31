@@ -322,7 +322,7 @@ def test_ingest_delivery_entities_via_http_preserves_counts(server):
         "payload": {"mission_id": "m1", "status": "failed",
                     "passed": 5, "failed": 1, "skipped": 0, "total": 6}})
     assert status == 200, body
-    runs = repo.list_test_runs(mission_id="m1")
+    runs = repo.list_test_runs()
     assert len(runs) == 1 and runs[0]["passed"] == 5
 
 

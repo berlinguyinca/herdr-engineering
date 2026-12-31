@@ -171,9 +171,9 @@ def test_cursor_preserves_full_projection_replay_and_idempotency():
     live.upsert_session("pi:M1", source="pi", summary="Build",status="active")
     live.upsert_session("pi:M1", status="working")
     live.upsert_session("pi:M1", status="blocked")
-    live.add_token_usage({"request_id": "request1", "mission_id": "pi:M1", "model": "gpt",
+    live.add_token_usage({"request_id": "request1", "model": "gpt",
                           "input_tokens": 5, "output_tokens": 3})
-    live.add_resource_usage({"mission_id": "pi:M1", "kind": "cpu", "value": 7})
+    live.add_resource_usage({"kind": "cpu", "value": 7})
     ingest.ingest({"source": "pi", "entity_type": "test_run", "entity_id": "run1",
                    "event_type": "test_run.completed", "payload": {"mission_id": "M1", "passed": 2}})
     ingest.ingest({"source": "fabric-agent", "entity_type": "host", "entity_id": "host1",
@@ -195,7 +195,7 @@ def test_cursor_preserves_full_projection_replay_and_idempotency():
         bridge.load_into(restored, source)
         assert restored.get_session("pi:M1")["summary"] == "Build"
         assert restored.get_session("pi:M1")["status"] == live.get_session("pi:M1")["status"]
-        assert restored.usage_analytics(mission_id="pi:M1") == live.usage_analytics(mission_id="pi:M1")
+        assert restored.usage_analytics() == live.usage_analytics()
         assert restored.get_test_run("run1") == live.get_test_run("run1")
         assert restored.graph.snapshot() == live.graph.snapshot()
         assert restored.get_host("host1")["maintenance"] is True

@@ -69,7 +69,7 @@ def test_replay_keeps_the_first_reference_even_if_a_conflicting_event_is_in_the_
     r = named()
     # a log written by older code, or edited, can hold a later event that names another pull request
     r.record_event("review", "a", "ReviewUpdated", {"status": "approved", "repository": REPO, "pull_request_number": 9},
-                   mission_id=None, session_id=None)
+                   session_id=None)
     r._reviews = {}
     r._rebuild_delivery_from_events()
     rec = r.list_reviews()[0]

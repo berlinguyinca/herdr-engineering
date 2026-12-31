@@ -57,7 +57,7 @@ def projection(repo):
     return json.dumps({"state": repo.export_state(include_history=False),
                        "ledger": repo.ledger.export_checkpoint(),
                        "tokens": repo._token_usage, "resources": {
-                           "|".join(key): rows for key, rows in repo._resource_usage.items()}},
+                           kind: rows for kind, rows in repo._resource_usage.items()}},
                       sort_keys=True, default=str)
 
 

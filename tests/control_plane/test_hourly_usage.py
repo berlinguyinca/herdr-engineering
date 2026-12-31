@@ -36,13 +36,12 @@ def test_rollups_preserve_counts_across_sweeps_and_restarts(usage):
             "model",
             5,
             2,
-            mission_id="m1",
             request_id=request,
             session_id="s1",
             success=False,
         )
     clock[0] = NOW
-    repo.record_token_usage("new", "other", 3, 2, mission_id="m2", request_id="three")
+    repo.record_token_usage("new", "other", 3, 2, request_id="three")
     expected = repo.token_analytics()
     assert expected["total"]["requests"] == 3
     assert sweep_token_usage(repo, raw_retention_days=4) == 3
@@ -58,8 +57,8 @@ def test_rollups_preserve_counts_across_sweeps_and_restarts(usage):
     assert fresh.token_analytics() == expected
     assert fresh.token_analytics(project="proj")["total"]["failed"] == 2
     assert fresh.token_analytics(since="2026-10-22T00:00:00Z")["total"]["requests"] == 1
-    assert fresh.usage_analytics("m1")["tokens"]["total"]["input_tokens"] == 10
-    repo.record_token_usage("proj", "model", 5, 2, mission_id="m1", request_id="one")
+    assert fresh.usage_analytics()["tokens"]["total"]["input_tokens"] == 13
+    repo.record_token_usage("proj", "model", 5, 2, request_id="one")
     assert repo.token_analytics() == expected
     clock[0] += 6 * DAY
     sweep_token_usage(repo, raw_retention_days=4, rollup_retention_days=15)
@@ -85,13 +84,13 @@ def test_rollup_retains_anonymous_requests_without_leaking_fields(usage):
     repo, clock, conn, run = usage
     for _ in range(2):
         repo.record_token_usage("p", "m", 3, 4, cache_write_tokens=5, key_id="unneeded")
-    repo.add_token_usage({"request_id": "r", "input_tokens": 7, "mission_id": "mission"})
+    repo.add_token_usage({"request_id": "r", "input_tokens": 7})
     clock[0] = NOW
     sweep_token_usage(repo, raw_retention_days=4)
     total = repo.token_analytics()["total"]
     assert total["requests"] == 3 and total["cache_write_tokens"] == 10
     assert total["input_tokens"] == 13
-    assert repo.usage_analytics("mission")["tokens"]["total"]["input_tokens"] == 7
+    assert repo.usage_analytics()["tokens"]["total"]["input_tokens"] == 13
     assert "unneeded" not in str(run(conn.fetch("SELECT * FROM llm_usage_hourly")))
     assert repo.token_analytics(since="2026-10-11")["by_project"]["p"]["requests"] == 2
 
@@ -116,7 +115,7 @@ def test_bounded_sweep_reads_pending_raw_and_rolled_hours_once(usage):
         assert repo.usage_analytics()["tokens"]["by_model"]["m"]["input_tokens"] == 10002
 
 
-def test_real_envelope_namespace_fractional_tokens_and_retries(usage):
+def test_real_envelope_fractional_tokens_and_retries(usage):
     from herdr_engineering.control_plane.ingest import IngestService
 
     repo, clock, conn, run = usage
@@ -134,8 +133,7 @@ def test_real_envelope_namespace_fractional_tokens_and_retries(usage):
     IngestService(repo).ingest(event, actor)
     clock[0] += 6 * DAY
     for _ in range(2):
-        assert repo.usage_analytics("pi:M1")["tokens"]["total"]["input_tokens"] == 3
-        assert not repo.usage_analytics("M1")["tokens"]["total"]
+        assert repo.usage_analytics()["tokens"]["total"]["input_tokens"] == 3
         sweep_token_usage(repo, raw_retention_days=4)
     assert run(conn.fetchval("SELECT count(*) FROM llm_usage_hourly")) == 1
 
@@ -151,7 +149,6 @@ def test_database_matches_the_in_memory_breakdowns_before_and_after_retention(us
                 idx,
                 2,
                 session_id="s" + str(idx % 2),
-                mission_id="M",
                 request_id=str(idx),
                 cache_read_tokens=6,
                 reasoning_tokens=2,
@@ -160,7 +157,7 @@ def test_database_matches_the_in_memory_breakdowns_before_and_after_retention(us
     clock[0] = NOW
     for _ in range(2):
         assert repo.token_analytics() == reference.token_analytics()
-        assert repo.usage_analytics("M") == reference.usage_analytics("M")
+        assert repo.usage_analytics() == reference.usage_analytics()
         for session in ("s0", "s1"):
             assert repo.usage_analytics(session_id=session) == reference.usage_analytics(session_id=session)
         assert repo.usage_analytics(session_id="s1")["tokens"]["total"]["input_tokens"] == 4

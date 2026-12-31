@@ -223,14 +223,14 @@ def test_load_into_replays_delivery_entities_from_event_log():
     # Delivery entities survive the restart even with empty structured tables.
     assert counts["events"] == 5
     tr = repo.get_test_run("run1")
-    assert tr["mission_id"] == "pi:M1" and tr["passed"] == 2 and tr["status"] == "ok"
-    assert repo.list_test_runs(mission_id="pi:M1")[0]["test_run_id"] == "run1"
+    assert "mission_id" not in tr and tr["passed"] == 2 and tr["status"] == "ok"
+    assert repo.list_test_runs()[0]["test_run_id"] == "run1"
     build = repo.get_test_run("build1")
-    assert build["mission_id"] == "pi:M1" and build["kind"] == "build"
+    assert "mission_id" not in build and build["kind"] == "build"
     assert repo.get_review("rev1")["findings"][0]["summary"] == "leak"
-    assert repo.list_reviews(mission_id="pi:M1")[0]["review_id"] == "rev1"
+    assert repo.list_reviews()[0]["review_id"] == "rev1"
     assert repo.get_pull_request("pr1")["url"] == "https://github.com/o/r/pull/1"
-    assert repo.list_pull_requests(mission_id="pi:M1")[0]["pr_id"] == "pr1"
+    assert repo.list_pull_requests()[0]["pr_id"] == "pr1"
 
 
 def test_load_into_replays_usage_without_retired_steps():
@@ -257,14 +257,14 @@ def test_load_into_replays_usage_without_retired_steps():
     src = FakeSource(events=events)
     repo = ControlPlaneRepo()
     load_into(repo, src)
-    ua = repo.usage_analytics(mission_id="pi:M1")
+    ua = repo.usage_analytics()
     assert ua["tokens"]["total"]["input_tokens"] == 5
     assert ua["tokens"]["by_model"]["gpt"]["output_tokens"] == 3
     assert "stage_runs" not in repo.export_state()["delivery"]
     # Idempotent: reloading the same event log must not double the projections.
     repo2 = ControlPlaneRepo()
     load_into(repo2, src)
-    ua2 = repo2.usage_analytics(mission_id="pi:M1")
+    ua2 = repo2.usage_analytics()
     assert ua2["tokens"]["total"]["input_tokens"] == 5
     assert "stage_runs" not in repo2.export_state()["delivery"]
 

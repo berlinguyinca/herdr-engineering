@@ -35,10 +35,10 @@ class _FakeEvents:
         if sql.strip().startswith("INSERT") and "RETURNING" in sql:
             row = {
                 "event_id": a[0], "sequence": a[1], "event_type": a[2],
-                "entity_type": a[3], "entity_id": a[4], "mission_id": a[5],
-                "session_id": a[6], "payload": a[7],
-                "source_timestamp": a[8], "ingest_timestamp": a[9],
-                "schema_version": a[10],
+                "entity_type": a[3], "entity_id": a[4],
+                "session_id": a[5], "payload": a[6],
+                "source_timestamp": a[7], "ingest_timestamp": a[8],
+                "schema_version": a[9],
             }
             if any(r["event_id"] == row["event_id"] for r in self.rows):
                 return None
@@ -53,7 +53,7 @@ def _run(coro):
 
 def test_make_event_envelope():
     e = events.make_event("mission", "m1", "MissionCreated",
-                          payload={"title": "x"}, mission_id="m1")
+                          payload={"title": "x"})
     assert e.event_id and e.schema_version == 1
     assert e.entity_type == "mission" and e.entity_id == "m1"
     assert isinstance(e.source_timestamp, datetime) and e.source_timestamp.tzinfo is not None
@@ -64,8 +64,7 @@ def test_append_serializes_dict_payload_to_json_and_read_decodes():
     fake = _FakeEvents()
     store = events.EventStore(fake)
     ev = events.make_event("mission", "m1", "MissionCreated",
-                           payload={"a": 1, "nested": {"b": [1, 2]}},
-                           mission_id="m1")
+                           payload={"a": 1, "nested": {"b": [1, 2]}})
     ev = events.Event(**{**ev.__dict__, "sequence": 0})
     assert _run(store.append(ev)) is True
     # append handed a JSON string to the asyncpg-style conn, not a dict
@@ -77,7 +76,7 @@ def test_append_serializes_dict_payload_to_json_and_read_decodes():
 
 def test_append_is_idempotent_and_sequences():
     store = events.EventStore(_FakeEvents())
-    e1 = events.make_event("mission", "m1", "MissionCreated", mission_id="m1")
+    e1 = events.make_event("mission", "m1", "MissionCreated")
     seq1 = _run(store.next_sequence("mission", "m1"))
     e1 = events.Event(**{**e1.__dict__, "sequence": seq1})
     assert _run(store.append(e1)) is True

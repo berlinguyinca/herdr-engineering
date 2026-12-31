@@ -456,8 +456,8 @@ def test_usage_projection_populated_by_legacy_token_usage_writes():
     clock = {"t": 1_700_000_000.0}
     r = repo.ControlPlaneRepo(now=lambda: clock["t"])
     r.record_token_usage("proj", "gpt-4o", input_tokens=4, output_tokens=2,
-                         request_id="legacy-req", mission_id="pi:m1")
-    a = r.usage_analytics(mission_id="pi:m1")
+                         request_id="legacy-req")
+    a = r.usage_analytics()
     assert a["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 4
     assert a["tokens"]["total"]["output_tokens"] == 2
     # Event-only reload rebuilds the projection from the stored event.
@@ -465,7 +465,7 @@ def test_usage_projection_populated_by_legacy_token_usage_writes():
     state.pop("delivery", None)
     restored = repo.ControlPlaneRepo(now=lambda: clock["t"])
     restored.import_state(state)
-    a2 = restored.usage_analytics(mission_id="pi:m1")
+    a2 = restored.usage_analytics()
     assert a2["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 4
     assert a2["tokens"]["total"]["output_tokens"] == 2
 
