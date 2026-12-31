@@ -180,7 +180,9 @@ def test_contradictions_exit_3(database, cli):
     hold(conn, run, "hold_1")
     hold(conn, run, "hold_2")
     assert cli(start(reservation="hold_1")) == done(True)
-    for changed in (start(reservation="hold_2"), start(), start(reservation="hold_1", agent_id="other")):
+    hold(conn, run, "elsewhere", cluster="other")
+    unusable = (start(reservation="missing"), start(reservation="elsewhere"))
+    for changed in (start(reservation="hold_2"), start(), start(reservation="hold_1", agent_id="other"), *unusable):
         assert cli(changed) == (3, {"ok": False, "error": "session is already recorded with other details"})
     assert cli(event("merge", 1)) == done(True)
     code, result = cli({**event("merge", 1), "at": (START + timedelta(hours=2)).isoformat()})
