@@ -162,13 +162,15 @@ def apply_clamp(env: dict, body: dict, clamp: Clamp) -> dict:
 
     * ``visibility_scope`` becomes ``clamp.scope`` whatever was asked; the ask is kept as ``claimed_visibility_scope``;
     * ``room_id`` becomes ``clamp.room_id``; the sender's room and every other sender-chosen local id
-      (org/project/workspace/mission/task/agent, correlation/causation) is dropped to ``claimed_ids`` and the envelope carries None;
+      (org/project/workspace/task/agent, correlation/causation) is dropped to ``claimed_ids`` and the envelope carries
+      None; the retired ``mission_id`` is dropped altogether;
     * ``evidence_refs`` moves to ``claimed_evidence_refs``;
     * the origin block is kept as ``claimed_origin``.
     """
     env["claimed_visibility_scope"] = body.get("visibility_scope") if isinstance(body.get("visibility_scope"), str) else None
     env["visibility_scope"] = clamp.scope
-    env["claimed_ids"] = {k: env.get(k) for k in ("room_id", *_LOCAL_ID_FIELDS) if env.get(k) is not None}
+    env["claimed_ids"] = {k: env.get(k) for k in ("room_id", *_LOCAL_ID_FIELDS)
+                          if k != "mission_id" and env.get(k) is not None}      # the retired id is not kept even as a claim
     for k in _LOCAL_ID_FIELDS:
         env[k] = None
     # evidence references name the SENDER's artifacts; a mirrored event must not point at a local one

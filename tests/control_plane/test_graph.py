@@ -60,7 +60,7 @@ class _AnyKey:
 
     @staticmethod
     def get(_id, default=None):
-        return {"rooms": ("*",), "missions": ("*",)}
+        return {"rooms": ("*",)}
 
 
 def make():
@@ -411,7 +411,7 @@ def http():
     keys = {"op-" + "k": "operator", "vw-" + "k": "viewer", "in-" + "k": "ingest"}
     # the ingest key is explicitly allowed to address any room (operator YAML control_plane.lineage_key_scopes)
     server = ControlPlaneServer(ControlPlaneRepo(), api_keys=keys,
-                                lineage_key_scopes={"in-" + "k": {"rooms": ["*"], "missions": ["*"]}})
+                                lineage_key_scopes={"in-" + "k": {"rooms": ["*"]}})
     threading.Thread(target=server.serve, daemon=True).start()
     server.wait_until_ready()
     base = f"http://127.0.0.1:{server.port}"

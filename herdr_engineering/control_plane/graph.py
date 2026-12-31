@@ -2121,9 +2121,9 @@ class GraphProjection:
 
     def room_graph(self, principal, contexts, *, node_types: set | None = None, edge_types: set | None = None,
                    limit: int = DEFAULT_NODES, offset: int = 0) -> dict:
-        """Every node type of ONE room's view (the nodes addressed to its scope) with the visible edges among them, paged by ``offset``. Call it on a replayed projection
-        to get the past; the two share every check. Budgets: ``SCAN_BUDGET`` ids examined, ``EDGE_SCAN_TOTAL``
-        incident edges, ``MAX_EDGES`` edges and ``MAX_RESPONSE_BYTES`` bytes; ``truncated_reason`` names the
+        """Every node type of ONE room's view (the nodes addressed to its scope) with the visible edges among them,
+        paged by ``offset``. Call it on a replayed projection to get the past; the two share every check. Budgets:
+        ``SCAN_BUDGET`` ids examined, ``EDGE_SCAN_TOTAL`` incident edges, ``MAX_EDGES`` edges and ``MAX_RESPONSE_BYTES`` bytes; ``truncated_reason`` names the
         one that ended the read and never counts hidden items."""
         if node_types is not None and not node_types <= NODE_TYPES:
             raise ValueError("unknown node_type")
@@ -2247,9 +2247,9 @@ class GraphProjection:
         """T16 M2: ``replay_history: since_join`` for EVERY read, not just ``/lineage``. ``joins`` maps each room the
         reader reads through to the reader's join time. The horizon of an event is the join time of the room that
         SCOPES the event (never a room the caller merely named); an event with no room, or written from a room the
-        reader has no join time for, uses the reader's LATEST join; an
-        unknown event id, or an id shared with an earlier event, is treated as pre-join. Pre-join events lose their id, admission time and removal reason, and an edge that
-        was removed before the reader joined is dropped altogether (no endpoints, no writer). Mutates ``out``."""
+        reader has no join time for, uses the reader's LATEST join; an unknown event id, or an id shared with an
+        earlier event, is treated as pre-join. Pre-join events lose their id, admission time and removal reason, and
+        an edge that was removed before the reader joined is dropped altogether (no endpoints, no writer). Mutates ``out``."""
         if joins is None:
             return out
         first = self._first_ts
@@ -2260,7 +2260,8 @@ class GraphProjection:
             if got is None or latest is None:
                 return True
             ts, room = got
-            # an event written from a room this reader has no join time for: fall back to their latest join, never to "everything is pre-join"
+            # an event written from a room this reader has no join time for: fall back to their latest join,
+            # never to "everything is pre-join"
             horizon = joins.get(room, latest) if room is not None else latest
             return horizon is None or ts < horizon
 

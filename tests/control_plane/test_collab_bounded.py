@@ -534,7 +534,7 @@ def test_nobody_but_the_service_can_write_or_attach_to_accepted_proposal_nodes(w
     w.s.decide_proposal(w.alice, w.room, pid, {"decision": "accept", "expected_digest": w.s.get_proposal(w.alice, w.room, pid)["digest"]})
     art, tnode = "artifact:hcn-proposal." + pid, "task:hcn-delegation." + tid
     keyed = {"kind": "ingest", "id": "key:zz", "authenticated_by": "api_key"}
-    w.ing.key_scopes["key:zz"] = {"rooms": frozenset({w.room}), "missions": frozenset()}
+    w.ing.key_scopes["key:zz"] = {"rooms": frozenset({w.room})}
     before = w.repo.graph.snapshot()
 
     def send(principal, n, etype, payload, entity):

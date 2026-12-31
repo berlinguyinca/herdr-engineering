@@ -54,13 +54,13 @@ def err(fn, *a, **kw):
 def fx(w):
     """The HCN cast over a graph that shares the service's clock, wired as the combined server wires it."""
     repo = ControlPlaneRepo(now=w.s.clock)
-    scope = {"rooms": ("*",), "missions": ("*",)}
+    scope = {"rooms": ("*",)}
     ing = IngestService(repo, key_scopes={n: dict(scope) for n in ("key:writer", "key:op", "key:r1", "key:r2", "key:other")})
     ing.reserved_node = w.s.is_external_node
     ing.service_node = w.s.is_hcn_node
 
     def sink(envelope, principal, valid=None):
-        ing.key_scopes[principal["id"]] = {"rooms": frozenset({envelope["room_id"]}), "missions": frozenset()}
+        ing.key_scopes[principal["id"]] = {"rooms": frozenset({envelope["room_id"]})}
         return ing.ingest(envelope, principal, valid=valid)
     w.s.lineage_sink = sink
     w.s.graph_source = lambda: repo.graph
