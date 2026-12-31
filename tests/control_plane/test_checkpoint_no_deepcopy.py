@@ -18,8 +18,7 @@ def _digest(state) -> str:
 def test_publishing_checkpoint_preserves_state_digest(pg_dsn):
     async def scenario():
         repo = ControlPlaneRepo()
-        mission = repo.create_mission('Ownership regression')
-        repo.upsert_session('owner-session', name='Ada', mission_id=mission)
+        repo.upsert_session('owner-session', name='Ada')
         before = repo.export_state(include_history=False)
         event_core = {name: before[name] for name in CORE_FIELDS}
         capsule = capture_projection(repo, event_core, coverage={'position': 0, 'legacy_rows': 0})

@@ -91,9 +91,18 @@ def _serialized_section_len(name, raw):
 
 def _inflate_bounded(packed):
     decoder = zlib.decompressobj()
-    raw = decoder.decompress(packed, MAX_CHECKPOINT_BYTES + 1)
-    if (len(raw) > MAX_CHECKPOINT_BYTES or decoder.unconsumed_tail
-            or not decoder.eof or decoder.unused_data):
+    # Bound both the output allocation and the unconsumed input copied by
+    # zlib. A single decompress call can reserve several times the raw size.
+    raw = bytearray()
+    for start in range(0, len(packed), CHECKPOINT_CHUNK_BYTES):
+        chunk = packed[start:start + CHECKPOINT_CHUNK_BYTES]
+        while chunk:
+            limit = min(CHECKPOINT_CHUNK_BYTES, MAX_CHECKPOINT_BYTES + 1 - len(raw))
+            raw.extend(decoder.decompress(chunk, limit))
+            if len(raw) > MAX_CHECKPOINT_BYTES or decoder.unused_data:
+                raise CheckpointInvalid('invalid checkpoint compression or size')
+            chunk = decoder.unconsumed_tail
+    if not decoder.eof:
         raise CheckpointInvalid('invalid checkpoint compression or size')
     return raw
 

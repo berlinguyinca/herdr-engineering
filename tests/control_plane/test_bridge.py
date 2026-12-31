@@ -9,14 +9,11 @@ from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 
 class FakeSource:
-    def __init__(self, missions=(), sessions=(), services=(), hosts=(),
+    def __init__(self, sessions=(), services=(), hosts=(),
                  events=()):
-        self._m, self._s, self._sv, self._h, self._e = (
-            list(missions), list(sessions), list(services), list(hosts),
+        self._s, self._sv, self._h, self._e = (
+            list(sessions), list(services), list(hosts),
             list(events))
-
-    def missions(self):
-        return self._m
 
     def sessions(self):
         return self._s
@@ -37,10 +34,7 @@ def _row(**kw):
 
 def test_load_into_populates_repo():
     src = FakeSource(
-        missions=[_row(mission_id="m1", title="Bridge mission", purpose="p",
-                       stage="implementation", status="implementation",
-                       created_at="2026-01-01T00:00:00+00:00")],
-        sessions=[_row(session_id="s1", mission_id="m1", agent_role="coder",
+        sessions=[_row(session_id="s1", agent_role="coder",
                        model="gpt-4", status="active", messages=3,
                        tool_calls=2, created_at="2026-01-02T00:00:00+00:00")],
         services=[_row(service_id="sv1", service_name="api", host_id="h1",
@@ -48,8 +42,8 @@ def test_load_into_populates_repo():
                        created_at="2026-01-03T00:00:00+00:00")],
         hosts=[_row(host_id="h1", hostname="bender", tailnet_ip="100.64.1.1",
                     status="healthy", created_at="2026-01-04T00:00:00+00:00")],
-        events=[_row(event_id="e1", sequence=0, event_type="MissionCreated",
-                     entity_type="mission", entity_id="m1", mission_id="m1",
+        events=[_row(event_id="e1", sequence=0, event_type="SessionCreated",
+                     entity_type="session", entity_id="s1",
                      session_id=None, payload={"title": "x"},
                      source_timestamp="2026-01-01T00:00:00+00:00",
                      ingest_timestamp="2026-01-01T00:00:01+00:00",
@@ -57,19 +51,15 @@ def test_load_into_populates_repo():
     )
     repo = ControlPlaneRepo()
     counts = load_into(repo, src)
-    assert counts == {"missions": 1, "sessions": 1, "services": 1,
+    assert counts == {"sessions": 1, "services": 1,
                       "hosts": 1, "events": 1, "artifacts": 0}
-    m = repo.get_mission("m1")
-    assert m["title"] == "Bridge mission"
-    assert m["stage"] == "implementation"
-    assert m["sessions"] == ["s1"]
     s = repo.get_session("s1")
     assert s["model"] == "gpt-4" and s["messages"] == 3
     sv = repo.get_service("sv1")
     assert sv["url"] == "http://h1:8080"
     h = repo.get_host("h1")
     assert h["host_name"] == "bender"
-    assert repo.stream("mission", "m1")[0]["event_type"] == "MissionCreated"
+    assert repo.stream("session", "s1")[0]["event_type"] == "SessionCreated"
 
 
 def test_load_into_idempotent_and_events_ordered():
@@ -107,7 +97,7 @@ def test_server_hydrates_from_source():
 
 def test_load_into_reconstructs_entities_from_event_log():
     """Durable events (the only thing the write-through sink persists) must
-    rebuild hosts/missions/sessions on hydration even when the structured
+    rebuild hosts/sessions on hydration even when the structured
     tables are empty."""
     ts = "2026-01-01T00:00:00+00:00"
     # asyncpg yields jsonb as a JSON string, so exercise that path too.
@@ -132,17 +122,13 @@ def test_load_into_reconstructs_entities_from_event_log():
     src = FakeSource(events=events)  # structured tables intentionally empty
     repo = ControlPlaneRepo()
     counts = load_into(repo, src)
-    assert counts["hosts"] == 1 and counts["missions"] == 1
+    assert counts["hosts"] == 1 and "missions" not in counts
     assert counts["sessions"] == 1
     assert counts["artifacts"] == 1
     h = repo.get_host("bender")
     assert h["host_name"] == "bender" and h["tailnet_ip"] == "100.64.8.6"
-    m = repo.get_mission("MSN-1")
-    assert m["title"] == "Reconstructed" and m["stage"] == "active"
-    assert m["cwd"] == "/work/msn1"
-    assert m["sessions"] == ["w1H:t1"]
     s = repo.get_session("w1H:t1")
-    assert s["mission_id"] == "MSN-1" and s["agent_role"] == "pi"
+    assert "mission_id" not in s and s["agent_role"] == "pi"
     assert s["cwd"] == "/work/msn1" and s["branch"] == "main@abc123"
     assert s["pid"] == "1234" and s["cmdline"] == "pi --x"
     assert s["summary"] == "fixing bug"
@@ -155,7 +141,7 @@ def test_load_into_reconstructs_entities_from_event_log():
 
 
 def test_load_into_reconstructs_services_from_event_log():
-    """Services, like hosts/missions/sessions, must be rebuilt from durable
+    """Services, like hosts/sessions, must be rebuilt from durable
     events on hydration even when the structured table is empty (the write-
     through sink persists only ``fabric_events``)."""
     ts = "2026-01-01T00:00:00+00:00"
@@ -247,8 +233,8 @@ def test_load_into_replays_delivery_entities_from_event_log():
     assert repo.list_pull_requests(mission_id="pi:M1")[0]["pr_id"] == "pr1"
 
 
-def test_load_into_replays_usage_and_stage_analytics():
-    """Usage analytics (#36) and stage analytics (#37) ride the same durable
+def test_load_into_replays_usage_without_retired_steps():
+    """Usage and old lifecycle events share the same durable
     event log, so an event-only reload must rebuild them or they vanish after a
     restart (issue #40). Replay is idempotent: loading twice yields the same
     projections."""
@@ -274,26 +260,21 @@ def test_load_into_replays_usage_and_stage_analytics():
     ua = repo.usage_analytics(mission_id="pi:M1")
     assert ua["tokens"]["total"]["input_tokens"] == 5
     assert ua["tokens"]["by_model"]["gpt"]["output_tokens"] == 3
-    sa = repo.stage_analytics()
-    # planning -> implementation closed a run (~10s); implementation is still open.
-    assert sa["in_progress"]["pi:M1"] == ["review"]
-    assert sa["stages"]["implementation"]["runs"] == 1
-    assert sa["stages"]["implementation"]["p50_ms"] == 10000
+    assert "stage_runs" not in repo.export_state()["delivery"]
     # Idempotent: reloading the same event log must not double the projections.
     repo2 = ControlPlaneRepo()
     load_into(repo2, src)
     ua2 = repo2.usage_analytics(mission_id="pi:M1")
     assert ua2["tokens"]["total"]["input_tokens"] == 5
-    sa2 = repo2.stage_analytics()
-    assert sa2["stages"]["implementation"]["runs"] == 1
+    assert "stage_runs" not in repo2.export_state()["delivery"]
 
 
 def test_load_into_empty_source():
     repo = ControlPlaneRepo()
     counts = load_into(repo, FakeSource())
-    assert counts == {"missions": 0, "sessions": 0, "services": 0,
+    assert counts == {"sessions": 0, "services": 0,
                       "hosts": 0, "events": 0, "artifacts": 0}
-    assert repo.list_missions() == []
+    assert "missions" not in counts
 
 
 def test_postgres_source_uses_provided_run():
@@ -307,11 +288,9 @@ def test_postgres_source_uses_provided_run():
             yield
 
         async def fetch(self, sql, *args):
-            if "missions" in sql:
-                return [{"mission_id": "m9", "title": "pg", "status": "active",
-                         "created_at": "2026-01-01T00:00:00+00:00"}]
             if "sessions" in sql:
-                return []
+                return [{"session_id": "m9", "title": "pg", "status": "active",
+                         "created_at": "2026-01-01T00:00:00+00:00"}]
             if "services" in sql:
                 return []
             if "hosts" in sql:
@@ -325,8 +304,7 @@ def test_postgres_source_uses_provided_run():
         return asyncio.new_event_loop().run_until_complete(coro)
 
     src = PostgresSource(FakeConn(), run=fake_run)
-    missions = src.missions()
-    assert missions[0]["mission_id"] == "m9"
+    assert src.sessions()[0]["session_id"] == "m9"
     assert len(calls) == 1  # cached — fetched once, reused for all resources
 
 

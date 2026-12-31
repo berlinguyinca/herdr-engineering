@@ -73,7 +73,7 @@ def test_retention_expires_old_telemetry_and_events():
     r._telemetry[hid][0]["at"] = "2000-01-01T00:00:00+00:00"
     r.record_event("session", "s1", "OldEvent", {})
     r._events[("session", "s1")][0]["source_timestamp"] = "2000-01-01T00:00:00+00:00"
-    r.create_mission("keep")
+    r.create_session(agent_role="keep")
     removed = apply_retention(
         r, telemetry_ttl_hours=1, events_ttl_days=1, artifact_ttl_days=1,
         now=_iso_of("2030-01-01T00:00:00+00:00"))
@@ -81,7 +81,7 @@ def test_retention_expires_old_telemetry_and_events():
     assert removed["events"] >= 1  # the backdated event (and any other pre-cutoff)
     assert r.list_telemetry(hid) == []
     # structured entity records are durable — never pruned by retention
-    assert len(r.list_missions()) == 1
+    assert len(r.list_sessions()) == 1
 
 
 def _iso_of(s):
@@ -92,18 +92,18 @@ def _iso_of(s):
 # ------------------------------------------------------------- backup/restore
 def test_export_import_roundtrip():
     r = ControlPlaneRepo()
-    mid = r.create_mission("backup me")
-    r.set_mission_stage(mid, "implementation")
+    mid = r.create_session(agent_role="backup me")
+    r.upsert_session(mid,status="working")
     state = r.export_state()
     r2 = ControlPlaneRepo()
     r2.import_state(state)
-    assert r2.get_mission(mid)["stage"] == "implementation"
-    assert r2.get_mission(mid)["mission_id"] == mid
+    assert r2.get_session(mid)["status"] == "working"
+    assert r2.get_session(mid)["session_id"] == mid
 
 
 def test_export_is_json_serializable():
     r = ControlPlaneRepo()
-    r.create_mission("a")
+    r.create_session(agent_role="a")
     json.dumps(r.export_state())  # must not raise
 
 

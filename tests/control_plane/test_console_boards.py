@@ -115,7 +115,7 @@ def test_command_receipt_does_not_refresh_session_on_replay():
     repo.record_event(
         "session", "s", "SessionCommandSettled", {"status": "delivered"}, session_id="s"
     )
-    repo._sessions = _reconstruct_from_events(repo._events)[1]
+    repo._sessions = _reconstruct_from_events(repo._events)[0]
     assert repo._sessions["s"]["messages"] == 1
     [row] = coordination(repo, HandoffRegistry(repo), now[0])["items"]
     assert row["state"] == "unconfirmed" and row["report_age_seconds"] == 3600
@@ -264,7 +264,7 @@ def test_unrelated_events_do_not_start_the_observation_clock():
     repo = ControlPlaneRepo(now=lambda: now[0])
     registry = HandoffRegistry(repo)
     repo.record_event("session", "s", "SessionCommandQueued", {}, session_id="s")
-    repo._sessions = _reconstruct_from_events(repo._events)[1]
+    repo._sessions = _reconstruct_from_events(repo._events)[0]
     assert coordination(repo, registry, now[0])["items"][0]["observed_seconds"] is None
     now[0] += 600
     repo.upsert_session("s", status="working")

@@ -169,13 +169,21 @@ def test_peer_user_never_ingests(w):
 
 
 @pytest.mark.parametrize("entity_type,event_type", [("host", "host.heartbeat"), ("session", "session.started"),
-                                                    ("mission", "mission.started"), ("task", "task.note"),
+                                                    ("task", "task.note"),
                                                     ("service", "service.registered"), ("note", "note.added")])
 def test_a_peer_may_only_write_lineage(w, entity_type, event_type):
     body = {"schema_version": 2, "event_id": "e1", "source": "herdr", "source_sequence": 1, "entity_type": entity_type,
             "entity_id": "x", "event_type": event_type, "payload": {}, "origin": ORIGIN}
     refused(w.svc.ingest, body, PEER)
     assert w.repo.stream(entity_type, "x") == []
+
+
+def test_a_peer_mission_event_is_refused_as_an_unsupported_type(w):
+    body = {"schema_version": 2, "event_id": "e1", "source": "herdr", "source_sequence": 1, "entity_type": "mission",
+            "entity_id": "x", "event_type": "mission.started", "payload": {}, "origin": ORIGIN}
+    with pytest.raises(ValueError, match="entity type is not accepted"):
+        w.svc.ingest(body, PEER)
+    assert w.repo.stream("mission", "x") == []
 
 
 def test_a_peer_cannot_use_the_v1_path(w):

@@ -176,7 +176,7 @@ def test_writer_fence_covers_concurrent_commits_and_replays_at_the_same_position
         )
         assert len(rows) == 2
         streams, _ = _rebuild_events([dict(row) for row in rows])
-        _, sessions, *_ = _reconstruct_from_events(streams)
+        sessions, *_ = _reconstruct_from_events(streams)
         assert sessions["s"]["status"] == "idle"
         assert capsule["repo"]["sessions"] == sessions
 

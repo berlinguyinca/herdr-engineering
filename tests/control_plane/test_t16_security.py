@@ -110,7 +110,7 @@ def test_ingest_refuses_every_entity_type_that_is_not_on_the_allow_list(entity_t
 def test_the_allow_list_is_exactly_what_the_dispatcher_handles_plus_plain_activity_types():
     # Delivery entities (issue #32) join the dispatched set; they are validated
     # and stored, not silently recorded as plain activity.
-    assert DISPATCHED_ENTITY_TYPES == {"lineage", "host", "session", "mission", "service", "inspector",
+    assert DISPATCHED_ENTITY_TYPES == {"lineage", "host", "session", "service", "inspector",
                                        "test_run", "build", "review",
                                        "review_finding", "pull_request", "token_usage", "resource_usage", "ai_sync", "fleet_rollout"}
     assert INGEST_ENTITY_TYPES - DISPATCHED_ENTITY_TYPES == {"task", "note", "workspace", "ledger",
@@ -158,7 +158,7 @@ def test_forged_session_receipt_cannot_suppress_message_delivery():
             svc.ingest(v2("session", "s1", et, {"operation_id": "op1", "status": "delivered"}, n), KEY)
         with pytest.raises(ValueError):                                       # and as a v1 body
             svc.ingest({"entity_type": "session", "entity_id": "s1", "event_type": et, "payload": {}}, KEY)
-    repo.upsert_session("s1", host_id="h", mission_id=None, agent_role="r", model="m", status="active")
+    repo.upsert_session("s1", host_id="h", agent_role="r", model="m", status="active")
     calls = []
     repo.send_message("s1", "hello", operation_id="op1",
                       dispatcher=lambda *a: calls.append(a) or {"status": "delivered"})

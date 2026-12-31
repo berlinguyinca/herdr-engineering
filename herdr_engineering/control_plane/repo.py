@@ -52,7 +52,7 @@ from .host_metrics_store import ENTITY_TYPE as HOST_METRICS_ENTITY
 from .host_metrics_store import STATE_KEYS as HOST_STATE_KEYS
 from .host_metrics_store import HostMetricsStore, clean_metrics, clean_state
 from .host_problems import compute_problems
-from .ids import new_id, validate_mission_id
+from .ids import new_id
 from .inspector import DURABLE_KINDS, REQUIRED_DURABLE_KINDS, InspectorStore
 from .inspector_store_sql import InspectorWriteMode
 from .journal_suppression import JournalSuppression
@@ -82,28 +82,9 @@ DEPLOYMENT_DURABLE_WRITE_TIMEOUT_S = 10
 # per host stream (older ones stay in the durable sink). Trimmed at 2x to amortise.
 BUILD_CACHE_STREAM_MAX = 500
 
-_STAGES = {
-    "planning", "specification", "ready", "implementation", "testing",
-    "review", "repair", "validation", "pr", "complete", "failed", "cancelled",
-}
 _SERVICE_UNSET = object()
 _SESSION_ACTIONS = {"steer", "approve", "interrupt", "resume", "stop"}
 
-
-
-def _session_mission_identity(mission_id, source):
-    if mission_id is None:
-        return {"mission_key": None, "mission_source": None}
-    if not isinstance(mission_id, str) or not mission_id:
-        raise ValueError("mission_id must be a non-empty string")
-    if ":" in mission_id:
-        namespace, raw_id = mission_id.split(":", 1)
-        if not raw_id or ":" in raw_id or (source != "herdr" and namespace != source):
-            raise ValueError("mission identity conflicts with its source")
-        return {"mission_key": mission_id,
-                "mission_source": "herdr" if namespace == "herdr-ws" else namespace}
-    return {"mission_key": mission_id if source == "herdr" else f"{source}:{mission_id}",
-            "mission_source": source}
 
 
 def _name_prefix(service_name):
@@ -241,7 +222,6 @@ class ControlPlaneRepo:
         self._sink = sink
         self._durable_history = None
         self._now = now or (lambda: time.time())
-        self._missions = {}
         self._sessions = {}
         self._services = {}
         self._journal_policy = journal_suppression if journal_suppression is not None else JournalSuppression()
@@ -261,7 +241,6 @@ class ControlPlaneRepo:
         self._reviews = {}
         self._pull_requests = {}
         self.pull_request_version = 0      # bumped on every change to a PR record: lets a consumer tell cheaply that nothing moved
-        self._stage_runs = {}  # mission_key -> [open+closed stage runs, ...]
         self._token_usage = {}  # request_id -> token usage record (issue #36)
         self._resource_usage = {}  # (mission_id, kind) -> [resource usage record, ...]
         self._telemetry = {}  # host_id -> [sample, ...]
@@ -404,158 +383,19 @@ class ControlPlaneRepo:
     def _stamp(self):
         return _iso(self._now())
 
-    # -------------------------------------------------------------- missions
-    def create_mission(self, title, purpose="", stage="ready"):
-        mid = new_id("mission")
-        rec = {
-            "mission_id": mid, "title": title, "purpose": purpose,
-            "stage": stage, "status": stage, "created_at": self._stamp(),
-            "updated_at": self._stamp(), "sessions": [],
-        }
-        self._missions[mid] = rec
-        self.record_event("mission", mid, "MissionCreated",
-                          {"title": title, "purpose": purpose}, mission_id=mid)
-        return mid
-
-    def get_mission(self, mission_id):
-        rec = self._missions.get(mission_id)
-        if rec is None:
-            for m in self._missions.values():
-                if (m.get("mission_id") == mission_id
-                        and m.get("source", "herdr") == "herdr"):
-                    rec = m
-                    break
-        if rec is None:
-            return None
-        return _copy(rec)
-
-    def _resolve_mission_key(self, mission_id, source="herdr"):
-        """Return the stored key for ``mission_id`` under ``source``.
-
-        For a herdr source the raw ``mission_id`` is the stored key (an exact
-        stored key if present, otherwise the raw id as the legacy fallback).
-        For a non-herdr source the namespaced key (e.g. ``pi:MSN-1``) wins so
-        a session for a pi-sourced mission never attaches to a herdr mission
-        that happens to share the same raw id. An exact stored key that already
-        carries the same source prefix is honoured; otherwise ``None`` is
-        returned (fail closed) so callers never attach a session/stage to an
-        unrelated mission.
-        """
-        if source == "herdr":
-            return mission_id
-        namespaced = f"{source}:{mission_id}"
-        if namespaced in self._missions:
-            return namespaced
-        if mission_id in self._missions and mission_id.startswith(source + ":"):
-            return mission_id
-        return None
-
-    def list_missions(self, status=None):
-        out = [_copy(m) for m in self._missions.values()]
-        if status:
-            out = [m for m in out if m["status"] == status]
-        return _sort_by(out, "created_at", reverse=True)
-
-    def set_mission_stage(self, mission_id, stage, source="herdr"):
-        if stage not in _STAGES:
-            raise ValueError(f"unknown stage: {stage}")
-        key = self._resolve_mission_key(mission_id, source=source)
-        m = self._missions.get(key)
-        if m is None:
-            raise KeyError(mission_id)
-        old = m["stage"]
-        m["stage"] = stage
-        m["status"] = stage
-        m["updated_at"] = self._stamp()
-        self.record_event("mission", key, "MissionStageChanged",
-                          {"from": old, "to": stage}, mission_id=mission_id)
-        self._transition_stage(key, old, stage)
-
-    def _transition_stage(self, mission_key, old, new, when=None):
-        """Record a stage run: close the open run (if any) and open the next.
-
-        Stage durations are derived purely from stage transitions (issue #37).
-        The first observed transition opens the incoming stage's run; a later
-        transition closes the previously open run (``ended_at``/``duration_ms``)
-        and opens the new one. A stage change that repeats the current stage is
-        a no-op so a re-emitted event never truncates an open run.
-
-        ``when`` is the transition timestamp (an ISO string); it defaults to the
-        current clock so live transitions use wall time and event-only replays
-        can supply each event's stored ``source_timestamp``.
-        """
-        if old == new:
-            return
-        now = when or self._stamp()
-        runs = self._stage_runs.setdefault(mission_key, [])
-        if runs and runs[-1].get("ended_at") is None:
-            prev = runs[-1]
-            prev["ended_at"] = now
-            prev["duration_ms"] = max(0, int(
-                self._epoch_ms(now) - self._epoch_ms(prev["started_at"])))
-        runs.append({
-            "mission_id": mission_key, "stage": new,
-            "started_at": now, "ended_at": None, "duration_ms": None,
-        })
-
-    @staticmethod
-    def _epoch_ms(iso: str) -> int:
-        return int(_dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000)
-
-    def stage_analytics(self):
-        """p50/p95 duration per stage plus the bottleneck stage (issue #37).
-
-        Only closed runs contribute to percentiles; the currently open run of a
-        mission appears under ``in_progress`` and never in a percentile.
-        Bottleneck = stage with the largest total closed-run duration, ties
-        broken by stage name.
-        """
-        closed = {}   # stage -> [duration_ms, ...]
-        total = {}    # stage -> sum(duration_ms)
-        in_progress = {}
-        for mission, runs in self._stage_runs.items():
-            for run in runs:
-                stage = run.get("stage")
-                if run.get("ended_at") is None:
-                    in_progress.setdefault(mission, []).append(stage)
-                    continue
-                dur = run.get("duration_ms")
-                if dur is None:
-                    continue
-                closed.setdefault(stage, []).append(dur)
-                total[stage] = total.get(stage, 0) + dur
-        stages = {}
-        for stage, durations in closed.items():
-            srt = sorted(durations)
-            stages[stage] = {
-                "p50_ms": _percentile(srt, 50),
-                "p95_ms": _percentile(srt, 95),
-                "runs": len(durations),
-            }
-        bottleneck = None
-        if total:
-            bottleneck = max(sorted(total), key=lambda s: total[s])
-        return {"stages": stages, "bottleneck": bottleneck,
-                "in_progress": in_progress}
-
     # -------------------------------------------------------------- sessions
-    def create_session(self, mission_id=None, agent_role="", model="",
+    def create_session(self, *, agent_role="", model="",
                        source="herdr"):
         sid = new_id("session")
-        binding = _session_mission_identity(mission_id, source)
         rec = {
-            "session_id": sid, "mission_id": mission_id, "agent_role": agent_role, **binding,
+            "session_id": sid, "agent_role": agent_role,
             "model": model, "status": "active", "created_at": self._stamp(),
             "updated_at": self._stamp(), "messages": 0, "tool_calls": 0,
         }
         self._sessions[sid] = rec
-        if mission_id:
-            key = binding["mission_key"]
-            if key in self._missions:
-                self._missions[key]["sessions"].append(sid)
         self.record_event("session", sid, "SessionCreated",
-                          {"mission_id": mission_id, "agent_role": agent_role, **binding},
-                          mission_id=mission_id, session_id=sid)
+                          {"agent_role": agent_role},
+                          session_id=sid)
         return sid
 
     def _canonical_host(self, host_id):
@@ -661,7 +501,7 @@ class ControlPlaneRepo:
         if session_id not in self._sessions:
             raise KeyError(session_id)
         # Native prompt delivery cannot implement lifecycle transitions or
-        # approve mission decisions. Preserve observed state until telemetry
+        # approve decisions. Preserve observed state until telemetry
         # confirms a supported operation, instead of pretending to resume.
         result = {"operation_id": operation_id or f"command_{uuid4().hex}",
                   "action": action, "status": "failed",
@@ -1392,7 +1232,7 @@ class ControlPlaneRepo:
             self.record_event("host", host_id, "HostHeartbeat", payload)
             return _copy(existing)
 
-    def upsert_session(self, session_id, *, host_id=None, mission_id=None,
+    def upsert_session(self, session_id, *, host_id=None,
                        agent_role="", model="", status="active",
                        cwd=None, branch=None, pid=None, cmdline=None,
                        summary=None, attach=None, source="herdr", pane_id=None,
@@ -1418,10 +1258,7 @@ class ControlPlaneRepo:
         if (existing is not None and host_id is not None
                 and existing.get("host_id") not in (None, host_id)):
             raise ValueError("session host collision; emit a host-namespaced session ID")
-        binding = (_session_mission_identity(mission_id, source)
-                   if mission_id is not None or existing is None else
-                   {field: existing.get(field) for field in ("mission_key", "mission_source")})
-        detail = {"cwd": cwd, "branch": branch, "pid": pid, **binding,
+        detail = {"cwd": cwd, "branch": branch, "pid": pid,
                   "workspace_id": _label(workspace_id), "workspace_name": _label(workspace_name),
                   "cmdline": cmdline, "summary": summary, "attach": attach,
                   "pane_id": pane_id, "terminal_id": terminal_id,
@@ -1433,36 +1270,22 @@ class ControlPlaneRepo:
                   "transcript": transcript, "parent_session_id": _label(parent_session_id, session_id), "name": _label(name),
                   "runtime": runtime}
         if existing is None:
-            rec = {"session_id": session_id, "mission_id": mission_id,
+            rec = {"session_id": session_id,
                    "host_id": host_id, "agent_role": agent_role,
                    "model": model, "status": status,
                    "created_at": stamp, "updated_at": stamp,
                    "messages": 0, "tool_calls": 0, **detail}
             self._sessions[session_id] = rec
-            if mission_id:
-                key = binding["mission_key"]
-                if key in self._missions:
-                    self._missions[key]["sessions"].append(session_id)
             self._session_journaled.pop(session_id, None)
             self.record_event("session", session_id, "SessionStarted",
-                              {"host_id": host_id, "mission_id": mission_id,
+                              {"host_id": host_id,
                                "agent_role": agent_role, "model": model,
                                "status": status, **{k: v for k, v in detail.items() if v is not None}},
-                              mission_id=mission_id, session_id=session_id)
+                              session_id=session_id)
             return _copy(rec)
         existing["updated_at"] = stamp
         if host_id is not None:
             existing["host_id"] = host_id
-        if mission_id is not None:
-            existing["mission_id"] = mission_id
-            # Explicit reassignment replaces reverse membership; a heartbeat
-            # without a mission identity cannot change its namespace.
-            for key, mission in self._missions.items():
-                members = mission["sessions"]
-                if session_id in members and key != binding["mission_key"]:
-                    members.remove(session_id)
-                if key == binding["mission_key"] and session_id not in members:
-                    members.append(session_id)
         if agent_role:
             existing["agent_role"] = agent_role
         if model:
@@ -1478,14 +1301,14 @@ class ControlPlaneRepo:
         # Carry the full identity state in the delta so event-sourced
         # hydration (bridge._reconstruct_from_events) can rebuild the record.
         payload = {"commit_sha": existing.get("commit_sha"), **{k: existing[k] for k in (
-            "host_id", "mission_id", "mission_key", "mission_source", "agent_role", "model",
+            "host_id", "agent_role", "model",
             "status", "cwd", "branch", "pid", "cmdline",
             "summary", "attach", "pane_id", "terminal_id", "herdr_session", "workspace_id", "workspace_name",
             "machine", "agent_session", "revision", "interactive_ready",
             "launch_pending", "state_change_seq", "repository_id", "commit_sha", "worktree_id",
             "transcript", "parent_session_id", "name", "runtime") if existing.get(k) is not None}}
         self.record_event("session", session_id, "SessionUpdated", payload,
-                          mission_id=existing["mission_id"], session_id=session_id,
+                          session_id=session_id,
                           journal=not self._session_repeat(session_id, payload))
         return _copy(existing)
 
@@ -1510,62 +1333,6 @@ class ControlPlaneRepo:
             return True
         self._session_journaled[session_id] = (facts, now)
         return False
-
-    def upsert_mission(self, mission_id, *, title, purpose="", stage="active",
-                       cwd=None, source="herdr", repository_id=None, commit_sha=None, discipline=None):
-        validate_mission_id(mission_id, source)
-        extra = {}
-        if source == "pi" and discipline is not None:
-            from .pi_discipline import project
-            if panel := project(discipline, mission_id):
-                extra["discipline"] = panel
-        key = mission_id if source == "herdr" else f"{source}:{mission_id}"
-        stamp = self._stamp()
-        existing = self._missions.get(key)
-        if existing is None:
-            title = title or mission_id  # only default to the id on create
-            rec = {"mission_id": mission_id, "title": title,
-                   "purpose": purpose, "stage": stage, "status": stage,
-                   "cwd": cwd, "source": source, "mission_key": key,
-                   "repository_id": repository_id, "commit_sha": commit_sha,
-                   "created_at": stamp, "updated_at": stamp,
-                   "sessions": [sid for sid, session in self._sessions.items()
-                                if session.get("mission_key") == key]}
-            self._missions[key] = rec
-            self.record_event("mission", key, "MissionStarted",
-                              {"title": title, "purpose": purpose,
-                               "stage": stage, "cwd": cwd,
-                               "source": source, "repository_id": repository_id,
-                               "commit_sha": commit_sha, **extra},
-                              mission_id=mission_id)
-            return _copy(rec)
-        existing["updated_at"] = stamp
-        if title:
-            existing["title"] = title
-        if purpose:
-            existing["purpose"] = purpose
-        if cwd:
-            existing["cwd"] = cwd
-        if repository_id is not None and repository_id != existing.get("repository_id") and commit_sha is None:
-            existing["commit_sha"] = None
-        for field, value in (("repository_id", repository_id), ("commit_sha", commit_sha)):
-            if value is not None:
-                existing[field] = value
-        previous_stage = existing.get("stage")
-        if stage:
-            existing["stage"] = existing["status"] = stage
-        self.record_event("mission", key, "MissionUpdated",
-                          {"title": existing["title"],
-                           "purpose": existing["purpose"],
-                           "stage": existing["stage"],
-                           "status": existing["status"],
-                           "cwd": existing.get("cwd"), "source": source,
-                           "repository_id": existing.get("repository_id"),
-                           "commit_sha": existing.get("commit_sha"), **extra},
-                          mission_id=mission_id)
-        if stage:
-            self._transition_stage(key, previous_stage, stage)
-        return _copy(existing)
 
     # --------------------------------------------- CI: test runs / builds
     def upsert_test_run(
@@ -3091,57 +2858,6 @@ class ControlPlaneRepo:
                         pass  # a listener must never break event recording
             return {**_copy(ev), "durably_acknowledged": acknowledged} if env is not None else _copy(ev)
 
-    def mission_timeline(self, mission_key):
-        """Build a per-mission timeline from mission events, CI runs, reviews
-        and pull requests. Items are compact (no payloads), sorted by
-        (ts, kind, entity_id)."""
-        m = self.get_mission(mission_key)
-        if m is None:
-            raise KeyError(mission_key)
-        key = m.get('mission_key') or m['mission_id']
-        items = []
-        for ev in self.stream('mission', key):
-            et = ev.get('event_type')
-            if et == 'MissionCreated':
-                continue
-            payload = ev.get('payload') or {}
-            if et == 'MissionStageChanged':
-                status = payload.get('to')
-            else:
-                status = payload.get('stage')
-            items.append({'ts': ev.get('source_timestamp'), 'kind': 'stage',
-                          'status': status,
-                          'title': f"stage \u2192 {status}", 'ref': None,
-                          'entity_id': key})
-        for rec in self.list_test_runs(mission_id=key):
-            items.append({'ts': rec.get('started_at') or rec.get('created_at'),
-                          'kind': rec.get('kind') or 'test',
-                          'status': rec.get('status'),
-                          'title': f"{rec.get('kind') or 'test'} run {rec.get('test_run_id')}",
-                          'ref': None,
-                          'entity_id': rec.get('test_run_id')})
-        for rec in self.list_reviews(mission_id=key):
-            items.append({'ts': rec.get('started_at') or rec.get('created_at'),
-                          'kind': 'review',
-                          'status': rec.get('verdict') or rec.get('status'),
-                          'title': f"review by {rec.get('reviewer')}",
-                          'ref': None,
-                          'entity_id': rec.get('review_id')})
-        for rec in self.list_pull_requests(mission_id=key):
-            items.append({'ts': rec.get('created_at'), 'kind': 'pr',
-                          'status': rec.get('status'),
-                          'title': f"PR #{rec.get('number')}",
-                          'ref': rec.get('url'),
-                          'entity_id': rec.get('pr_id')})
-            if rec.get('status') == 'merged':
-                items.append({'ts': rec.get('updated_at') or rec.get('created_at'),
-                              'kind': 'merge', 'status': 'merged',
-                              'title': f"PR #{rec.get('number')} merged",
-                              'ref': rec.get('url'),
-                              'entity_id': rec.get('pr_id')})
-        return sorted(items, key=lambda i: (i['ts'] or '', i['kind'],
-                                            i['entity_id'] or ''))
-
     def inspector_history_page(self, session_id, role="viewer", *, view="all", limit=100, before=None):
         """Inspector events older than the in-memory ring, read from Postgres one page at a time.
 
@@ -3837,7 +3553,6 @@ class ControlPlaneRepo:
                            if include_history or entry[0] not in {'service','session'}]
         return {
             "version": 1,
-            "missions": _copy(self._missions),
             "sessions": _copy(self._sessions),
             "services": _copy(self._services),
             "hosts": scheduler_state["hosts"],
@@ -3857,7 +3572,6 @@ class ControlPlaneRepo:
                 "token_usage": _copy(self._token_usage),
                 "resource_usage": {json.dumps(list(k)): [dict(x) for x in v]
                                     for k, v in resource_usage.items()},
-                "stage_runs": _copy(self._stage_runs),
             },
             "events": events,
             "event_order": list(event_order),
@@ -3877,8 +3591,9 @@ class ControlPlaneRepo:
         self.collab_quarantine = []
         self.collab_quarantine_reasons = []
         phase = _BootPhases("import_state")
-        self._missions = dict(state.get("missions", {}))
-        self._sessions = dict(state.get("sessions", {}))
+        retired = {"mission_id", "mission_key", "mission_source"}      # an old export still has them on its sessions
+        self._sessions = {sid: session if retired.isdisjoint(session) else {k: v for k, v in session.items() if k not in retired}
+                          for sid, session in state.get("sessions", {}).items()}      # others are adopted, not copied
         self._services = dict(state.get("services", {}))
         self._hosts = _deep_copy(state.get("hosts", {}))
         for host in self._hosts.values():
@@ -3904,7 +3619,6 @@ class ControlPlaneRepo:
         self._token_usage = dict(delivery.get("token_usage", {}))
         self._resource_usage = {tuple(json.loads(k)): [dict(x) for x in v]
                                 for k, v in delivery.get("resource_usage", {}).items()}
-        self._stage_runs = dict(delivery.get("stage_runs", {}))
         self._events = {}
         self._stream_sequences.clear()
         for key, stream in state.get("events", {}).items():
@@ -4145,9 +3859,9 @@ class ControlPlaneRepo:
             self._suppress_record_events = False
 
     def _rebuild_delivery_from_events_impl(self):
-        # Usage analytics (issue #36) and stage analytics (issue #37) ride the
-        # same durable event log, so an event-only reload must rebuild them too
-        # or they silently vanish after a restart.
+        # Usage analytics (issue #36) ride the same durable event log, so an
+        # event-only reload must rebuild them too or they silently vanish after
+        # a restart.
         self._token_usage = {}
         self._resource_usage = {}
         for entity_type in ("token_usage", "resource_usage"):
@@ -4175,36 +3889,6 @@ class ControlPlaneRepo:
                             self.add_resource_usage(payload)
                     except (ValueError, KeyError, TypeError):
                         continue
-        # Stage transitions: rebuild stage runs from each mission's event stream
-        # so per-stage durations survive a restart. set_mission_stage emits
-        # MissionStageChanged (with from/to); upsert_mission emits MissionUpdated
-        # (with only the current stage), so the running stage is tracked per
-        # mission to detect a change and derive the transition.
-        self._stage_runs = {}
-        for (etype, eid), stream in list(self._events.items()):
-            if etype != "mission":
-                continue
-            current = None
-            for ev in stream:
-                ev_type = ev.get("event_type")
-                p = _payload(ev)
-                if ev_type == "MissionStarted":
-                    # Initial stage is set at creation with no transition: seed the
-                    # running stage without opening a run (matches live upsert).
-                    current = p.get("stage")
-                    continue
-                if ev_type == "MissionStageChanged":
-                    old, new = p.get("from"), p.get("to")
-                elif ev_type == "MissionUpdated":
-                    old, new = current, p.get("stage")
-                else:
-                    continue
-                try:
-                    self._transition_stage(eid, old, new,
-                                           when=ev.get("source_timestamp"))
-                except (ValueError, KeyError, TypeError):
-                    pass
-                current = new
         for entity_type in ("test_run", "build", "review", "pull_request"):
             for ids in self.entity_ids(entity_type):
                 stream = self._events.get((entity_type, ids), [])
@@ -4301,7 +3985,7 @@ class ControlPlaneRepo:
                         "cached": len(self._event_order), "durable_total": self._durable_row_count}
                        if callable(getattr(self._durable_history, 'export_events', None))
                        else {"ingested": len(self._event_order)}),
-            "missions": len(self._missions), "sessions": len(self._sessions),
+            "sessions": len(self._sessions),
             "hosts": len(self._hosts), "services": len(self._services),
             "inspector": self.inspector.health(),
             "timestamp": self._stamp(),
@@ -4414,20 +4098,6 @@ def _usage_str(value, limit):
 def _usage_id(value):
     """Session/agent/mission ids: the gateway's metadata charset, else None."""
     return value if isinstance(value, str) and _USAGE_ID.match(value) else None
-
-
-def _percentile(sorted_values, pct):
-    """Nearest-rank percentile of an ascending list (pct in 0..100).
-
-    The nearest-rank method selects ``ceil(pct/100 * n)``-th smallest value
-    (1-indexed); with n=2, p50 is the 1st (index 0) and p95 the 2nd (index 1).
-    """
-    n = len(sorted_values)
-    if n == 0:
-        return None
-    rank = math.ceil(pct / 100.0 * n)
-    idx = max(0, min(n - 1, rank - 1))
-    return sorted_values[idx]
 
 
 def _accumulate(bucket, p, *, grouped=False):

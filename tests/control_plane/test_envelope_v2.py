@@ -359,8 +359,8 @@ def test_invalid_handler_input_is_rejected_before_anything_is_stored():
     conn, repo, s = durable()
     with pytest.raises(ValueError):
         s.ingest({"schema_version": 2, "event_id": "m", "source": "pi", "source_sequence": 0,
-                  "entity_type": "mission", "entity_id": "bad:id", "event_type": "mission.started",
-                  "payload": {}}, PRINCIPAL)
+                  "entity_type": "test_run", "entity_id": "t1", "event_type": "test_run.finished",
+                  "payload": {"passed": -1}}, PRINCIPAL)
     assert conn.rows == [] and repo.ledger.source_states() == []
 
 
@@ -450,7 +450,7 @@ def test_gaps_and_sources_are_bounded():
 def test_http_sequence_collision_is_409_and_storage_errors_are_not_echoed():
     conn = V2Conn()
     repo = ControlPlaneRepo(sink=DurableEventSink(conn=conn, run=asyncio.run))
-    import hashlib   # the same key's earlier event: the sequence domain is (principal, source)
+    import hashlib  # the same key's earlier event: the sequence domain is (principal, source)
     same_key = {"kind": "ingest", "id": "key:" + hashlib.sha256(b"ing-1").hexdigest()[:12],
                 "authenticated_by": "api_key"}
     IngestService(repo).ingest(body(0, event_id="secret-other-event"), same_key)

@@ -13,7 +13,7 @@ It extends the existing `Event` / `POST /api/v1/ingest` contract; v1 bodies keep
 | `occurred_at` | emitter | RFC 3339 UTC; stored as `source_timestamp`. |
 | `received_at` | **server** | Always overwritten by Herdr; stored as `ingest_timestamp`. |
 | `org_id` `project_id` `room_id` `workspace_id` `mission_id` `task_id` `agent_id` | emitter | Optional strings. Never inferred from chat text. |
-| `correlation_id` | emitter | Groups a mission/flow. |
+| `correlation_id` | emitter | Groups a flow. |
 | `causation_id` | emitter | `event_id` of the event that caused this one. Lineage (spawn/handoff/...) is only ever derived from explicit causation or typed events, never guessed. |
 | `actor` | **server** | `{kind, id, authenticated_by}` taken from the authenticated principal. A client-supplied `actor` is kept only as `claimed_actor` in the payload envelope metadata and never trusted. |
 | `visibility_scope` | emitter, server-clamped | `private` \| `mission` \| `room` \| `org`. Missing/unknown => `private` (fail closed). Server may narrow, never widen, beyond the principal's grant. A clamped principal kind (today `peer`) is rewritten to the clamp's scope: see "Per-principal visibility clamp". |
@@ -50,7 +50,8 @@ It extends the existing `Event` / `POST /api/v1/ingest` contract; v1 bodies keep
 - Nothing in P1 mints a peer principal: there is no endpoint, puller or migration; `control_plane.federation` is parsed and enforced, and absent means no peer event is ever admitted.
 - Idempotency compares emitter-controlled content (not `actor`/`received_at`). The content digest is stored in the envelope row (`payload._envelope.content_sha256`) so a restart-rebuilt ledger still detects same-id/different-content.
 - Ordering guarantee: the envelope row is persisted FIRST, then the typed handler runs. A persistence failure applies nothing and leaves the ledger untouched (retry allowed). Known handler validation errors are checked before persisting. If a handler still fails after the row is durable, the sequence stays consumed, the error is reported once, and a retry is acknowledged as `duplicate: true` without re-applying.
-- Every acknowledged v2 envelope has a `fabric_events` row. For `host`/`session`/`mission`/`service`/`inspector` it is an envelope-only row: kept out of the global feed and out of state reconstruction, and for `inspector` it carries no payload (its store redacts per field). Rows of the retired `mission_activity` type stay hidden the same way, but new ones are refused.
+- Every acknowledged v2 envelope has a `fabric_events` row. For `host`/`session`/`service`/`inspector` it is an envelope-only row: kept out of the global feed and out of state reconstruction, and for `inspector` it carries no payload (its store redacts per field). Rows of the retired `mission` and `mission_activity` types stay hidden the same way, but new ones are refused.
+- Retired session fields: senders may still put `mission_id`, `mission_key`, `mission_source` and `instance_id` in the payload of a `session` event, or `mission_id` on its envelope. The session is recorded and those values are neither stored nor served. The content hash is taken over the event as sent, so a redelivery is still a `duplicate`.
 - Lost acknowledgement: if the durable insert already holds the `event_id` with the same `(source, source_sequence)`, the retry is acknowledged as a duplicate; a different identity is a 409.
 - Bounds: `source_sequence` <= 2^63-1; at most 64 gaps per source (oldest collapse into a coarser range, `gaps_truncated: true`); at most 1024 tracked sources (stalest evicted); 100k in-memory event index (database unique indexes are the backstop).
 - The durable write happens while holding the ledger lock (simple and atomic; serialises v2 ingests).

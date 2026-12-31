@@ -40,5 +40,5 @@ def test_runtime_is_rebuilt_from_the_event_log():
     ev = {"entity_type": "session", "entity_id": "s2", "event_type": "SessionUpdated",
           "payload": {"host_id": "h", "status": "active", "runtime": FACTS},
           "ingest_timestamp": "2026-10-23T00:00:00Z", "sequence": 1}
-    _, sessions, *_ = _reconstruct_from_events({"session:s2": [ev]})
+    sessions, *_ = _reconstruct_from_events({"session:s2": [ev]})
     assert sessions["s2"]["runtime"] == FACTS

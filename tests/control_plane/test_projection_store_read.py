@@ -494,16 +494,14 @@ def test_postgres_checkpoint_restore_preserves_owned_projections(pg_dsn):
 
     async def scenario():
         reference = ControlPlaneRepo()
-        mission = reference.create_mission('Sectioned checkpoint')
-        reference.upsert_session('session-one', name='Ada', mission_id=mission)
+        reference.upsert_session('session-one', name='Ada')
         reference.inspector.ingest('session-one', {
             'kind': 'message', 'role': 'assistant', 'text': 'Recovered inspector message',
             'message_id': 'message-one',
         })
         for index in range(350):
-            mission_id = reference.create_mission(f'Mission {index}', purpose=f'{index}: ' + 'plan ' * 450)
             session_id = f'recovery-session-{index}'
-            reference.upsert_session(session_id, name=f'Agent {index}', mission_id=mission_id)
+            reference.upsert_session(session_id, name=f'Agent {index}', summary=f"{index}: " + "plan " * 450)
             reference.inspector.ingest(session_id, {
                 'kind': 'message', 'role': 'assistant', 'text': f'{index}: ' + 'work ' * 450,
                 'message_id': f'message-{index}',
@@ -528,7 +526,7 @@ def test_postgres_checkpoint_restore_preserves_owned_projections(pg_dsn):
             finally:
                 tracemalloc.stop()
             assert peak <= steady * 1.5, (peak, steady)
-            assert restored.list_missions() == reference.list_missions()
+            assert len(restored.list_sessions()) == 351
             assert restored.list_sessions() == reference.list_sessions()
             assert restored.inspector.export_checkpoint() == reference.inspector.export_checkpoint()
 
@@ -562,3 +560,19 @@ def test_on_demand_decode_translates_recursion_failure(pg_dsn):
                 sys.setrecursionlimit(previous_limit)
 
     asyncio.run(scenario())
+
+
+def test_inflate_crosses_input_and_output_boundaries_without_accepting_trailing_data():
+    from herdr_engineering.control_plane.projection_store import (
+        CHECKPOINT_CHUNK_BYTES,
+        CheckpointInvalid,
+        _inflate_bounded,
+    )
+
+    raw = os.urandom(CHECKPOINT_CHUNK_BYTES + 1) + b'a' * (3 * CHECKPOINT_CHUNK_BYTES)
+    packed = zlib.compress(raw)
+    assert len(packed) > CHECKPOINT_CHUNK_BYTES
+    assert _inflate_bounded(packed) == raw
+    for invalid in (packed[:-1], packed + b'extra', packed + packed):
+        with pytest.raises(CheckpointInvalid):
+            _inflate_bounded(invalid)
