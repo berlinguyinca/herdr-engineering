@@ -313,6 +313,24 @@ def _related_records(repo):
     return sessions
 
 
+# Only a commit page names the commit in full; "tree/<sha>/..." may also be a branch.
+_PAGE_COMMIT = re.compile(r"(?:^|/)commits?/([0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?:/|\Z)")
+
+
+def _repository_page(link, identity):
+    """The path of a web link below its own repository, or None.
+
+    A forge never has a repository below another one, so every such page belongs to ``identity``.
+    A commit page that names no full commit is no evidence.
+    """
+    if not link or not identity or not link.startswith(identity + "/"):
+        return None
+    page = link[len(identity) + 1:]
+    if re.match(r"(?:-/)?commit(?:/|\Z)", page) and not _PAGE_COMMIT.search(page):
+        return None
+    return page
+
+
 def annotate_ci_history(view, repo, *, repository_languages=None):
     """Apply the same exact repository/commit associations to flat history."""
     result = annotate_ci({**view, "pipelines": {"history": view.get("pipelines", [])}}, repo,
@@ -380,19 +398,15 @@ def annotate_ci(view, repo, *, repository_languages=None):
             host = row.get("forge_host") or (identity.split("/", 1)[0] if identity else None)
             link = _forge_link(row.get("forge_url"), host, identity)
             forge_identity = _resolved_path(link, row.get("forge_url"), host, identity)
-            context = re.fullmatch(
-                r"([^/]+/[^/]+/[^/]+)/(?:pull/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
-                forge_identity or "") or re.fullmatch(
-                r"([^/]+/[^/]+/.+)/-/(?:merge_requests/[1-9][0-9]*|commit/([0-9a-fA-F]{40}|[0-9a-fA-F]{64}))",
-                forge_identity or "")
+            context = _repository_page(forge_identity, identity)
             hint = {**row, "forge_url": None if context else row.get("forge_url")}
             if identity and not hint.get("forge_host"):
                 hint["forge_host"] = identity.split("/", 1)[0]
             row_identities = _identities(hint, inventory=identity)
             if context:
-                row_identities.add(context.group(1))
-            mismatched_commit = context and context.group(2) and context.group(2).lower() != _commit(row)
-            if mismatched_commit:
+                row_identities.add(identity)
+            linked_commit = _PAGE_COMMIT.search(context or "")
+            if linked_commit and linked_commit.group(1).lower() != _commit(row):
                 row["commit_identity_conflict"] = True
             advertised = row.get("forge_host")
             host_conflict = advertised is not None and (not isinstance(advertised, str) or

@@ -401,9 +401,14 @@ class DurableEventSink:
                 else dict(row["payload"]) for row in rows}
 
     def stored_envelope_identity(self, event_id: str, actor_id: str):
-        with self._write_lock:
-            self._ensure_store()
-            return self._call(self._store.envelope_identity(event_id, actor_id))
+        """The lookup precedes a required write, so its failure counts as that write's failure."""
+        try:
+            with self._write_lock:
+                self._ensure_store()
+                return self._call(self._store.envelope_identity(event_id, actor_id))
+        except Exception as exc:
+            self._note_failure(exc, f"event {event_id}")
+            raise
 
     def stored_identity(self, event_id: str, actor_id: str = ""):
         """(source, source_sequence) of this principal's stored event, or None when absent."""

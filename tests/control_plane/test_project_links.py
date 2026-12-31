@@ -242,7 +242,6 @@ def test_github_pipeline_context_urls_keep_repository_language_for_pull_and_push
 def test_pipeline_context_normalization_does_not_hide_conflicting_repositories_or_forges():
     for url in ('https://github.com/org/other/pull/1206',
                 f'https://gitlab.com/org/frontend/commit/{SHA}',
-                'https://github.com/org/frontend/tree/main',
                 'https://github.com/org/frontend/commit/not-a-commit'):
         view = snapshot()
         row = view['pipelines']['org/frontend'][0]
@@ -250,6 +249,31 @@ def test_pipeline_context_normalization_does_not_hide_conflicting_repositories_o
         result = annotate_ci(view, records(), repository_languages={'github.com/org/frontend': 'Rust'})
         assert result['pipelines']['org/frontend'][0]['language'] is None
         assert result['pipelines']['org/frontend'][0]['language_source'] == 'unknown'
+
+
+def test_any_web_link_inside_the_repository_keeps_session_links():
+    cases = [("github.com/org/frontend", path, linked) for path, linked in (
+        ("releases/tag/v1.2.0", True), ("tree/main", True), ("actions/runs/12", True), ("pull/8/commits/" + SHA, True),
+        ("pull/8/commits/" + "1" * 40, False), ("commit/not-a-commit", False))]
+    cases += [("git.example/org/app", "pulls/7", True), ("git.example/org/app", "releases/tag/v1", True),
+              ("gitlab.com/group/nested/app", "-/tags/v1", True), ("gitlab.com/group/nested/app", "-/commit/abc", False)]
+    for identity, path, linked in cases:
+        sessions = records([{"session_id": "s", "repository_id": identity, "commit_sha": SHA}])
+        view = {"repos": [{"id": 9, "repository_id": identity}],
+                "pipelines": {"9": [{"provider_repo_id": 9, "forge_url": f"https://{identity}/{path}", "revision": SHA}]}}
+        run = annotate_ci(view, sessions)["pipelines"]["9"][0]
+        assert bool(run["related_sessions"]) == linked, (identity, path)
+        if linked:
+            assert "repository_identity_conflict" not in run, (identity, path)
+
+
+def test_a_repository_whose_name_only_starts_the_same_is_another_repository():
+    sessions = records([{"session_id": "s", "repository_id": "git.example/org/app", "commit_sha": SHA}])
+    for url in ("https://git.example/org/app2/pulls/7", "https://git.example/org/app-old/releases/tag/v1"):
+        view = {"repos": [{"id": 9, "repository_id": "git.example/org/app"}],
+                "pipelines": {"9": [{"provider_repo_id": 9, "forge_url": url, "revision": SHA}]}}
+        run = annotate_ci(view, sessions)["pipelines"]["9"][0]
+        assert run["repository_identity_conflict"] and not run["related_sessions"], url
 
 
 def test_pipeline_forge_conflict_cannot_create_session_links():
