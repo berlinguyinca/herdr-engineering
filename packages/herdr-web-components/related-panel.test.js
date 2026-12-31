@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderRelated } from '../related-panel.js';
 
-const answer = (over = {}) => ({ kind: 'mission', id: 'm', partial: [], more: {}, relations: {}, ...over });
+const answer = (over = {}) => ({ kind: 'session', id: 's', partial: [], more: {}, relations: {}, ...over });
 
 test('empty groups are omitted and an empty answer says nothing is linked', () => {
   const html = renderRelated(answer({ relations: { agents: [{ id: 's1', label: 'Amber', state: 'active' }], ci: [] } }));

@@ -328,7 +328,7 @@ class ControlPlaneServer:
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
                  policy_class_owner=None,
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
-                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, missions=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
+                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  watcher_stop_owner=None,
                  request_workers=128, request_queue=256, single_operator=False, decision_schedule=None,
@@ -436,11 +436,6 @@ class ControlPlaneServer:
             monitor=lambda: self.repo.deployments, config=self._deployment_escalation_config,
             diagnosis_config=self._deployment_diagnosis_config, issue_sink=GitHubIssueSink(),
             alert=self._deployment_alert)
-        # control_plane.missions (validated; outcomes are written when a mission ends, on by default).
-        from .mission_outcome import MissionOutcomes, missions_config
-        self.missions_config = missions_config(missions)
-        self.mission_outcomes = MissionOutcomes(repo, self.missions_config)
-        repo.mission_outcomes = self.mission_outcomes
         from .attention_inbox import AttentionInbox, attention_config
         self.attention_config = attention_config(attention)
         self.attention = None
@@ -1672,7 +1667,7 @@ class ControlPlaneServer:
     def _capabilities(self):
         """Advertised feature flags. Cheap: reads in-memory config only, never the repo,
         the inspector's per-session scan, or the request-metrics snapshot."""
-        caps = ["mission_activity_v1", "ci_v1", "plannotator_reviews_v1", "github_v1"]
+        caps = ["ci_v1", "plannotator_reviews_v1", "github_v1"]
         if self.collab is not None:
             caps.append("collab_v1")
         if getattr(self, "assistant", None) is not None and self.assistant.config.get("enabled"):
@@ -2084,7 +2079,7 @@ def _fabric_session(repo, inst):
 
 def _fabric_enriched_flow(repo, payload: bytes) -> bytes:
     """Dashboard side only: join the owner's own agents (instance_id = a fabric session id) to the
-    sessions, hosts and missions this control plane knows. The collab service never sees fabric data."""
+    sessions and hosts this control plane knows. The collab service never sees fabric data."""
     try:
         flow = json.loads(payload)
         if "nodes" not in flow:                      # a room-state reply carries the flow under "flow"
@@ -2101,46 +2096,14 @@ def _fabric_enriched_flow(repo, payload: bytes) -> bytes:
             if not sess:
                 node["fabric"] = {"session_id": inst, "status": "unknown"}
                 continue
-            mission = repo.get_mission(sess.get("mission_id")) if sess.get("mission_id") else None
             node["fabric"] = {"session_id": sess.get("session_id", inst), "status": sess.get("status"), "host": sess.get("host_id"),
-                              "agent_role": sess.get("agent_role"), "mission_id": sess.get("mission_id"),
-                              "mission_title": (mission or {}).get("title"), "cwd": sess.get("cwd"),
+                              "agent_role": sess.get("agent_role"), "cwd": sess.get("cwd"),
                               "branch": sess.get("branch"), "name": sess.get("name"),
                               "display_name": sess.get("display_name"), "agent_handle": sess.get("agent_handle"),
                               "parent_session_id": sess.get("parent_session_id")}
         return json.dumps(flow).encode()
     except Exception:           # the flow view must never break because fabric data is odd
         return payload
-
-
-def _with_collab_tasks(server, repo, mission_key, timeline):
-    """Add the collaboration tasks of agents linked to this mission's sessions to its timeline.
-    Dashboard side only (it asks the operator listener); statuses and names, never task text. Any
-    failure leaves the timeline as it was."""
-    if not server.collab_operator_url:
-        return timeline
-    try:
-        m = repo.get_mission(mission_key)
-        keys = {mission_key, (m or {}).get("mission_id"), (m or {}).get("mission_key")} - {None}
-        ids = []
-        for s in repo.list_sessions():
-            if s.get("mission_id") in keys:             # an agent may be linked by full id or by pane
-                ids += [s["session_id"], f"pane:{s.get('host_id')}:{s.get('pane_id')}"]
-        ids = ids[:100]
-        if not ids:
-            return timeline
-        req = urllib.request.Request(
-            server.collab_operator_url + "/api/v1/collab/fleet/task-activity",
-            data=json.dumps({"instance_ids": ids}).encode(), method="POST",
-            headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=3) as resp:   # noqa: S310 (operator-configured URL)
-            rows = json.loads(resp.read(1_000_000)).get("activity", [])
-        extra = [{"ts": r["updated_at"], "kind": "collab", "status": r["status"],
-                  "title": f"@{r['agent']} {r['direction']} a task in {r.get('room') or 'a room'} ({r['status']})",
-                  "ref": None, "entity_id": r["task_id"]} for r in rows]
-        return sorted(timeline + extra, key=lambda i: (i["ts"] or "", i["kind"], i["entity_id"] or ""))
-    except Exception:
-        return timeline
 
 
 _PUBLIC_STATIC = {
@@ -3815,57 +3778,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     parts[4:], {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()},
                     self._principal(), self._role())
                 return self._json(body, status)
-            if resource == "mission-activity" and len(parts) == 4:
-                return self._json({"activities": r.mission_activity.list_summaries(),
-                                   "server_time": r._stamp()})
-            if resource == "mission-outcomes" and len(parts) == 4:
-                from .mission_outcome import (
-                    issue_refs_by_mission,
-                    outcome_summaries,
-                    pr_refs_by_mission,
-                )
-                try:
-                    server.mission_outcomes.sweep()
-                except Exception:  # noqa: BLE001
-                    pass
-                return self._json({"outcomes": outcome_summaries(r), "pr_refs": pr_refs_by_mission(r),
-                                   "issue_refs": issue_refs_by_mission(r)})
-            if resource == "missions":
-                try:
-                    server.mission_outcomes.sweep()   # throttled; closes missions that went silent
-                except Exception:  # noqa: BLE001 - a sweep must never fail a read
-                    pass
-                if len(parts) == 6 and parts[5] == "activity":
-                    return self._json({"activity": r.mission_activity.get(parts[4])})
-                if len(parts) == 6 and parts[5] == "story":
-                    from .mission_story import build
-                    story = build(r, parts[4], outcomes=server.mission_outcomes, inbox=server.attention,
-                                  config=server.missions_config)
-                    return self._json(story) if story is not None else self._json({"error": "not found"}, 404)
-                if len(parts) == 6 and parts[5] in ("tests", "builds", "reviews", "pulls"):
-                    if r.get_mission(parts[4]) is None:
-                        return self._json({"error": "not found"}, 404)
-                    sub = parts[5]
-                    if sub == "tests":
-                        items = r.list_test_runs(mission_id=parts[4], kind="test")
-                    elif sub == "builds":
-                        items = r.list_test_runs(mission_id=parts[4], kind="build")
-                    elif sub == "reviews":
-                        items = r.list_reviews(mission_id=parts[4])
-                    else:  # pulls
-                        items = r.list_pull_requests(mission_id=parts[4])
-                    # Delivery redaction scans string values for leaked secrets
-                    # while preserving numeric counts, urls and status text.
-                    return self._json({sub: [redact_delivery(item) for item in items]})
-                if len(parts) > 5 and parts[5] == "timeline":
-                    timeline = r.mission_timeline(parts[4])
-                    return self._json({"timeline": _with_collab_tasks(server, r, parts[4], timeline)})
-                if len(parts) > 4:
-                    m = r.get_mission(parts[4])
-                    return self._etag_json(m) if m else self._json(
-                        {"error": "not found"}, 404)
-                status = _q(self.path, "status")
-                return self._etag_json({"missions": r.list_missions(status)})
             if resource == "related" and len(parts) == 4:
                 from .relations import related
                 kind, entity_id = _q(self.path, "kind"), _q(self.path, "id")
@@ -4039,11 +3951,12 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                 if kind == "tokens":
                     return self._json(r.token_analytics(
                         project=_q(self.path, "project"), since=_q(self.path, "since")))
-                if kind == "stages":
-                    return self._json(r.stage_analytics())
                 if kind == "usage":
-                    return self._json(r.usage_analytics(
-                        mission_id=_q(self.path, "mission")))
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    sessions = query.get("session", [])
+                    if set(query) - {"session"} or len(sessions) > 1 or (sessions and not sessions[0].strip()):
+                        return self._json({"error": "expected one non-empty session filter"}, 400)
+                    return self._json(r.usage_analytics(session_id=sessions[0] if sessions else None))
                 return self._json({"error": "unknown analytics kind"}, 404)
             if resource == "work":
                 # G1: read-only cross-entity lifecycle window; same viewer-level read auth as /events, gated by work_center_v1.
@@ -5644,7 +5557,11 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _llm_stats(self, what):
             """LLM page statistics (operator listener only; a bad parameter is a 400)."""
             window = _q(self.path, "window") or "24h"
-            filters = {k: _q(self.path, k) for k in ("project", "model", "session", "mission", "source", "previous")}
+            supported = {"project", "model", "session", "source", "previous"}
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            if query.keys() - supported - {"window", "group", "step", "metric", "class"}:
+                return self._json({"error": "unsupported usage filter"}, 400)
+            filters = {k: _q(self.path, k) for k in supported}
             try:
                 if what == "stats":
                     return self._json(server.repo.llm_stats(
@@ -5850,7 +5767,17 @@ def _make_handler(server, public=False, operator=False, fabric=False):
 
         def _agent_capabilities(self, session):
             operator = self._role() == "operator"
-            return {**session, "capabilities": {"rename_agent": operator,
+            # Historical records may contain unrelated workflow associations.
+            # Both public routes expose the same explicit session contract.
+            native = {key: session[key] for key in (
+                "session_id", "host_id", "agent_role", "model", "status", "created_at", "updated_at",
+                "messages", "tool_calls", "cwd", "branch", "pid", "cmdline", "summary", "attach",
+                "pane_id", "terminal_id", "herdr_session", "workspace_id", "workspace_name", "machine",
+                "agent_session", "revision", "interactive_ready", "launch_pending", "state_change_seq",
+                "repository_id", "commit_sha", "worktree_id", "transcript", "parent_session_id", "runtime",
+                "name", "display_name", "agent_handle", "name_version", "name_error",
+            ) if key in session}
+            return {**native, "capabilities": {"rename_agent": operator,
                                                 "regenerate_summary": operator,
                                                 "fix_summary_item": operator,
                                                 "summary_report": operator and server.summary_report is not None
@@ -6522,7 +6449,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
         def _etag_json(self, data, status=200):
             """A read-only body with a content-hash ETag; ``304`` when the client already has it.
 
-            Polled views (hosts, sessions, services, missions) save the transfer
+            Polled views (hosts, sessions, services) save the transfer
             and the re-render, not the server work: the body is still built.
             """
             if status != 200:

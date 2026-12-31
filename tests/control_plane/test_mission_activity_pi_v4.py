@@ -10,10 +10,6 @@ from herdr_engineering.control_plane.mission_activity import (
     MAX_LINKS,
     clean_pi_fields,
 )
-from herdr_engineering.control_plane.mission_outcome import (
-    issue_refs_by_mission,
-    pr_refs_by_mission,
-)
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 NOW = 1_800_000_000
@@ -88,23 +84,6 @@ def test_absent_fields_leave_the_stored_mission_exactly_as_before():
     ingest(repo)
     mission = repo.mission_activity.get('pi:MSN-1')['mission']
     assert not {'created_at', 'completed_at', 'links'} & set(mission)
-    assert pr_refs_by_mission(repo) == {} and issue_refs_by_mission(repo) == {}
-
-
-def test_pi_pr_links_merge_into_pr_refs_for_running_missions_deduped_against_herdr_records():
-    repo = ControlPlaneRepo(now=lambda: NOW)
-    repo.upsert_mission('MSN-1', source='pi', title='Pi mission', stage='implementation')
-    repo.upsert_pull_request('acme/app#7', mission_id='pi:MSN-1', repository='acme/app', number=7, status='open')
-    ingest(repo, links=[link(number=7), link(number=8), link('issue', 'acme/app', 3)])
-    refs = pr_refs_by_mission(repo)
-    assert [(r['repository'], r['number']) for r in refs['pi:MSN-1']] == [('acme/app', 7), ('acme/app', 8)]
-    assert issue_refs_by_mission(repo) == {'pi:MSN-1': [{'repository': 'acme/app', 'number': 3}]}
-
-
-def test_pi_pr_link_for_a_mission_with_no_herdr_record_still_verifies():
-    repo = ControlPlaneRepo(now=lambda: NOW)
-    ingest(repo, 'ONLY', links=[link(number=21)])
-    assert pr_refs_by_mission(repo) == {'pi:ONLY': [{'repository': 'acme/app', 'number': 21}]}
 
 
 def test_links_from_a_disconnected_update_are_kept_with_the_retained_snapshot_and_expire_with_it():
@@ -112,4 +91,4 @@ def test_links_from_a_disconnected_update_are_kept_with_the_retained_snapshot_an
     repo = ControlPlaneRepo(now=lambda: clock[0])
     ingest(repo, links=[link(number=5)])
     clock[0] += 25 * 3600
-    assert pr_refs_by_mission(repo) == {}
+    assert repo.mission_activity.get("pi:MSN-1") is None

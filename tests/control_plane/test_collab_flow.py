@@ -75,23 +75,22 @@ def test_removed_agents_stay_visible_as_history_not_as_live_nodes(w):
 
 
 def test_dashboard_enrichment_joins_only_known_sessions_and_survives_junk():
-    class Repo:
-        def get_session(self, sid):
-            return {"status": "active", "host_id": "host_1", "agent_role": "claude", "mission_id": "m1",
-                    "cwd": "/w", "branch": "main", "name": "helper-1", "parent_session_id": "herdr:b:s:0"} if sid == "herdr:b:s:1" else None
-
-        def get_mission(self, mid):
-            return {"title": "Parser"}
+    from herdr_engineering.control_plane.repo import ControlPlaneRepo
+    repo = ControlPlaneRepo()
+    repo.upsert_session("herdr:b:s:1", status="active", host_id="host_1", agent_role="claude",
+                        cwd="/w",branch="main",name="helper-1",parent_session_id="herdr:b:s:0")
 
     flow = {"nodes": [{"kind": "agent", "id": "a:1", "instance_id": "herdr:b:s:1"},
                       {"kind": "agent", "id": "a:2", "instance_id": "herdr:gone"},
                       {"kind": "agent", "id": "a:3", "instance_id": None}, {"kind": "person", "id": "u:x"}]}
-    out = json.loads(_fabric_enriched_flow(Repo(), json.dumps(flow).encode()))
-    assert out["nodes"][0]["fabric"]["mission_title"] == "Parser" and out["nodes"][0]["fabric"]["status"] == "active"
+    out = json.loads(_fabric_enriched_flow(repo, json.dumps(flow).encode()))
+    fabric = out["nodes"][0]["fabric"]
+    assert fabric["session_id"] == "herdr:b:s:1" and fabric["status"] == "active"
+    assert set(fabric) == {"session_id","status","host","agent_role","cwd","branch","name","display_name","agent_handle","parent_session_id"}
     assert out["nodes"][0]["fabric"]["parent_session_id"] == "herdr:b:s:0" and out["nodes"][0]["fabric"]["name"] == "helper-1"
     assert out["nodes"][1]["fabric"]["status"] == "unknown"
     assert "fabric" not in out["nodes"][2] and "fabric" not in out["nodes"][3]
-    assert _fabric_enriched_flow(Repo(), b"not json") == b"not json"
+    assert _fabric_enriched_flow(repo, b"not json") == b"not json"
 
 
 # ----------------------------------------------------------- the single room long-poll
@@ -196,43 +195,6 @@ def test_a_pane_reference_resolves_to_the_newest_session_on_that_pane():
     assert _fabric_session(Repo(), "pane:beast:p9") is None
     assert _fabric_session(Repo(), "herdr:bender:old:p1")["session_id"] == "herdr:bender:old:p1"
     assert _fabric_session(Repo(), "elsewhere") is None
-
-
-def test_mission_timeline_gains_task_items_and_survives_the_service_being_down(monkeypatch):
-    import io
-    from types import SimpleNamespace
-
-    from herdr_engineering.control_plane import api
-
-    class Repo:
-        def get_mission(self, k):
-            return {"mission_id": "m1", "mission_key": "m1"}
-
-        def list_sessions(self):
-            return [{"session_id": "herdr:b:s:1", "mission_id": "m1", "host_id": "b", "pane_id": "p1"},
-                    {"session_id": "herdr:b:s:2", "mission_id": "other", "host_id": "b", "pane_id": "p2"}]
-
-    sent = {}
-
-    def fake_open(req, timeout):
-        sent.update(url=req.full_url, body=json.loads(req.data))
-        return io.BytesIO(json.dumps({"activity": [{"updated_at": "2026-10-22T10:00:00+00:00", "status": "done",
-                                                    "agent": "lead", "direction": "received", "room": "r",
-                                                    "task_id": "t1"}]}).encode())
-
-    monkeypatch.setattr(api.urllib.request, "urlopen", fake_open)
-    server = SimpleNamespace(collab_operator_url="http://op")
-    base = [{"ts": "2026-10-22T09:00:00", "kind": "stage", "status": "active", "title": "s", "ref": None, "entity_id": "m1"}]
-    out = api._with_collab_tasks(server, Repo(), "m1", base)
-    assert [i["kind"] for i in out] == ["stage", "collab"] and out[1]["title"].startswith("@lead received a task in r")
-    assert sent["body"]["instance_ids"] == ["herdr:b:s:1", "pane:b:p1"] and sent["url"].endswith("/fleet/task-activity")
-
-    def boom(req, timeout):
-        raise OSError("down")
-
-    monkeypatch.setattr(api.urllib.request, "urlopen", boom)
-    assert api._with_collab_tasks(server, Repo(), "m1", base) == base
-    assert api._with_collab_tasks(SimpleNamespace(collab_operator_url=None), Repo(), "m1", base) == base
 
 
 def test_a_generated_name_with_an_all_digit_id_suffix_is_not_a_fleet_worker(w, monkeypatch):

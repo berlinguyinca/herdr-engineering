@@ -41,13 +41,6 @@ async def _seed(dsn):
                     json.dumps({"service_name": "demo", "port": 8765, "host_id": "desk"}),
                 ),
                 (
-                    "mission-start",
-                    "MissionCreated",
-                    "mission",
-                    "m1",
-                    json.dumps({"title": "Test work", "stage": "active"}),
-                ),
-                (
                     "metrics",
                     "HostStateObserved",
                     "host_metrics",
@@ -107,7 +100,6 @@ def test_record_replay_and_drift(tmp_path, capsys):
             data["/api/v1/services"]["body"]["services"][0]["lifecycle"]["age_seconds"]
             == "<elapsed>"
         )
-        assert data["/api/v1/missions"]["body"]["missions"][0]["title"] == "Test work"
         assert data["/api/v1/analytics/usage"]["body"]["tokens"]["total"]["input_tokens"] == 13
         assert output.stat().st_mode & 0o777 == 0o600
         assert main([*args, "--replay", str(output)]) == 0

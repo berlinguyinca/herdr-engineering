@@ -12,10 +12,6 @@ import pytest
 from herdr_engineering.control_plane.bridge import PostgresSource, load_into
 from herdr_engineering.control_plane.ingest import IngestService
 from herdr_engineering.control_plane.mission_activity import ENTITY_TYPE, RETENTION_SECONDS
-from herdr_engineering.control_plane.mission_outcome import (
-    issue_refs_by_mission,
-    pr_refs_by_mission,
-)
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 from herdr_engineering.control_plane.sink import DurableEventSink
 from tests.e2e.pg import ThrowawayPostgres, find_bins
@@ -109,8 +105,6 @@ def test_write_restart_read_then_prune_on_real_postgres(db):
     # The private stream stays out of the shared event streams after recovery.
     assert not any(key[0] == ENTITY_TYPE for key in again._events)
 
-    assert issue_refs_by_mission(again) == {"pi:MSN-NEW": [{"repository": "acme/app", "number": 5}]}
-    assert pr_refs_by_mission(again) == {"pi:MSN-NEW": [{"repository": "acme/app", "number": 9}]}
 
 
 def test_an_expired_row_already_in_postgres_is_ignored_on_restart_even_if_never_pruned(db):

@@ -88,7 +88,7 @@ def test_load_into_idempotent_and_events_ordered():
 
 
 def test_server_hydrates_from_source():
-    src = FakeSource(missions=[_row(mission_id="m1", title="from pg",
+    src = FakeSource(sessions=[_row(session_id="s1", agent_role="from pg",
                                     status="active",
                                     created_at="2026-01-01T00:00:00+00:00")])
     repo = ControlPlaneRepo()
@@ -98,9 +98,9 @@ def test_server_hydrates_from_source():
     svr.wait_until_ready()
     try:
         with urllib.request.urlopen(
-                f"http://127.0.0.1:{svr.port}/api/v1/missions") as resp:
+                f"http://127.0.0.1:{svr.port}/api/v1/sessions") as resp:
             body = resp.read().decode()
-        assert '"title": "from pg"' in body
+        assert '"agent_role": "from pg"' in body
     finally:
         svr.shutdown()
 

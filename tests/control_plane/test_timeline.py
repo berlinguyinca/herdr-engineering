@@ -1,11 +1,6 @@
-import json
-import threading
-import urllib.error
-import urllib.request
 
 import pytest
 
-from herdr_engineering.control_plane.api import ControlPlaneServer
 from herdr_engineering.control_plane.repo import ControlPlaneRepo
 
 MKEY = "pi:MSN-1"
@@ -21,29 +16,6 @@ def _seed(repo):
     repo.add_review_finding("rv-1", severity="low", summary="nit")
     repo.upsert_pull_request("pr-1", mission_id=MKEY, number=42,
                              url="https://example.com/pr/42", status="merged")
-
-
-class Client:
-    def __init__(self, port):
-        self.base = f"http://127.0.0.1:{port}"
-
-    def get(self, path):
-        try:
-            with urllib.request.urlopen(self.base + path) as r:
-                return r.status, r.headers, r.read()
-        except urllib.error.HTTPError as e:
-            return e.code, e.headers, e.read()
-
-
-@pytest.fixture()
-def server():
-    repo = ControlPlaneRepo()
-    svr = ControlPlaneServer(repo)
-    thread = threading.Thread(target=svr.serve, daemon=True)
-    thread.start()
-    svr.wait_until_ready()
-    yield Client(svr.port), repo
-    svr.shutdown()
 
 
 def _sort_key(item):
@@ -80,21 +52,3 @@ def test_mission_timeline_unknown_key_raises():
     repo = ControlPlaneRepo()
     with pytest.raises(KeyError):
         repo.mission_timeline("nope")
-
-
-def test_timeline_api(server):
-    c, repo = server
-    _seed(repo)
-    expected = repo.mission_timeline(MKEY)
-    status, _, body = c.get("/api/v1/missions/pi%3AMSN-1/timeline")
-    assert status == 200
-    data = json.loads(body)
-    assert isinstance(data["timeline"], list)
-    assert len(data["timeline"]) == len(expected)
-
-
-def test_timeline_api_not_found(server):
-    c, _ = server
-    status, _, body = c.get("/api/v1/missions/nope/timeline")
-    assert status == 404
-    assert json.loads(body) == {"error": "not found"}

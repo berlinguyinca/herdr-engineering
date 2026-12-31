@@ -303,7 +303,6 @@ class ControlPlaneRepo:
         self.mission_activity_mirror = mission_activity_mirror is True
         self.mission_activity = self._new_mission_activity()
         self._mission_activity_pruned_at = 0.0
-        self.mission_outcomes = None   # set by the server (control_plane.missions); None writes no outcomes
         # Lineage graph (T02): derived from ``lineage`` envelope events, rebuilt
         # from them on import_state; owns no storage of its own.
         self.graph = GraphProjection()
@@ -533,17 +532,6 @@ class ControlPlaneRepo:
         self.record_event("mission", key, "MissionStageChanged",
                           {"from": old, "to": stage}, mission_id=mission_id)
         self._transition_stage(key, old, stage)
-        self._mission_stage_changed(key, old, stage)
-
-    def _mission_stage_changed(self, key, old, new):
-        # A durable outcome is written when a mission ends; it can never break the stage change itself.
-        outcomes = self.mission_outcomes
-        if outcomes is None:
-            return
-        try:
-            outcomes.on_stage(key, old, new)
-        except Exception:  # noqa: BLE001
-            pass
 
     def _transition_stage(self, mission_key, old, new, when=None):
         """Record a stage run: close the open run (if any) and open the next.
@@ -1639,7 +1627,6 @@ class ControlPlaneRepo:
                           mission_id=mission_id)
         if stage:
             self._transition_stage(key, previous_stage, stage)
-            self._mission_stage_changed(key, previous_stage, stage)
         return _copy(existing)
 
     # --------------------------------------------- CI: test runs / builds
@@ -3639,8 +3626,8 @@ class ControlPlaneRepo:
                                   session_id=clean["session_id"])
         return clean
 
-    def usage_analytics(self, mission_id=None):
-        """Tokens by model and resources by kind, optionally scoped to a mission."""
+    def usage_analytics(self, mission_id=None, *, session_id=None):
+        """Aggregate usage, optionally filtered by the exact recorded session."""
         with self._event_lock:
             tokens = tuple(self._token_usage.values())
             buckets = [(key, tuple(rows)) for key, rows in self._resource_usage.items()
@@ -3651,6 +3638,8 @@ class ControlPlaneRepo:
         tokens_by_model = {}
         token_totals = {}
         for rec in tokens:
+            if session_id is not None and rec.get("session_id") != session_id:
+                continue
             if mission_id is not None and rec.get("mission_id") != mission_id:
                 continue
             model = rec.get("model") or "unknown"
@@ -3664,6 +3653,8 @@ class ControlPlaneRepo:
             if mission_id is not None and mid != mission_id:
                 continue
             for rec in recs:
+                if session_id is not None and rec.get("session_id") != session_id:
+                    continue
                 b = resources.setdefault(kind, {"count": 0, "total": 0.0, "unit": rec.get("unit")})
                 b["count"] += 1
                 b["total"] += float(rec.get("value") or 0)

@@ -59,107 +59,13 @@ def test_health_reports_deployment_context(server):
     assert h["source"] == "memory"
     assert h["version"] == __version__
     assert h["commit"] == "dev"
-    assert "missions" in h and "timestamp" in h
-
-
-def test_missions_roundtrip(server):
-    c, repo = server
-    mid = repo.create_mission("Dynamic Aliases")
-    status, _, body = c.get("/api/v1/missions")
-    assert status == 200
-    data = json.loads(body)
-    assert [m["mission_id"] for m in data["missions"]] == [mid]
-    # detail
-    status, _, body = c.get(f"/api/v1/missions/{mid}")
-    assert json.loads(body)["title"] == "Dynamic Aliases"
-
-
-def test_mission_not_found_404(server):
-    c, _ = server
-    status, _, _ = c.get("/api/v1/missions/mission_nope")
-    assert status == 404
-
-
-def test_mission_delivery_routes(server):
-    c, repo = server
-    mid = repo.create_mission("Delivery routes")
-    repo.upsert_test_run("tr1", mission_id=mid, status="passed",
-                         passed=3, failed=0, total=3, kind="test")
-    repo.upsert_test_run("tr2", mission_id=mid, status="passed",
-                         passed=1, failed=0, total=1, kind="test")
-    repo.upsert_test_run("build1", mission_id=mid, status="ok", kind="build")
-    # a run belonging to a different mission must not leak into this one's lists
-    repo.upsert_test_run("other", mission_id="MSN-other", status="failed",
-                         failed=1, total=1, kind="test")
-    repo.upsert_review("rv1", mission_id=mid, reviewer="codex",
-                       status="completed", verdict="approved")
-    repo.upsert_pull_request("pr1", mission_id=mid, repository="acme/w",
-                             number=7, url="https://github.com/acme/w/pull/7",
-                             status="merged")
-    repo.upsert_pull_request("pr2", mission_id=mid, repository="acme/w",
-                             number=8, url="https://github.com/acme/w/pull/8",
-                             status="open")
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/tests")
-    tests = json.loads(body)["tests"]
-    assert [t["test_run_id"] for t in tests] == ["tr1", "tr2"]
-    assert all(t["mission_id"] == mid for t in tests)
-    # Counts must survive value-only redaction: the ``passed`` key is not a
-    # secret hint (key-name redaction would wrongly turn it into [REDACTED]).
-    assert tests[0]["passed"] == 3 and tests[0]["failed"] == 0
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/builds")
-    builds = json.loads(body)["builds"]
-    assert [b["test_run_id"] for b in builds] == ["build1"]
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/reviews")
-    reviews = json.loads(body)["reviews"]
-    assert [rv["review_id"] for rv in reviews] == ["rv1"]
-    assert reviews[0]["verdict"] == "approved"
-
-    _, _, body = c.get(f"/api/v1/missions/{mid}/pulls")
-    pulls = json.loads(body)["pulls"]
-    assert [p["pr_id"] for p in pulls] == ["pr1", "pr2"]
-    assert all(p["mission_id"] == mid for p in pulls)
-
-
-def test_mission_delivery_redaction_keeps_counts_but_scans_values(server):
-    c, repo = server
-    mid = repo.create_mission("Redaction")
-    repo.upsert_test_run("tr", mission_id=mid, status="failed",
-                         passed=4, failed=1, total=5,
-                         results=[{"name": "runner leaked token abc123xyz789"}])
-    repo.upsert_pull_request("pr", mission_id=mid, number=1, status="open",
-                             url="https://example.com/pr/1")
-    _, _, body = c.get(f"/api/v1/missions/{mid}/tests")
-    tests = json.loads(body)["tests"]
-    assert tests[0]["passed"] == 4 and tests[0]["failed"] == 1
-    # a leaked secret in a string value is redacted, a URL is preserved
-    assert "abc123xyz789" not in body.decode()
-    _, _, body = c.get(f"/api/v1/missions/{mid}/pulls")
-    assert json.loads(body)["pulls"][0]["url"] == "https://example.com/pr/1"
-
-
-def test_mission_delivery_routes_unknown_mission_404(server):
-    c, _ = server
-    for sub in ("tests", "builds", "reviews", "pulls"):
-        status, _, _ = c.get(f"/api/v1/missions/mission_nope/{sub}")
-        assert status == 404, sub
-
-
-def test_mission_delivery_routes_empty_for_known_mission(server):
-    c, repo = server
-    mid = repo.create_mission("No delivery records")
-    for sub in ("tests", "builds", "reviews", "pulls"):
-        status, _, body = c.get(f"/api/v1/missions/{mid}/{sub}")
-        assert status == 200, sub
-        assert json.loads(body)[sub] == [], sub
+    assert "sessions" in h and "timestamp" in h
+    assert h["capabilities"][:3] == ["ci_v1", "plannotator_reviews_v1", "github_v1"]
 
 
 def test_sessions_and_services(server):
     c, repo = server
-    mid = repo.create_mission("m")
-    sid = repo.create_session(mission_id=mid, model="gpt-4o")
+    sid = repo.create_session(model="gpt-4o")
     repo.register_service("web", "host_h", 8080, session_id=sid)
     status, _, body = c.get("/api/v1/sessions")
     assert len(json.loads(body)["sessions"]) == 1
@@ -205,7 +111,7 @@ def test_session_with_colon_id_fetches_percent_encoded(server):
     (encodeURIComponent -> ``w9%3Ap5``); the server must URL-decode them so
     session detail resolves instead of 404ing."""
     c, repo = server
-    repo.upsert_session("w9:p5", host_id="beast", mission_id="w9",
+    repo.upsert_session("w9:p5", host_id="beast",
                         agent_role="pi")
     # literal colon in the path segment also works
     status, _, body = c.get("/api/v1/sessions/w9:p5")
@@ -284,24 +190,21 @@ def test_analytics_tokens_survives_projectless_ingest_row(server):
     assert json.loads(body)["total"]["input_tokens"] == 3
 
 
-def test_analytics_stages_and_usage(server):
+def test_session_usage_is_scoped_without_broadening_invalid_queries(server):
     c, repo = server
-    mid = repo.create_mission("stage-api")
-    repo.set_mission_stage(mid, "implementation")
-    repo.set_mission_stage(mid, "complete")
-    repo.add_token_usage({"mission_id": mid, "model": "gpt-4o",
-                          "request_id": "req-a", "input_tokens": 3})
-    repo.add_resource_usage({"mission_id": mid, "kind": "cpu", "value": 1.0})
-    status, _, body = c.get("/api/v1/analytics/stages")
-    assert status == 200
-    assert json.loads(body)["bottleneck"] == "implementation"
-    status, _, body = c.get("/api/v1/analytics/usage")
-    u = json.loads(body)
-    assert u["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == 3
-    assert u["resources"]["cpu"]["total"] == 1.0
-    # Mission-scoped usage via ?mission=
-    status, _, body = c.get(f"/api/v1/analytics/usage?mission={mid}")
-    assert json.loads(body)["resources"]["cpu"]["total"] == 1.0
+    for sid,n in (("s1", 3), ("s2", 7)):
+        repo.add_token_usage({"session_id": sid, "model": "gpt-4o",
+                              "request_id": sid, "input_tokens": n})
+        repo.add_resource_usage({"session_id": sid, "kind": "cpu", "value": n})
+    for suffix, expected in (("", 10), ("?session=s1", 3), ("?session=s2", 7)):
+        status, _, body = c.get("/api/v1/analytics/usage" + suffix)
+        assert status == 200
+        data = json.loads(body)
+        assert data["tokens"]["by_model"]["gpt-4o"]["input_tokens"] == expected
+        assert data["resources"]["cpu"]["total"] == expected
+    for bad in ("?session=", "?session=s1&session=s2", "?unsupported=s1"):
+        assert c.get("/api/v1/analytics/usage" + bad)[0] == 400
+    assert c.get("/api/v1/analytics/stages")[0] == 404
 
 
 def test_sse_stream_content_type(server):
@@ -363,10 +266,10 @@ def test_auth_required_when_key_set():
     svr.wait_until_ready()
     c = Client(svr.port)
     try:
-        status, _, _ = c.get("/api/v1/missions")   # health stays open (liveness only)
+        status, _, _ = c.get("/api/v1/sessions")   # health stays open (liveness only)
         assert status == 401
         req = urllib.request.Request(
-            f"http://127.0.0.1:{svr.port}/api/v1/missions",
+            f"http://127.0.0.1:{svr.port}/api/v1/sessions",
             headers={"X-API-Key": "sekret"})
         with urllib.request.urlopen(req) as r:
             assert r.status == 200
@@ -985,3 +888,14 @@ def test_a_client_that_hangs_up_during_ingest_is_not_logged_as_an_ingest_failure
         assert "ingest failed" not in caplog.text
     finally:
         svr.shutdown()
+
+
+def test_public_session_metadata_is_identical_in_list_and_detail(server):
+    c,repo=server
+    repo.upsert_session("native",host_id="node",pane_id="one",workspace_id="workspace",parent_session_id="parent")
+    detail=json.loads(c.get("/api/v1/sessions/native")[2])
+    assert detail == json.loads(c.get("/api/v1/sessions")[2])["sessions"][0]
+    assert {key for key in detail if key.endswith("_id")} == {
+        "session_id","host_id","terminal_id","pane_id","parent_session_id","workspace_id","repository_id","worktree_id"
+    }
+    assert detail["workspace_id"]=="workspace" and detail["parent_session_id"]=="parent"
