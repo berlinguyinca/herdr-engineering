@@ -6,3 +6,5 @@
 - Old journals, checkpoints and mission rows are skipped on recovery. No row is deleted and there is no migration.
 - The repository's mission, stage analytics and mission timeline methods are gone, as is the Pi discipline panel they stored.
 - Projection schema 7 requires a fresh checkpoint before a checkpoint-required deployment.
+- Not changed yet: raw event history still returns mission events recorded before this change, and old session events keep the mission fields they were stored with.
+- Reading a checkpoint now decompresses it in bounded chunks, which keeps peak memory close to the checkpoint's own size.
