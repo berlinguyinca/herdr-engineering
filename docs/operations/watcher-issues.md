@@ -54,6 +54,12 @@ repository and issue number. For a reopened incident, check the tracker again
 before delivery. An unrelated issue created outside this receipt system will
 only be found by that tracker check.
 
+If reconciliation shows that a draft never reached the tracker, its receipt still
+blocks every later incident with the same diagnosis. Create the issue by hand in
+the receipt's repository with its marker in the body, and record the number with
+`linked`. When that issue is closed, call `confirm_closed`. Do not delete the
+receipt, because the original delivery may still arrive.
+
 The claim operation repeats the local check under the escalation lock.
 A second call for the same escalation never creates a second draft, even
 after closure. No tracker credentials are read by this module.

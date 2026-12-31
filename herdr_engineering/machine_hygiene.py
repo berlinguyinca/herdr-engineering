@@ -1,7 +1,8 @@
 """Disk-hygiene jobs for what agents leave on the machine itself (not in a worktree).
 
-``tmp``      old ``pytest-of-<user>/pytest-N`` run directories, orphaned test PostgreSQL servers, and
-             abandoned stopped test PostgreSQL data dirs (``host-pg-*`` ...).
+``tmp``      old ``pytest-of-<user>/pytest-N`` run directories, orphaned test PostgreSQL servers,
+             abandoned stopped test PostgreSQL data dirs (``host-pg-*`` ...), and, only under the opt-in
+             ``tmp.basetemp_roots``, idle ``pytest --basetemp`` directories recognised by their layout.
 ``xcode``    idle Xcode DerivedData (global and the repo-local ``.scratch/dd-*``, ``.dd``, ...). macOS only.
 ``lowdisk``  only when free space is below a threshold: shut down booted iOS simulators that no
              process references by UDID (swap fills the disk when agents leave many booted), then empty
@@ -14,7 +15,7 @@ to a root, owned by this uid, no symlink below; ``_not_in_use``: no process has 
 or argument), every job supports dry run and returns a JSON-able report, and anything unverifiable keeps
 the thing. Simulators are only shut down, never erased or deleted; only the contents of a shut-down simulator's
 poster store are removed. Decisions are pure functions over
-plain data (``plan_orphan_postgres``, ``plan_lowdisk``); the ``ps`` / ``pg_ctl`` / ``simctl`` shell-outs
+plain data (``is_basetemp``, ``plan_orphan_postgres``, ``plan_lowdisk``); the ``ps`` / ``pg_ctl`` / ``simctl`` shell-outs
 are thin.
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -109,12 +111,13 @@ def _tree_newer_than(path: Path, cutoff: float) -> bool:
     return False
 
 
-def _remove(path: Path, roots: list[Path], snapshot: Any, *, dry_run: bool) -> None:
+def _remove(path: Path, roots: list[Path], snapshot: Any, *, dry_run: bool,
+            remove: Callable[[Path], None] = _rmtree) -> None:
     """The shared removal gate: confined to ``roots``, owned, no symlink, not in use. Raises ``Refusal``."""
     target = checked_path(path, roots)
     _not_in_use(target, snapshot)
     if not dry_run:
-        _rmtree(target)
+        remove(target)
 
 
 def _snapshot() -> Any:
@@ -434,8 +437,106 @@ def _sweep_pytest_runs(temp_roots: list[Path], *, min_age_seconds: float, keep: 
     return rows
 
 
+# --- tmp: pytest basetemps under configured roots ---------------------------------------------------
+
+_XDIST_WORKER = re.compile(r"popen-gw[0-9]+")
+_NUMBERED = re.compile(r".*[0-9]", re.DOTALL)
+_CURRENT = "current"
+_BASETEMP_DEPTH = 4  # levels below a configured root that are searched
+
+
+@dataclass(frozen=True)
+class DirEntry:
+    name: str
+    is_dir: bool  # a real directory, not a symlink to one
+    link: str = ""  # the target text of a symlink
+
+
+def _current_target(directory: str, entry: DirEntry) -> str | None:
+    """The sibling ``<name><digits>`` that pytest's ``<name>current`` link points at (always by
+    absolute path), or None when ``entry`` is not such a link."""
+    prefix = entry.name.removesuffix(_CURRENT)
+    parent, target = os.path.split(entry.link)
+    if not prefix or prefix == entry.name or parent != directory:
+        return None
+    return target if re.fullmatch(re.escape(prefix) + "[0-9]+", target) else None
+
+
+def is_basetemp(directory: str, entries: list[DirEntry]) -> bool:
+    """Pure: is the listing of ``directory`` (a resolved path) a pytest basetemp and nothing else?
+    xdist: only ``popen-gwN`` dirs. Plain: only numbered dirs and ``<name>current`` links, at least one
+    of which points at an existing one. Anything else in it means no."""
+    if not entries:
+        return False
+    if all(e.is_dir and _XDIST_WORKER.fullmatch(e.name) for e in entries):
+        return True
+    numbered = {e.name for e in entries if e.is_dir and _NUMBERED.fullmatch(e.name)}
+    targets = [_current_target(directory, e) for e in entries if e.name not in numbered]
+    return None not in targets and not numbered.isdisjoint(targets)
+
+
+def _listing(directory: Path) -> list[DirEntry]:
+    with os.scandir(directory) as entries:
+        return [DirEntry(e.name, e.is_dir(follow_symlinks=False),
+                         os.readlink(e.path) if e.is_symlink() else "") for e in entries]
+
+
+def _find_basetemps(roots: list[Path]) -> list[Path]:
+    """Basetemps below ``roots``, at most ``_BASETEMP_DEPTH`` levels down. Never follows a symlink,
+    never looks into a git checkout or a basetemp, and never returns a configured root or a parent of one."""
+    configured = [Path(os.path.realpath(r)) for r in roots]
+    found: dict[str, Path] = {}
+    pending = [(root, 0) for root in roots]
+    while pending:
+        directory, depth = pending.pop()
+        try:
+            entries = _listing(directory)
+        except OSError:
+            continue
+        if any(e.name == ".git" for e in entries):
+            continue
+        real = os.path.realpath(directory)
+        if depth and not any(c.is_relative_to(real) for c in configured) and is_basetemp(real, entries):
+            found.setdefault(real, directory)
+        elif depth < _BASETEMP_DEPTH:
+            pending += [(directory / e.name, depth + 1) for e in entries if e.is_dir]
+    return sorted(found.values())
+
+
+def _remove_basetemp(target: Path) -> None:
+    """Remove in an order that leaves a partly removed basetemp recognisable for a later run: first
+    what no ``current`` link points at, then the link targets, the links themselves last."""
+    children = list(target.iterdir())
+    current = {Path(os.readlink(c)).name for c in children if c.is_symlink()}
+    for child in sorted(children, key=lambda c: (c.is_symlink(), c.name in current)):
+        _rmtree(child)
+    target.rmdir()
+
+
+def _sweep_basetemps(roots: list[Path], *, min_idle_seconds: float, dry_run: bool,
+                     now: float) -> list[dict[str, Any]]:
+    """Removes recognised basetemps in which nothing changed for ``min_idle_seconds``. The process
+    snapshot is taken per removal: these trees are large, so an earlier one can be minutes old."""
+    rows: list[dict[str, Any]] = []
+    for path in _find_basetemps(roots):
+        row: dict[str, Any] = {"path": str(path)}
+        rows.append(row)
+        if _tree_newer_than(path, now - min_idle_seconds):
+            row.update(action="kept", reason="recent_activity")
+            continue
+        try:
+            _remove(path, roots, _snapshot(), dry_run=dry_run, remove=_remove_basetemp)
+            row["action"] = "would_remove" if dry_run else "removed"
+        except Refusal as exc:
+            row.update(action="kept", reason=exc.code)
+        except OSError as exc:
+            row.update(action="kept", reason=f"error: {exc}")
+    return rows
+
+
 def sweep_tmp(*, temp_roots: list[Path], min_age_seconds: float, pytest_keep: int, postgres: bool,
-              dry_run: bool, now: float | None = None) -> dict[str, Any]:
+              dry_run: bool, now: float | None = None, basetemp_roots: list[Path] | None = None,
+              basetemp_idle_seconds: float = 86400) -> dict[str, Any]:
     now = time.time() if now is None else now
     report: dict[str, Any] = {"job": "tmp", "dry_run": dry_run, "postgres": [], "stale_postgres": [], "pytest": []}
     if postgres:
@@ -450,8 +551,10 @@ def sweep_tmp(*, temp_roots: list[Path], min_age_seconds: float, pytest_keep: in
                                                          dry_run=dry_run, now=now)
     report["pytest"] = _sweep_pytest_runs(temp_roots, min_age_seconds=min_age_seconds, keep=pytest_keep,
                                           dry_run=dry_run, now=now)
+    report["basetemp"] = _sweep_basetemps(basetemp_roots or [], min_idle_seconds=basetemp_idle_seconds,
+                                          dry_run=dry_run, now=now)
     removed = ("removed", "would_remove", "stopped", "would_stop")
-    rows = [*report["postgres"], *report["stale_postgres"], *report["pytest"]]
+    rows = [*report["postgres"], *report["stale_postgres"], *report["pytest"], *report["basetemp"]]
     report["removed"] = sum(r["action"] in removed for r in rows)
     report["kept"] = sum(r["action"] == "kept" for r in rows)
     report["status"] = "dry_run" if dry_run else "ok"

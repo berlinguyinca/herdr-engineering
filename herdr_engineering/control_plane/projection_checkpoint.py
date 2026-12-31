@@ -42,6 +42,7 @@ PROJECTION_SCHEMA_VERSION = 5
 # NO_STATE_CHANGE: proposal terms are private decision snapshots outside projection replay.
 # NO_STATE_CHANGE: recurring tracker receipts use a separate private table outside journal replay.
 # NO_STATE_CHANGE: pause reviews use the existing console database separately from projection replay.
+# NO_STATE_CHANGE: an empty forge host no longer marks a CI run as conflicting in CI views. Replay never annotates runs.
 # NO_STATE_CHANGE: an empty forge host affects the admission of new session events only. Rejected events were never stored.
 # NO_STATE_CHANGE: watcher cancellation and settlement reports use dedicated policy tables.
 # NO_STATE_CHANGE: retiring the outcome writer and usage dimensions affects new events and reads only. Earlier events replay unchanged.
