@@ -208,7 +208,6 @@ const MODELS = [
   { key: 'gpt-5-codex', share: 0.10, in: 1.1, out: 0.9, ttft: [940, 2300], speed: [71, 96], errors: 0.034, price: { input: 1.25, output: 10, cached: 0.125 }, match: 'gpt-5-*' },
 ];
 const PROJECTS = [{ key: 'herdr-engineering', share: 0.52 }, { key: 'everything-bagel', share: 0.24 }, { key: 'gateway', share: 0.15 }, { key: 'seylivo', share: 0.09 }];
-const MISSION_KEYS = [{ key: 'pi:M-201', share: 0.33 }, { key: 'M-301', share: 0.27 }, { key: 'pi:M-202', share: 0.2 }, { key: 'M-302', share: 0.12 }, { key: 'M-303', share: 0.08 }];
 const SESSIONS = [{ key: 's-101', share: 0.34, model: 0 }, { key: 's-103', share: 0.26, model: 1 }, { key: 's-102', share: 0.21, model: 2 }, { key: 's-104', share: 0.13, model: 3 }, { key: 'unmatched:s-legacy-77', share: 0.06, model: 0 }];
 
 // How big a filtered slice is relative to the whole fleet.
@@ -216,9 +215,8 @@ function slice(params) {
   let f = 1;
   const project = PROJECTS.find((p) => p.key === params.get('project'));
   const model = MODELS.find((m) => m.key === params.get('model'));
-  const mission = MISSION_KEYS.find((m) => m.key === params.get('mission'));
   const session = SESSIONS.find((s) => s.key === params.get('session'));
-  if (project) f *= project.share; if (model) f *= model.share; if (mission) f *= mission.share; if (session) f *= session.share;
+  if (project) f *= project.share; if (model) f *= model.share; if (session) f *= session.share;
   return f;
 }
 
@@ -294,8 +292,6 @@ function stats(params, ago) {
     groups.push({ key: 's-102', source: 'transcript', events: 214, tokens: { input: 1_480_000, output: 392_000, cache_read: 0 }, partial_source: true, last_seen: ago(900) });
   } else if (group === 'project') {
     groups = PROJECTS.map((p, i) => proxy(p.key, p.share, { lastSeen: 80 + i * 900 }));
-  } else if (group === 'mission') {
-    groups = MISSION_KEYS.map((m, i) => proxy(m.key, m.share, { lastSeen: 100 + i * 2500 }));
   } else groups = [];
   return { ...meta, groups };
 }
@@ -344,8 +340,6 @@ const analytics = (kind) => {
       by_model: { 'claude-sonnet-4-5': u(4330, 32_500_000, 8_240_000, 1_900_000, 5_000_000, 91), 'qwen3-35b-a3b': u(2540, 19_000_000, 4_820_000, 640_000, 2_100_000, 30), 'claude-opus-4-1': u(1600, 11_900_000, 3_020_000, 540_000, 1_700_000, 69), 'gpt-5-codex': u(942, 7_010_000, 1_792_000, 124_000, 1_050_000, 51) },
       by_day: { '2026-10-21': u(3020, 22_600_000, 5_700_000, 980_000, 3_100_000, 80), '2026-10-22': u(3394, 25_400_000, 6_480_000, 1_190_000, 3_600_000, 92), '2026-10-23': u(2998, 22_410_000, 5_692_000, 1_034_000, 3_150_000, 69) } };
   }
-  if (kind === 'stages') return { bottleneck: 'verification', stages: { planning: { p50_ms: 184_000, p95_ms: 612_000, runs: 38 }, implementation: { p50_ms: 2_460_000, p95_ms: 7_980_000, runs: 34 }, verification: { p50_ms: 1_820_000, p95_ms: 9_420_000, runs: 29 }, review: { p50_ms: 540_000, p95_ms: 2_110_000, runs: 21 } },
-    in_progress: { 'M-301': ['implementation'], 'pi:M-201': ['verification'], 'pi:M-202': ['implementation', 'review'] } };
   if (kind === 'usage') return { tokens: { total: { input_tokens: 70_410_000, output_tokens: 17_872_000, reasoning_tokens: 3_204_000 },
     by_model: { 'claude-sonnet-4-5': { input_tokens: 32_500_000, output_tokens: 8_240_000, reasoning_tokens: 1_900_000 }, 'qwen3-35b-a3b': { input_tokens: 19_000_000, output_tokens: 4_820_000, reasoning_tokens: 640_000 }, 'claude-opus-4-1': { input_tokens: 11_900_000, output_tokens: 3_020_000, reasoning_tokens: 540_000 }, 'gpt-5-codex': { input_tokens: 7_010_000, output_tokens: 1_792_000, reasoning_tokens: 124_000 } } },
     resources: { cpu_seconds: { count: 1840, total: 912_450, unit: 's' }, gpu_seconds: { count: 612, total: 188_300, unit: 's' }, ci_minutes: { count: 233, total: 4_870, unit: 'min' }, storage_gib_days: { count: 41, total: 1_204, unit: 'GiB-day' } } };

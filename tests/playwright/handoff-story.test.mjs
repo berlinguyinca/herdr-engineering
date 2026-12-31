@@ -15,7 +15,7 @@ const OVERVIEW = { total: 4, states: { queued: 2, failed: 1, completed: 1 }, att
 const ROWS = { 'org/app': [sum('h3', { state: 'failed', attention: true, goal: HOSTILE }), sum('h2', { state: 'completed' }), sum('h1')], lib: [sum('l1', { workspace: 'lib' })] };
 const FULL = (id) => ({ handoff_id: id, state: id === 'h3' ? 'failed' : 'queued', goal: id === 'h3' ? HOSTILE : `goal ${id}`, source: { harness: 'pi', agent_id: 'a1' },
   target: { harness: 'pi', agent_id: 'a2', model_hint: 'qwen' }, completed: ['wrote the parser', HOSTILE], remaining: ['add tests'], decisions: [], risks: [], validation: [],
-  history: [{ state: 'queued', at: '2026-01-01T00:00:00Z', actor: { id: 'op' } }], mission_id: null, updated_at: '2026-01-01T00:00:00Z' });
+  history: [{ state: 'queued', at: '2026-01-01T00:00:00Z', actor: { id: 'op' } }], updated_at: '2026-01-01T00:00:00Z' });
 const api = (calls) => (p, url) => {
   calls.push(p + url.search);
   if (p === '/api/v1/handoffs/overview') return OVERVIEW;

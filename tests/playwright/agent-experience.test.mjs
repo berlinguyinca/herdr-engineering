@@ -25,7 +25,7 @@ async function withAgent(run){
       window.summaryReads=0;window.regenerations=0;window.renames=[];window.fixes=[];
       window.client={
         getInspector:async()=>({epoch:'one',events:[{seq:1,rev:1,kind:'message',agent_id:'main',data:{role:'assistant',text:'Ready'}},{seq:2,rev:2,kind:'tool',agent_id:'helper',data:{tool:'read_json',output:'{"<script>":{"answer":42}}'}}],summary:{agents:[{agent_id:'main',display_name:'Amber Finch'},{agent_id:'helper',display_name:'Slate Owl',agent_handle:'slate-owl',parent_agent_id:'main'}],counts:{message:1}}}),
-        inspectorStreamUrl:()=>'/stream',listSessions:async()=>({sessions:[window.agent]}),listMissions:async()=>({missions:[]}),
+        inspectorStreamUrl:()=>'/stream',listSessions:async()=>({sessions:[window.agent]}),
         getAgentSummary:async()=>{window.summaryReads++;if(window.summaryFailure)throw new Error('Inference offline');return structuredClone(window.summary);},
         fixSummaryItem:async(id,list,index,text)=>{window.fixes.push({id,list,index,text});if(list==='blockers')throw Object.assign(new Error('The agent that owns this summary is not running.'),{status:409,body:{fallback:'helper_unavailable'}});return {ok:true,status:'delivered'};},
         regenerateAgentSummary:async()=>{window.regenerations++;return {...window.summary,state:'pending'};},
