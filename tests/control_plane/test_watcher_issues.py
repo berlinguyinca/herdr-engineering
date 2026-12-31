@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+from dataclasses import replace
+from uuid import uuid4
 
 import asyncpg
 import pytest
@@ -66,3 +68,83 @@ def test_unknown_owner_or_closed_escalation_never_authorizes_publication(databas
     assert run(claim(conn, escalation, {"pi-launcher": ("other", "berlinguyinca/agar")})) is None
     run(conn.execute("UPDATE watcher_escalation SET resolved_at=clock_timestamp()"))
     assert run(claim(conn, escalation, OWNER)) is None
+
+
+def draft_after(database, attempts, *, limit, settle=()):
+    """Reach the attempt cap, then return the one draft of the resulting escalation."""
+    from herdr_engineering.control_plane.watcher_issues import claim
+
+    _, conn, run = database
+    rule = approved(database, limit=limit)
+    gate = WatcherGate(conn)
+    held = [run(gate.reserve(rule, f"operation-{n}")) for n in range(attempts)]
+    assert all(row.admitted for row in held)
+    for row, failure in zip(held, settle, strict=False):
+        run(gate.finish(row.attempt_id, failure_code=failure))
+    assert run(gate.reserve(rule, "over-the-cap")).reason == "cap_exhausted"
+    escalation = run(conn.fetchval("SELECT escalation_id FROM watcher_escalation"))
+    return run(claim(conn, escalation, OWNER))
+
+
+def test_cap_draft_reports_settled_failed_and_unsettled_attempts_newest_first(database):
+    body = draft_after(database, 3, limit=3, settle=(None, "restricted-diagnostic"))["body"]
+    assert "The rolling attempt limit was reached." in body
+    rows = [line for line in body.splitlines() if line.startswith("- ")]
+    assert [row.rsplit("  ", 1)[1] for row in rows] == ["unsettled", "failed", "settled"]
+    assert "restricted" not in body
+
+
+def test_draft_lists_at_most_five_attempts(database):
+    body = draft_after(database, 6, limit=6)["body"]
+    assert body.count("restart_session") == 5
+
+
+def test_shared_agent_cap_without_an_attempt_on_the_target_says_so(database):
+    from herdr_engineering.control_plane.watcher_issues import claim
+
+    _, conn, run = database
+    rule = approved(database, limit=1, services=("pi-launcher", "other-service"))
+    gate = WatcherGate(conn)
+    assert run(gate.reserve(replace(rule, target="other-service"), "elsewhere")).admitted
+    assert run(gate.reserve(rule, "over-the-cap")).reason == "cap_exhausted"
+    escalation = run(conn.fetchval("SELECT escalation_id FROM watcher_escalation"))
+    body = run(claim(conn, escalation, OWNER))["body"]
+    assert "No prior attempt on this target. Check the shared agent limit." in body
+    assert "restart_session" not in body
+    assert "other-service" not in body
+
+
+def test_claim_and_link_refuse_a_callers_transaction(database):
+    from herdr_engineering.control_plane.watcher_issues import claim, linked
+
+    _, conn, run = database
+    escalation = paused(database)
+    run(conn.execute("BEGIN"))
+    try:
+        with pytest.raises(RuntimeError, match="claims must commit"):
+            run(claim(conn, escalation, OWNER))
+        with pytest.raises(RuntimeError, match="receipts must commit"):
+            run(linked(conn, escalation, "berlinguyinca/agar", 34))
+    finally:
+        run(conn.execute("ROLLBACK"))
+    assert run(conn.fetchval("SELECT count(*) FROM watcher_issue_receipt")) == 0
+
+
+@pytest.mark.parametrize("number", [0, -1, 2**63, True, "34", None])
+def test_invalid_issue_number_is_rejected_before_the_receipt_changes(database, number):
+    from herdr_engineering.control_plane.watcher_issues import claim, linked
+
+    _, conn, run = database
+    escalation = paused(database)
+    draft = run(claim(conn, escalation, OWNER))
+    with pytest.raises(ValueError, match="invalid issue number"):
+        run(linked(conn, escalation, draft["repo"], number))
+    assert run(conn.fetchval("SELECT issue_number FROM watcher_issue_receipt")) is None
+
+
+def test_link_without_a_claim_is_rejected(database):
+    from herdr_engineering.control_plane.watcher_issues import linked
+
+    _, conn, run = database
+    with pytest.raises(ValueError, match="no matching open receipt"):
+        run(linked(conn, uuid4(), "berlinguyinca/agar", 34))

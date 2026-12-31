@@ -201,6 +201,22 @@ def test_session_rejects_contradictory_explicit_origin_before_storage():
     assert repo.get_session("s") is None
 
 
+def test_empty_forge_host_counts_as_absent():
+    repo = ControlPlaneRepo()
+    IngestService(repo).ingest(event("session", "s", {
+        "repo_url": "https://github.com/owner/app", "forge_host": "", "commit_sha": SHA}))
+    assert repo.get_session("s")["repository_id"] == "github.com/owner/app"
+    assert linked(repo)["related_sessions"] == [{"session_id": "s"}]
+
+
+def test_malformed_forge_host_is_still_rejected():
+    repo = ControlPlaneRepo()
+    with pytest.raises(ValueError, match="repository"):
+        IngestService(repo).ingest(event("session", "s", {
+            "repo_url": "https://github.com/owner/app", "forge_host": "not a host", "commit_sha": SHA}))
+    assert repo.get_session("s") is None
+
+
 def test_scheme_less_qualified_run_link_on_internal_forge():
     repo = ControlPlaneRepo()
     IngestService(repo).ingest(event("session", "s", {
