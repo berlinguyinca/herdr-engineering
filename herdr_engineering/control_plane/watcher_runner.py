@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from uuid import UUID
 
-from .watcher_admission import Envelope, WatcherGate
+from .watcher_admission import INTERRUPTED, Envelope, WatcherGate
 
 
 class Outcome(StrEnum):
@@ -57,10 +57,30 @@ async def supervise(
     async def dispatch() -> Outcome:
         try:
             result = await perform(rule, attempt)
-            return result if isinstance(result, Outcome) else Outcome.ERROR
+            # Only the supervisor may call an attempt interrupted. An operation
+            # that says so about itself would escape the repeated-failure check.
+            reported = isinstance(result, Outcome) and result.value not in INTERRUPTED
+            return result if reported else Outcome.ERROR
         except Exception:
             # No transport messages, credentials or command output enter the ledger.
             return Outcome.ERROR
+
+    async def settle(outcome: Outcome) -> None:
+        # A cancelled caller still waits for the receipt, otherwise finished
+        # work stays unsettled. A second cancellation abandons it.
+        code = None if outcome is Outcome.SUCCEEDED else outcome.value
+        receipt = asyncio.create_task(gate.finish(attempt, failure_code=code))
+        try:
+            await asyncio.shield(receipt)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.wait({receipt})
+            except asyncio.CancelledError:
+                receipt.cancel()
+                await asyncio.gather(receipt, return_exceptions=True)
+                raise
+            receipt.result()
+            raise
 
     async def monitor() -> Outcome:
         if not await authorized():
@@ -72,7 +92,8 @@ async def supervise(
                 if not await authorized():
                     return Outcome.REVOKED
                 if done:
-                    return Outcome.CANCELLED if task.cancelled() else task.result()
+                    # Nobody here cancelled it, so the operation gave up by itself.
+                    return Outcome.ERROR if task.cancelled() else task.result()
         finally:
             if not task.done():
                 task.cancel()
@@ -86,7 +107,5 @@ async def supervise(
         outcome = Outcome.UNVERIFIED
     finally:
         # Failure to commit the receipt propagates. The reservation stays consumed.
-        await gate.finish(
-            attempt, failure_code=None if outcome is Outcome.SUCCEEDED else outcome.value
-        )
+        await settle(outcome)
     return Result(admission.reason, attempt, outcome)

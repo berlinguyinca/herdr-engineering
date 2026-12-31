@@ -124,3 +124,115 @@ def test_changes_after_reservation_skip_execution_without_opening_failure_cards(
     assert run(conn.fetchval("SELECT attempt FROM executions")) == result.attempt_id
     assert run(supervise(gate, "four", lambda: rule, perform)).reason == "cap_exhausted"
     assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 1
+
+
+@pytest.mark.parametrize("claimed", [Outcome.REVOKED, Outcome.CANCELLED, asyncio.CancelledError])
+def test_an_operation_cannot_report_its_own_failure_as_an_interruption(database, claimed):
+    _, conn, run = database
+    rule = approved(database)
+    gate = WatcherGate(conn)
+
+    async def perform(current, attempt):
+        if isinstance(claimed, Outcome):
+            return claimed
+        raise claimed
+
+    for key in ("one", "two"):
+        assert run(supervise(gate, key, lambda: rule, perform)).outcome == Outcome.ERROR
+    assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"
+
+
+@pytest.mark.parametrize("fault", ["policy", "gate"])
+def test_an_unverifiable_authority_cancels_pending_work(database, fault):
+    _, conn, run = database
+    rule = approved(database)
+    gate = WatcherGate(conn)
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+
+    async def exercise():
+        other = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        readable = True
+
+        def read():
+            if not readable:
+                raise OSError("private diagnostic")
+            return rule
+
+        async def perform(current, attempt):
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                cancelled.set()
+            return Outcome.SUCCEEDED
+
+        task = asyncio.create_task(supervise(gate, "restart-1", read, perform))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            if fault == "policy":
+                readable = False
+                await asyncio.wait_for(cancelled.wait(), 3)
+            else:
+                async with other.transaction():
+                    await other.execute("LOCK TABLE watcher_attempt, watcher_control")
+                    await asyncio.wait_for(cancelled.wait(), 4)
+            assert (await asyncio.wait_for(task, 4)).outcome == Outcome.UNVERIFIED
+            row = await other.fetchrow("SELECT failure_code, finished_at FROM watcher_attempt")
+            assert row["finished_at"] and row["failure_code"] == "unverified"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await other.close()
+
+    run(exercise())
+
+
+def test_cancelling_during_settlement_still_records_the_completed_operation(database):
+    _, conn, run = database
+    rule = approved(database)
+    gate = WatcherGate(conn)
+    socket = run(conn.fetchval("SHOW unix_socket_directories"))
+
+    async def exercise():
+        other = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+        watch = await asyncpg.connect(f"postgresql://t@/postgres?host={socket}")
+
+        async def perform(current, attempt):
+            # Policy checks pass this row lock. Only the settlement waits for it.
+            await other.execute("SELECT * FROM watcher_control FOR UPDATE")
+            return Outcome.SUCCEEDED
+
+        try:
+            async with other.transaction():
+                task = asyncio.create_task(supervise(gate, "restart-1", lambda: rule, perform))
+                async with asyncio.timeout(4):
+                    while not await watch.fetchval(
+                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock'"
+                    ):
+                        await asyncio.sleep(0.02)
+                task.cancel()
+                await asyncio.sleep(0.1)
+                assert not task.done()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 4)
+            row = await watch.fetchrow("SELECT failure_code, finished_at FROM watcher_attempt")
+            assert row["finished_at"] and row["failure_code"] is None
+        finally:
+            await other.close()
+            await watch.close()
+
+    run(exercise())
+
+
+@pytest.mark.parametrize("interruption", ["revoked", "cancelled"])
+def test_an_interruption_between_two_equal_failures_does_not_reset_the_streak(
+    database, interruption
+):
+    _, conn, run = database
+    rule = replace(approved(database), limit=9)
+    gate = WatcherGate(conn)
+    for key, code in (("one", "error"), ("two", interruption), ("three", "error")):
+        held = run(gate.reserve(rule, key))
+        run(gate.finish(held.attempt_id, failure_code=code))
+    assert run(conn.fetchval("SELECT reason FROM watcher_escalation")) == "repeated_failure"
