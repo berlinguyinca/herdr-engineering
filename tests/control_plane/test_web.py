@@ -59,10 +59,10 @@ def test_unknown_asset_404(web):
 
 def test_api_and_static_together(web):
     repo, base = web
-    repo.create_mission("web-mission")
-    status, _, body = get(base, "/api/v1/missions")
+    repo.upsert_session("web-agent",agent_role="worker")
+    status, _, body = get(base, "/api/v1/sessions")
     assert status == 200
-    assert b"web-mission" in body
+    assert b"web-agent" in body
 
 
 def test_ci_endpoint(web):

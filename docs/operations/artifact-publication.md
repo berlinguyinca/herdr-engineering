@@ -55,7 +55,7 @@ does not authorize resources or determine publication state.
 - Authenticated artifact create/version/materialize and stale-CAS conflict.
 - Review approval followed by pinned public delivery and revoke denial.
 - Host A → Host B checkout/edit → Host C review evidence with source/output
-  hashes, actor, host, session, and mission provenance.
+  hashes and provenance for the actor, host and session.
 
 ## Fast source validation
 

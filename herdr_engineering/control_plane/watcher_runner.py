@@ -16,6 +16,7 @@ class Outcome(StrEnum):
     ERROR = "error"
     REVOKED = "revoked"
     CANCELLED = "cancelled"
+    EXPIRED = "expired"
     UNVERIFIED = "unverified"
     UNAVAILABLE = "unavailable"
     AUTH_FAILED = "auth_failed"
@@ -90,7 +91,13 @@ async def supervise(
             while True:
                 done, _ = await asyncio.wait({task}, timeout=0.25)
                 if not await authorized():
-                    return Outcome.REVOKED
+                    # Work that hangs for its whole window says something about
+                    # the target. A withdrawn approval or a late check does not.
+                    if done:
+                        return Outcome.REVOKED
+                    async with asyncio.timeout(1):
+                        late = await gate.expired(attempt)
+                    return Outcome.EXPIRED if late else Outcome.REVOKED
                 if done:
                     # Nobody here cancelled it, so the operation gave up by itself.
                     return Outcome.ERROR if task.cancelled() else task.result()

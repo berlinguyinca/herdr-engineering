@@ -22,11 +22,11 @@ class RequestMetrics:
             return None
         # Keep resource identity and depth, never arbitrary path segments.
         resource = parts[2]
-        if resource not in {'missions', 'sessions', 'hosts', 'services', 'health', 'ingest',
-                            'mission-activity', 'activity', 'events', 'analytics', 'ci',
+        if resource not in {'sessions', 'hosts', 'services', 'health', 'ingest',
+                            'activity', 'events', 'analytics', 'ci',
                             'github', 'fleet', 'reviews', 'artifacts', 'publications',
                             'scheduler', 'handoffs', 'llm', 'architecture', 'collab',
-                            'attention', 'review-gate', 'graph', 'mission-outcomes'}:
+                            'attention', 'review-gate', 'graph'}:
             resource = 'other'
         return '/api/v1/' + resource + '/:id' * min(4, len(parts) - 3)
 

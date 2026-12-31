@@ -48,7 +48,7 @@ export function renderDetail(e) {
     : '<p class="pi-note">No evidence reference. Treat this as unverified.</p>';
   const ents = arr(e.involved_entities).map((x) => {
     const kind = String(x).split(':')[0];
-    const href = ['pr', 'ci', 'mission', 'session', 'artifact'].includes(kind) ? entityHref(kind, String(x).slice(kind.length + 1)) : null;
+    const href = ['pr', 'ci', 'session', 'artifact'].includes(kind) ? entityHref(kind, String(x).slice(kind.length + 1)) : null;
     return href ? `<a href="${esc(href)}">${esc(x)}</a>` : esc(x);
   }).join(', ');
   return `<h2>${esc(e.title)}</h2><dl><dt>Happened</dt><dd><time>${esc(when(e.occurred_at))}</time></dd><dt>Observed by Herdr</dt><dd><time>${esc(when(e.observed_at))}</time></dd>

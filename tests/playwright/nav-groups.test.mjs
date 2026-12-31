@@ -32,7 +32,7 @@ test('the sidebar is grouped, merged pages share one link with tabs, and the cur
     assert.equal(await page.locator('#subnav a[aria-current=page]').textContent(), 'Boards');
 
     await page.route('**/api/v1/health*', (route) => route.fulfill({ json: { status: 'ok', capabilities: ['collab_v1'] } }));
-    await page.goto(`${base}/#/collab`);                  // a page with no tabs shows no tab strip
+    await page.goto(`${base}/?caps=enabled#/collab`);                  // a page with no tabs shows no tab strip
     await page.locator('herdr-app-shell a.hd-shell__link.active').waitFor({ timeout: 10000 });
     assert.equal(await page.locator('#subnav:not([hidden])').count(), 0);
   });
@@ -40,7 +40,7 @@ test('the sidebar is grouped, merged pages share one link with tabs, and the cur
 
 test('with every optional capability advertised the sidebar still fits, and Deployments is a CI tab', async () => {
   await withPage(async (page, base) => {
-    const capabilities = ['mission_activity_v1', 'ci_v1', 'plannotator_reviews_v1', 'github_v1', 'collab_v1', 'assistant_v1',
+    const capabilities = ['ci_v1', 'plannotator_reviews_v1', 'github_v1', 'collab_v1', 'assistant_v1',
       'project_intelligence_v1', 'architecture_v1', 'architecture_explain_v1', 'deployments_v1'];
     await page.route('**/api/v1/**', (route) => route.fulfill({ json: new URL(route.request().url()).pathname === '/api/v1/health'
       ? { status: 'ok', capabilities } : {} }));

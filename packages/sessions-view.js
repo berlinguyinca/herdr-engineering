@@ -164,7 +164,8 @@ export function mountSessionsView(container,client,{tab='current'}={}) {
     el('result').textContent=loaded ? `${selected.length} matching ${state.tab} agents${visible.length?` · Showing ${state.page*pageSize+1}–${state.page*pageSize+visible.length}`:''}${noModel?' · None of these agents report which model they use':''}` : '';
     el('page').textContent=`Page ${state.page+1} of ${Math.max(1,Math.ceil(selected.length/pageSize))}`;
     el('previous').disabled=state.page===0;el('next').disabled=(state.page+1)*pageSize>=selected.length;
-    if(focusId && !focused.isConnected){
+    // A row that left the filter stays connected while it animates out, so its focus must move on now.
+    if(focusId && (!focused.isConnected || focused.closest('[data-leaving]'))){
       const rows=[...container.querySelectorAll('[data-session-id]:not([data-leaving])')];
       const row=rows.find(n=>n.dataset.sessionId===focusId)||rows[Math.min(Math.max(focusIndex,0),rows.length-1)];
       const previous=focusedHref && [...(row?.querySelectorAll('a') || [])].find(a=>a.getAttribute('href')===focusedHref);

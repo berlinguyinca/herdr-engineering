@@ -199,6 +199,13 @@ class EventStore:
                     f"{event.source_sequence} is already used")
         return row is not None
 
+    async def envelope_identity(self, event_id: str, actor_id: str):
+        """Recover the actor-scoped identity and receipt digest after ledger eviction."""
+        row = await self._conn.fetchrow(
+            f"SELECT source, source_sequence, payload #>> '{{_envelope,content_sha256}}' AS digest FROM {self._table} "
+            "WHERE event_id=$1 AND COALESCE(actor->>'id','')=$2", event_id, actor_id)
+        return tuple(row) if row is not None else None
+
     async def identity(self, event_id: str, actor_id: str = "") -> tuple[str | None, int | None] | None:
         """(source, source_sequence) stored for this principal's ``event_id``, or None.
 

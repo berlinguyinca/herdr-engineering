@@ -3,7 +3,7 @@
 GitHub lists carry the catalog ``revision`` and ``ETag: W/"<revision>-<hash>"``
 (the hash covers the query and the sync state, so a status change is never
 hidden behind a 304). ``?since=<revision>`` returns only what changed, or
-``resync`` with the full list. Hosts, sessions, services and missions get a
+``resync`` with the full list. Hosts, sessions and services get a
 content-hash ETag (``etag_json``). A client that sends no ``If-None-Match``
 gets exactly the old 200 responses.
 """
@@ -200,7 +200,7 @@ def test_etag_json_is_a_content_hash():
     assert etag.startswith('"') and etag.endswith('"')
 
 
-@pytest.mark.parametrize("path", ["hosts", "hosts/h1", "sessions", "services", "missions"])
+@pytest.mark.parametrize("path", ["hosts", "hosts/h1", "sessions", "services"])
 def test_polled_endpoints_answer_304_for_an_identical_body(server, path):
     server.repo.upsert_host("h1", "h1", "100.64.0.1")
     status, etag, body = get(server, path)

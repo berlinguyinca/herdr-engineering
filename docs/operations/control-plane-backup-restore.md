@@ -1,7 +1,7 @@
 # Control-plane backup and restore
 
 The main control-plane database (container `herdr-cp-postgres`, database `herdr`, volume `herdr-cp-pg`) holds the event log,
-missions, sessions, token usage, scheduler state and the artifact registry. The control plane rebuilds its memory from it at
+historical workflows, sessions, token usage, scheduler state and the artifact registry. The control plane rebuilds its memory from it at
 start, so losing it loses all of that. The object store (`herdr-cp-rustfs`, volume `herdr-cp-rustfs`, path `/data`) holds the
 artifact payloads the registry points at. A database dump without its objects is a partial backup, so both are copied.
 

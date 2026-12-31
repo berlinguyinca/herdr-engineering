@@ -58,7 +58,7 @@ not under the Woodpecker harness, and `share-annotations` also drives Firefox an
 | Surface | Gate |
 |---|---|
 | Rooms, chat, tabs, remote agent tabs (T08, T10) | accessibility audit (light and dark, owner and viewer), tablist arrow keys, no tab trap, screenshot at 3 viewports x 2 schemes |
-| Mission Workbench (S5): inspector facts, pan/zoom/focus, status strip, 64-session chain, 1500 nodes, 375 and 320px | `ui-gates-workbench.test.mjs` on the `workbench` fixture (`real_server.py`), screenshots `collab-workbench*` |
+| Session Workbench (S5): inspector facts, pan/zoom/focus, status strip, 64-session chain, 1500 nodes, 375 and 320px | `ui-gates-workbench.test.mjs` on the `workbench` fixture (`real_server.py`), screenshots `collab-workbench*` |
 | Lineage, Gantt, replay (T09) | keyboard graph (one Tab stop, arrow keys), bounded graph viewport (at most 240 nodes drawn at any zoom) with the table alternative, replay by keyboard, stale-evidence edges drawn differently, perf at 2k to 10k nodes |
 | Comments, steering, forks (T12, T13) | keyboard-only comment, propose redirect, propose fork, owner confirms what was proposed by someone else; focus is never dropped to the body |
 | Proposals and quarantine (T11) | untrusted content is inert (hostile markup is text), reject by keyboard through the confirm dialog, focus kept |
@@ -132,8 +132,7 @@ is not a number; the other 12 (`bindings`, `categories`, `category`, `changed_fi
 remote and every proposal kind.
 
 A consultation's asker and target reference nodes carry `attrs.consultation` (the id of their thread node). The inspector lists a node's attributes (at most 40, each value clipped to 240 characters, all escaped), so the canary is asserted visible and inert once the asker node is opened; the target node uses the same renderer. Three other placements are asserted directly: the lineage an external agent reported,
-a milestone label (the proxy adds a milestone to an empty progress response, because a real one needs a linked mission; the states
-test does the same), and the target of a bounded task. The payload also breaks out of attributes (a quote, an event handler and a marker attribute first).
+a milestone label (the proxy adds a milestone to an empty progress response, as does the states test), and the target of a bounded task. The payload also breaks out of attributes (a quote, an event handler and a marker attribute first).
 
 Keyboard: after any action, focus returns to the same control (or its successor: confirm lands on "Confirm and send", cancel on
 "Review and confirm", a decided proposal on its row), asserted exactly rather than "not the body". The flow diagram is one Tab stop
@@ -175,7 +174,7 @@ treat the numbers as an upper bound and re-measure on an idle machine or the CI 
 
 (An earlier run on the same loaded host gave first renders of 473, 394 and 988 ms and key-to-frame p95 of 38, 108 and 40 ms; the
 spread between runs is the host load.) The first page is about 147 KB. These figures were measured when the SVG was skipped above 300
-loaded nodes; since the Mission Workbench change (S5) the graph is a viewport that draws at most 240 nodes and 480 links at any zoom, the
+loaded nodes; since the Session Workbench change (S5) the graph is a viewport that draws at most 240 nodes and 480 links at any zoom, the
 table alternative is still at most 1000 rows per table, and the layout is cached by content (a pan, zoom or selection never lays it out
 again). The figures above have not been re-measured for the viewport.
 
@@ -322,7 +321,7 @@ Found by the round-3 review's gates (fourth round):
   `collab-view.js`, not by an exported renderer; the page-level gate catches it as Q4).
 - The debounce gate counts `renderLineage` calls (one for six keystrokes) but no longer asserts `layoutGraph` is never called: a filter
   that narrows the result below the draw cap legitimately lays out.
-- The X3 milestone is injected by the proxy, not seeded; a seeded one needs a linked mission.
+- The proxy supplies the X3 milestone when the progress response is empty.
 - **The phone states flake was found in round 4.** Two runs in ten failed on the phone viewport under a host load average of 30 to
   60: a viewer chat audited while the log still said "No messages yet." (2 text nodes, not 11), and the agents state counted 7
   controls, not 10, because "Your agents" arrives after the room's agents. Both states now wait for what arrives late (the log's
