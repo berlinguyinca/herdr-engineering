@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
 import asyncpg
 import pytest
@@ -99,3 +100,18 @@ def test_recurring_incident_does_not_duplicate_a_pending_or_open_issue(database,
     second = run(issues.claim(conn, latest, OWNER))
     assert second and prior["marker"] not in second["body"]
     assert run(issues.claim(conn, latest, OWNER)) is None
+
+
+def test_draft_names_interruptions_apart_from_target_failures(database):
+    from herdr_engineering.control_plane.watcher_issues import claim
+
+    _, conn, run = database
+    rule = replace(approved(database), limit=9)
+    gate = WatcherGate(conn)
+    for n, code in enumerate(("revoked", "cancelled", "error", "error")):
+        held = run(gate.reserve(rule, f"operation-{n}"))
+        run(gate.finish(held.attempt_id, failure_code=code))
+    escalation = run(conn.fetchval("SELECT escalation_id FROM watcher_escalation"))
+    body = run(claim(conn, escalation, OWNER))["body"]
+    states = [line.rsplit("  ", 1)[1] for line in body.splitlines() if line.startswith("- ")]
+    assert states == ["failed", "failed", "interrupted", "interrupted"]
