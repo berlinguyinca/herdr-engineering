@@ -28,6 +28,13 @@ MAX_CHECKPOINT_BYTES = 1024 * 1024 * 1024
 # with a 0x78 zlib header byte, so the two formats can never be confused.
 SECTION_MAGIC = b'HERDRSECT1'
 CHECKPOINT_CHUNK_BYTES = 256 * 1024
+# Retention. An identity is (code_fingerprint, policy_fingerprint, format_version): the publisher keeps its
+# newest few. During an upgrade or after a switch another release's checkpoint is the only thing that spares
+# it a full replay, so its newest one survives too, for a bounded time and for a bounded number of identities,
+# because every surviving frontier pins projection_event_changes.
+CHECKPOINTS_PER_IDENTITY = 4
+FOREIGN_CHECKPOINT_TTL_SECONDS = 48 * 3600
+FOREIGN_IDENTITIES_KEPT = 2
 
 
 class Section(NamedTuple):
@@ -609,8 +616,8 @@ class ProjectionStore:
         columns = '*' if include_state else 'checkpoint_id, frontier, checksum'
         return [dict(row) for row in await self.conn.fetch(
             f'SELECT {columns} FROM projection_checkpoints WHERE code_fingerprint=$1 AND policy_fingerprint=$2 '
-            'AND format_version=$3 ORDER BY frontier DESC, checkpoint_id DESC LIMIT 4',
-            code, policy, FORMAT_VERSION)]
+            'AND format_version=$3 ORDER BY frontier DESC, checkpoint_id DESC LIMIT $4',
+            code, policy, FORMAT_VERSION, CHECKPOINTS_PER_IDENTITY)]
 
     async def publish(self, code, policy, frontier, value):
         # Sectioned encode with per-section checksums; no decode-after-encode self-check. The
@@ -628,9 +635,23 @@ class ProjectionStore:
                 'VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(code_fingerprint,policy_fingerprint,frontier) '
                 'DO UPDATE SET state=EXCLUDED.state,checksum=EXCLUDED.checksum,created_at=now()',
                 code, policy, frontier, FORMAT_VERSION, packed, checksum)
-            # Retain independent earlier valid candidates for corruption/rollback.
-            await self.conn.execute('DELETE FROM projection_checkpoints WHERE checkpoint_id NOT IN '
-                                    '(SELECT checkpoint_id FROM projection_checkpoints ORDER BY created_at DESC,checkpoint_id DESC LIMIT 4)')
+            # Retain independent earlier valid candidates for corruption, and other releases' newest for
+            # upgrade and rollback.
+            await self.conn.execute(
+                'DELETE FROM projection_checkpoints WHERE checkpoint_id NOT IN ('
+                '(SELECT checkpoint_id FROM projection_checkpoints '
+                'WHERE code_fingerprint=$1 AND policy_fingerprint=$2 AND format_version=$3 '
+                'ORDER BY created_at DESC,checkpoint_id DESC LIMIT $4) '
+                'UNION ALL '
+                '(SELECT checkpoint_id FROM '
+                '(SELECT DISTINCT ON (code_fingerprint,policy_fingerprint,format_version) checkpoint_id,created_at '
+                'FROM projection_checkpoints '
+                'WHERE (code_fingerprint,policy_fingerprint,format_version) IS DISTINCT FROM ($1,$2,$3) '
+                'ORDER BY code_fingerprint,policy_fingerprint,format_version,created_at DESC,checkpoint_id DESC'
+                ') AS foreign_newest WHERE created_at > now() - make_interval(secs => $5) '
+                'ORDER BY created_at DESC,checkpoint_id DESC LIMIT $6))',
+                code, policy, FORMAT_VERSION, CHECKPOINTS_PER_IDENTITY, FOREIGN_CHECKPOINT_TTL_SECONDS,
+                FOREIGN_IDENTITIES_KEPT)
             floor = await self.conn.fetchval('SELECT min(frontier) FROM projection_checkpoints')
             if floor is not None:
                 await self.conn.execute('DELETE FROM projection_event_changes WHERE position<=$1', floor)

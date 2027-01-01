@@ -26,6 +26,36 @@ returns nonzero when preparation or publication fails. JSON output contains only
 sanitized errors, counts and recovery timings. A successful ordinary legacy
 replay does not count as a published projection checkpoint.
 
+### Checkpoint retention
+
+A checkpoint identity is the projection schema version, the policy fingerprint and the capsule format version.
+Each publication prunes the table:
+
+- the publishing identity keeps its newest 4;
+- every other identity keeps only its newest 1, while that is younger than 48 hours
+  (`FOREIGN_CHECKPOINT_TTL_SECONDS`), and only the 2 most recently published other identities are kept.
+
+So a candidate built before a switch survives the serving release's publications, and the previous release's
+checkpoint survives the switch for a rollback. Age counts from publication, and pruning happens at the next
+publication, so an idle system removes an expired row later. The change log (`projection_event_changes`) is kept
+from the oldest surviving frontier, so it grows for as long as another identity's checkpoint is kept.
+
+A kept checkpoint is still subject to the recovery checks: a tail above `hard_tail_rows`, a structural history
+mutation or a non-append inspector change (an inspector archive pass deletes inspector rows) rejects it, and that
+release then needs a complete replay.
+
+**Upgrading from a release without this rule:** it still keeps only the newest 4 rows over all identities, so it
+deletes a candidate's checkpoint after about four of its own publications. The two-step job
+(`--checkpoint-only --allow-full-replay`, then a regular deploy) does not work from such a release. Use one regular
+deploy instead:
+
+```sh
+herdr-deploy --ref REF --allow-full-replay --checkpoint-memory 48g --checkpoint-timeout SECONDS
+```
+
+Choose `SECONDS` above 6 hours: the last live replay of 40.8M rows took 20,916 s, against the 21,600 s default.
+In such a deploy the replay holds the publisher lock and the switch follows directly.
+
 ### Bounded streams
 
 The capsule holds `repo.events`, and three streams once grew past the 1 GiB decoded section limit
@@ -135,7 +165,8 @@ recovery plan in PostgreSQL before applying migrations. If no candidate can be u
 `schema_rebuild_required`. Run `deploy.sh --ref REF --checkpoint-only --allow-full-replay` as a separate
 job to build the candidate checkpoint while the current release serves. The job stops after prewarm and records
 `checkpoint_ready` on success. Retry the regular deploy after that receipt. The deploy checks PostgreSQL again for the
-candidate's actual checkpoint. Pass `--allow-full-replay` on a regular deploy only to explicitly allow its prewarm to
+candidate's actual checkpoint. This two-step job does not work while the serving release predates the per-identity
+retention (see "Checkpoint retention" above). Pass `--allow-full-replay` on a regular deploy only to explicitly allow its prewarm to
 rebuild from the journal. Older targets without the compatibility check require this override. The dedicated job
 (`--checkpoint-only --allow-full-replay`) defaults to `48g` because the 81 GB Bender rehearsal
 hit the 4 GiB limit during journal replay and exceeded 31 GiB on a larger run. Regular deploys
