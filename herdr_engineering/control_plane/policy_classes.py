@@ -52,8 +52,10 @@ MAX_DIGEST_ROWS: Final = 5000
 FAILURE_CLUSTER: Final = 3
 #: A class at or above this share of its ceiling is worth a widen/narrow recommendation.
 NEAR_CEILING_SHARE: Final = 0.8
-#: The narrowest window a proposal may ask for: long enough to be enforceable, short enough to be one action.
-PROPOSAL_WINDOW_SECONDS: Final = 300.0
+#: The window a proposal asks for. The owner still has to approve it, and run limits live in the action envelope.
+PROPOSAL_WINDOW_SECONDS: Final = MAX_WINDOW_SECONDS
+#: The smallest ceiling a proposal asks for, so that an action that costs nothing can become a class too.
+PROPOSAL_MIN_CEILING: Final = 1.0
 
 #: Target kinds, and the scope field each one is checked against. A target kind with no scope field is never
 #: covered, so adding a kind means saying where its scope lives.
@@ -1212,7 +1214,7 @@ def propose_from_approval(
 
     The scope is exactly the approved targets (no globs, no widening to siblings), the action types are exactly the
     approved ones, the window uses the proposal default, and the ceiling is what the approved actions of this
-    target have actually cost so far, so confirming the proposal does not hand out budget nobody asked for.
+    target have actually cost so far, but never less than ``PROPOSAL_MIN_CEILING``.
     """
     at = _instant(now, "now")
     if _instant(approval.get("at"), "approval time") > at:
@@ -1259,7 +1261,7 @@ def propose_from_approval(
             and _instant(row["at"], "history time") <= at
         ):
             total = max(total, _amount(row["cost"], "history cost"))
-    total = min(total, MAX_CEILING)
+    total = min(max(total, PROPOSAL_MIN_CEILING), MAX_CEILING)
 
     return ClassProposal(
         name=_proposal_name(action_types, target),

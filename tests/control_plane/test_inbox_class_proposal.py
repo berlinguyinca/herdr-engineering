@@ -62,6 +62,20 @@ def test_approve_as_class_is_a_narrow_proposal_not_an_active_grant(decisions):
     assert call(f"/{other}/resolve", {"resolution": "deny", "via": "tap"})[0] == 200
 
 
+@pytest.mark.parametrize("cost,ceiling", [(0.0, 1.0), (2.5, 2.5)])
+def test_free_and_priced_actions_become_inactive_seven_day_proposals(decisions, cost, ceiling):
+    server, call, conn, run = decisions
+    request = replace(action(), estimated_cost=cost)
+    key = routes.submit_action(server, draft(proposed_class=None), request, source_ref="one")
+    status, result = call(f"/{key}/resolve", {"resolution": "approve_as_class", "via": "tap"})
+    assert status == 200
+    proposal = result["proposal"]
+    assert proposal["state"] == "proposed" and not proposal["active"]
+    assert proposal["ceiling"] == ceiling and proposal["currency"] == "USD"
+    assert proposal["window"] == {"seconds": 7 * 86400, "started_at": None, "closed_at": None}
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 1
+
+
 def test_proposal_requires_matching_project_price_and_safe_scope(decisions):
     server, call, _, _ = decisions
     for bad in (

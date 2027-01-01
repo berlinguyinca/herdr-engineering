@@ -622,8 +622,14 @@ def test_a_proposal_is_never_an_active_class():
         ).matched
         is False
     )
-    assert proposal.window.seconds == pc.PROPOSAL_WINDOW_SECONDS
+    assert proposal.window.seconds == pc.MAX_WINDOW_SECONDS == 7 * DAY
     assert proposal.window.started_at == T0
+
+
+@pytest.mark.parametrize("cost,ceiling", [(0, 1.0), (0.2, 1.0), (1.0, 1.0), (3.5, 3.5)])
+def test_a_proposed_ceiling_is_at_least_one_so_a_free_action_can_become_a_class(cost, ceiling):
+    proposal = pc.propose_from_approval(approval(cost=cost), history=[], now=T0)
+    assert proposal.ceiling.cap == ceiling
 
 
 def test_a_proposal_needs_an_estimate_to_price_its_ceiling():
