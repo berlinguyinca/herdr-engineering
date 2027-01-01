@@ -56,6 +56,7 @@ from .ids import new_id
 from .inspector import DURABLE_KINDS, REQUIRED_DURABLE_KINDS, InspectorStore
 from .inspector_store_sql import InspectorWriteMode
 from .journal_suppression import JournalSuppression
+from .launch_stop import StopStateUnreadable
 from .private_replay import identity_export
 from .redact import redact_payload
 from .service_catalog import (
@@ -2536,26 +2537,68 @@ class ControlPlaneRepo:
                     raise
                 for host_id, observation, _ in pending:
                     self._apply_scheduler_observation(host_id, observation)
-                for event, feed, publish in pending_events:
-                    key = (event["entity_type"], event["entity_id"])
-                    stream = self._events.setdefault(key, [])
-                    stream.append(event)
-                    self._advance_sequence(key, stream)
-                    if event["entity_type"] in _CI_EVENT_KINDS:
-                        self._ci_sequence = max(self._ci_sequence, event["sequence"] + 1)
-                    self._retain_stream_head(key, stream, feed)
-                for host_id in {event["entity_id"] for event, _, _ in pending_events
-                                if event["entity_type"] == "scheduler_observation"}:
-                    self.trim_scheduler_observations(host_id, slack=SCHEDULER_TRIM_SLACK)
-                for event, _, publish in pending_events:
-                    if publish:
-                        for listener in self._listeners:
-                            try:
-                                listener(_copy(event))
-                            except Exception:
-                                pass
+                self._apply_pending_events(pending_events)
             else:
                 yield self.list_scheduler_reservations()
+
+    def _apply_pending_events(self, pending_events):
+        """Apply events recorded inside a committed transaction to memory, then publish them."""
+        for event, feed, publish in pending_events:
+            key = (event["entity_type"], event["entity_id"])
+            stream = self._events.setdefault(key, [])
+            stream.append(event)
+            self._advance_sequence(key, stream)
+            if event["entity_type"] in _CI_EVENT_KINDS:
+                self._ci_sequence = max(self._ci_sequence, event["sequence"] + 1)
+            self._retain_stream_head(key, stream, feed)
+        for host_id in {event["entity_id"] for event, _, _ in pending_events
+                        if event["entity_type"] == "scheduler_observation"}:
+            self.trim_scheduler_observations(host_id, slack=SCHEDULER_TRIM_SLACK)
+        for event, _, publish in pending_events:
+            if publish:
+                for listener in self._listeners:
+                    try:
+                        listener(_copy(event))
+                    except Exception:
+                        pass
+
+    # ---------------------------------------------------------- Emergency STOP
+    def require_launch_allowed(self):
+        """Inside ``scheduler_admission``: refuse while Emergency STOP is engaged or unreadable."""
+        # Imported here: console_storage imports the bridge, which imports this module.
+        from .console_storage import supports_console
+
+        check = getattr(self._sink, "require_launch_allowed", None)
+        if callable(check):
+            check()
+        elif supports_console(self._durable_history):
+            # STOP can be engaged in this storage, but the sink has no way to read it.
+            raise StopStateUnreadable
+
+    @contextmanager
+    def launch_claim(self):
+        """Record a launch claim atomically with the Emergency STOP check.
+
+        Events recorded inside must be ``require_durable``. Memory changes only after COMMIT."""
+        with self._event_lock:
+            guard = getattr(self._sink, "launch_claim", None)
+            if not callable(guard):
+                # Without a database there is no STOP switch to read.
+                self.require_launch_allowed()
+                yield
+                return
+            pending_events = []
+            with guard():
+                self._pending_scheduler_events = pending_events
+                try:
+                    yield
+                finally:
+                    self._pending_scheduler_events = None
+                    self._pending_sequences.clear()
+            if self._durable_history is not None:
+                self._durable_public_count += len(pending_events)
+                self._durable_row_count += len(pending_events)
+            self._apply_pending_events(pending_events)
 
     def save_scheduler_observation(self, host_id, observation):
         record = _deep_copy(observation)

@@ -96,8 +96,9 @@ def scheduler_postgres():
                 import asyncpg
                 connection = await asyncpg.connect(dsn)
                 try:
-                    migration = Path("deploy/control-plane/migrations/0001_control_plane.sql").read_text()
-                    await connection.execute(migration)
+                    # 0070 holds the Emergency STOP switch, which every execution claim reads.
+                    for name in ("0001_control_plane.sql", "0070_watcher_admission.sql"):
+                        await connection.execute(Path("deploy/control-plane/migrations", name).read_text())
                 finally:
                     await connection.close()
 

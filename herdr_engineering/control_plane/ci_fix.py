@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from .ci_monitor import _credential_redactor
 from .ids import is_valid_id, new_id
+from .launch_stop import LaunchStopped
 from .redact import redact_text
 
 log = logging.getLogger(__name__)
@@ -276,8 +277,8 @@ class CIFixService:
         return {"fixes": [self.view(row) for row in reversed(rows)][:max(1, min(int(limit), 200))]}
 
     # ------------------------------------------------------------------ writing
-    def _event(self, fix_id, event_type, payload):
-        self.repo.record_event(ENTITY, fix_id, event_type, self.redact(payload))
+    def _event(self, fix_id, event_type, payload, *, require_durable=False):
+        self.repo.record_event(ENTITY, fix_id, event_type, self.redact(payload), require_durable=require_durable)
 
     def request(self, monitor, repository, number, operation_id, *, provider_url=None, actor=None):
         """Record one click. Returns ``(view, created)``; a replay or an already-active run returns the
@@ -376,7 +377,12 @@ class CIFixService:
                     self._event(queued[0]["id"], "CIFixStateChanged", {"state": "queued", "reason": reason})
                 return {"request": None, "reason": reason}
             first = queued[0]
-            self._event(first["id"], "CIFixStateChanged", {"state": "claimed", "host": host})
+            try:
+                with self.repo.launch_claim():
+                    self._event(first["id"], "CIFixStateChanged", {"state": "claimed", "host": host},
+                                require_durable=self.repo.scheduler_execution_ready())
+            except LaunchStopped as exc:
+                return {"request": None, "reason": str(exc)}
             return {"request": self.view(self._fold(first["id"]), runner=True), "reason": None}
 
     def set_state(self, fix_id, state, *, reason=None, host=None, model=None, session_id=None, branch=None):
