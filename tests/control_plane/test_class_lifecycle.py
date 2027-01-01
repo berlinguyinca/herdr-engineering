@@ -69,11 +69,11 @@ def controls(database, request, tmp_path):
     thread.start()
     server.wait_until_ready()
 
-    def call(path="", body=None, role="owner"):
+    def call(path="", body=None, role="owner", base="/api/v1/policy-classes"):
         if callable(body):
             body = body({**keys, "agent": agent, "host": host})
         request = Request(
-            f"http://127.0.0.1:{server.port}/api/v1/policy-classes" + path,
+            f"http://127.0.0.1:{server.port}{base}" + path,
             headers={"Content-Type": "application/json", "X-API-Key": keys[role]},
             data=json.dumps(body).encode() if body is not None else None,
         )
@@ -343,3 +343,153 @@ def test_collaboration_authentication_material_cannot_enter_class_history(prefix
             dict(RULE, description="reference " + prefix + secrets.token_urlsafe(length)),
             {},
         )
+
+
+DECISIONS = "/api/v1/decisions"
+
+
+def _activate(call, name="read-status", rule=RULE):
+    assert call("", {**rule, "name": name})[0] == 201
+    assert call(f"/{name}/approve", {"version": 1, "confirmed": True})[1]["active"]
+
+
+def _age(run, conn, interval):
+    run(
+        conn.execute(
+            "UPDATE console_policy_change SET changed_at=changed_at-$1::text::interval", interval
+        )
+    )
+
+
+def test_any_operator_may_suspend_but_only_the_owner_restores_authority(controls):
+    call, conn, run, owner = controls
+    _activate(call)
+    assert call("/read-status/suspend", {"version": 2}, "viewer")[0] == 403
+    status, suspended = call("/read-status/suspend", {"version": 2}, "operator")
+    assert status == 200 and suspended["state"] == "suspended" and not suspended["active"]
+    confirmed = {"version": 3, "confirmed": True}
+    assert call("/read-status/resume", confirmed, "operator")[0] == 403
+    assert call("/read-status/approve", confirmed, "operator")[0] == 403
+    assert call("/read-status/revoke", {"version": 3}, "operator")[0] == 403
+    widen = {**confirmed, "field": "ceiling", "value": 40, "reason": "not the owner"}
+    assert call("/read-status/widen", widen, "operator")[0] == 403
+    actor = run(
+        conn.fetchval("SELECT actor FROM console_policy_change WHERE operation='suspend'")
+    )
+    assert actor != owner
+    assert call("/read-status/resume", confirmed)[1]["active"]
+
+
+def test_suspending_a_proposal_cannot_become_a_way_to_activate_it(controls):
+    call, _, _, _ = controls
+    assert call("", RULE)[0] == 201
+    assert call("/read-status/suspend", {"version": 1}, "operator")[0] == 400
+    assert call("/read-status/resume", {"version": 1, "confirmed": True})[0] == 400
+    assert call()[1]["classes"][0]["state"] == "proposed"
+
+
+def test_an_api_proposal_puts_exactly_one_item_in_the_inbox(controls):
+    call, conn, run, _ = controls
+    assert call("", dict(RULE, state="active"))[0] == 400
+    assert call(base=DECISIONS)[1]["count"] == 0
+    assert call("", RULE, "operator")[0] == 201
+    assert call("", RULE)[0] == 409
+    page = call(base=DECISIONS)[1]
+    [item] = page["items"]
+    assert item["kind"] == "policy_class_proposal" and "read-status" in item["title"]
+    assert item["project_id"] == "herdr-platform" and not item["urgent"]
+    assert "approve_as_class" not in item["options"]
+    # Answering the card records a decision; it activates nothing.
+    resolve = {"resolution": "approve", "via": "tap"}
+    assert call(f"/{item['decision_id']}/resolve", resolve, base=DECISIONS)[0] == 200
+    assert call()[1]["classes"][0]["state"] == "proposed"
+    assert run(conn.fetchval("SELECT count(*) FROM console_decision")) == 1
+
+
+def test_renew_copies_the_terms_into_one_inactive_proposal(controls):
+    call, conn, run, _ = controls
+    _activate(call)
+    renew = "/read-status/renew"
+    assert call(renew, {"version": 2}, "viewer")[0] == 403
+    assert call(renew, {"version": 1})[0] == 409
+    assert call(renew, {"version": 2, "spend_ceiling": 40})[0] == 400
+    status, renewed = call(renew, {"version": 2}, "operator")
+    assert status == 201 and renewed["created"] and renewed["name"] == "read-status-r2"
+    assert renewed["state"] == "proposed" and not renewed["active"]
+    assert renewed["window"] == {"seconds": 3600, "started_at": None, "closed_at": None}
+    original, copy = call()[1]["classes"]
+    assert original["state"] == "active" and original["version"] == 2
+    for field in ("action_types", "scope", "ceiling", "currency", "project", "milestone"):
+        assert copy[field] == original[field]
+    status, again = call(renew, {"version": 2})
+    assert status == 200 and not again["created"] and again["name"] == "read-status-r2"
+    assert len(call()[1]["classes"]) == 2
+    titles = [item["title"] for item in call(base=DECISIONS)[1]["items"]]
+    assert sum("read-status-r2" in title for title in titles) == 1 and len(titles) == 2
+    operations = run(
+        conn.fetch("SELECT operation FROM console_policy_change WHERE name='read-status-r2'")
+    )
+    assert [row["operation"] for row in operations] == ["propose"]
+
+
+def test_renew_takes_the_next_name_once_the_successor_has_ended(controls):
+    call, conn, run, _ = controls
+    _activate(call)
+    assert call("/read-status/renew", {"version": 2})[1]["name"] == "read-status-r2"
+    assert call("/read-status-r2/approve", {"version": 1, "confirmed": True})[1]["active"]
+    _age(run, conn, "2 hours")
+    status, third = call("/read-status/renew", {"version": 2})
+    assert status == 201 and third["name"] == "read-status-r3" and not third["active"]
+    assert call("/read-status-r2/renew", {"version": 2})[1]["name"] == "read-status-r3"
+    # A proposal the owner rejected is not offered again under the same name.
+    assert call("/read-status-r3/revoke", {"version": 1})[0] == 200
+    assert call("/read-status/renew", {"version": 2})[1]["name"] == "read-status-r4"
+    assert not any(item["active"] for item in call()[1]["classes"])
+
+
+def test_renew_keeps_a_long_name_within_bounds(controls):
+    call, _, _, _ = controls
+    name = "n" * 64
+    _activate(call, name)
+    status, renewed = call(f"/{name}/renew", {"version": 2})
+    assert status == 201 and renewed["name"] == "n" * 61 + "-r2"
+
+
+@pytest.mark.parametrize("stop", ["proposed", "suspended", "revoked"])
+def test_only_an_approved_class_that_is_not_stopped_can_be_renewed(controls, stop):
+    call, conn, run, _ = controls
+    version = 1
+    if stop == "proposed":
+        assert call("", RULE)[0] == 201
+    else:
+        _activate(call)
+        operation = "suspend" if stop == "suspended" else "revoke"
+        assert call(f"/read-status/{operation}", {"version": 2})[0] == 200
+        version = 3
+    assert call("/read-status/renew", {"version": version})[0] == 400
+    assert run(conn.fetchval("SELECT count(DISTINCT name) FROM console_policy_change")) == 1
+
+
+def test_weekly_digest_offers_renew_without_activating_anything(controls):
+    call, conn, run, _ = controls
+
+    def offers():
+        status, report = call(base="/api/v1/watchers/weekly", role="operator")
+        assert status == 200 and report["available"]
+        return report["renewals"]
+
+    _activate(call)
+    assert call("", {**RULE, "name": "waiting"})[0] == 201
+    [offer] = offers()
+    assert offer["class"] == "read-status" and offer["version"] == 2
+    assert offer["renew"] == "/api/v1/policy-classes/read-status/renew"
+    assert offer["closes_at"] > 0
+    assert run(conn.fetchval("SELECT count(*) FROM console_policy_change")) == 3
+    status, renewed = call("/read-status/renew", {"version": offer["version"]}, "operator")
+    assert status == 201 and not renewed["active"]
+    assert offers() == []
+    assert call("/read-status-r2/revoke", {"version": 1})[0] == 200
+    assert [item["class"] for item in offers()] == ["read-status"]
+    # A class that closed before the week under review is no longer offered.
+    _age(run, conn, "9 days")
+    assert offers() == []

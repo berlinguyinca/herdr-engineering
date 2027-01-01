@@ -6,7 +6,7 @@ import json
 from datetime import timedelta
 
 from .activity_digest import remediation_digest
-from .class_lifecycle import _rebuild
+from .class_lifecycle import _rebuild, renewal_offers
 from .policy_classes import MAX_DIGEST_ROWS, PolicyClassError
 from .project_planning import TENANT
 from .watcher_admission import INTERRUPTED
@@ -53,10 +53,16 @@ async def watcher_digest(conn):
                 seen_targets={(r["policy_name"], "service:" + r["target"]) for r in previous},
                 now=now.timestamp(),
             )
+            history = await conn.fetch(
+                "SELECT * FROM console_policy_change WHERE tenant_id=$1 ORDER BY name,version",
+                TENANT,
+            )
+            renewals = renewal_offers(history, now)
         except PolicyClassError:
             return {"available": False, "reason": "inconsistent class history"}
         return {
             **result,
+            "renewals": renewals,
             "available": True,
             "since": since.isoformat(),
             "as_of": now.isoformat(),
