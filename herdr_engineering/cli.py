@@ -57,7 +57,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                          "build-cache-slurm-plan", "cargo-host", "disk-hygiene")),
     ("Setup and fleet administration", ("settings", "secret", "workflow", "llm-env", "powerpack", "capabilities", "fleet",
                                         "fleet-watch", "pi-rollout", "supervisor", "handoff-reap", "agent-mine",
-                                        "review-gate", "fabric", "devfabric", "control-plane", "pipeline")),
+                                        "review-gate", "fabric", "devfabric", "control-plane", "console", "pipeline")),
 )
 _COMMAND_NAMES = frozenset(name for _title, names in COMMAND_GROUPS for name in names)
 
@@ -1288,6 +1288,12 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
     p2.add_argument("--fleet-config", default=FLEET_CONFIG_DEFAULT,
                     help="central fleet config file; control_plane.pg_dsn names the database")
     p2.set_defaults(func=_cmd_pipeline_record)
+
+    # console --------------------------------------------------------------
+    if sub.wants("console"):
+        from .console_cli import add_commands
+
+        add_commands(sub.add_parser("console", help="management console: Emergency STOP"))
 
     # control-plane --------------------------------------------------------
     p = sub.add_parser("control-plane",
