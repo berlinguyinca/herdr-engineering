@@ -1309,3 +1309,11 @@ def test_commit_hook_editing_checkout_stops_the_push(world):
     status, _ = world.publish()
     assert status == 409 and world.remote() == ""
     assert (world.repo / "a.txt").read_text() == "changed\n"
+
+
+def test_commit_hook_cannot_replace_confirmed_commit_message(world):
+    world.edit()
+    world.hook("commit-msg", 'echo "Changed after confirmation" > "$1"\n')
+    status, answer = world.publish()
+    assert status == 409 and "not pushed" in answer["error"]
+    assert world.remote() == ""

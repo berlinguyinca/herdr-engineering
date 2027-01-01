@@ -1332,10 +1332,11 @@ class Publisher:
             if holds == self._git(snap.root, "write-tree", env=env).strip():
                 self._adopt_index(snap.root, copy, before)
         raw = self._run(snap.root, "cat-file", "commit", commit).stdout
-        parents, _, plain = _commit_parts(raw)
+        parents, committed_message, plain = _commit_parts(raw)
         made = (holds, parents, self._ok(snap.root, "symbolic-ref", "-q", "HEAD"))
         if (
             made != (snap.tree, [snap.head], f"refs/heads/{snap.branch}")
+            or self._cleaned(snap.root, committed_message) != record["message"]
             or not plain
             or _found(raw)
         ):
