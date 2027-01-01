@@ -117,6 +117,19 @@ def test_a_web_page_and_a_gateway_without_an_audit_log_publish_nothing(desk):
     assert desk.remote() == ""
 
 
+def test_nothing_is_published_while_another_change_is_being_made(desk):
+    desk.edit()
+    gateway = desk.gateway()
+
+    async def scenario(client):
+        review = await (await client.get(REVIEW)).json()
+        async with gateway._changes:  # a restore holds it
+            answer = await client.post(PUBLISH, json=payload(review), headers={"X-Herdr-Session": KEY})
+        assert answer.status == 409 and "change" in (await answer.json())["error"]
+    drive(gateway, scenario)
+    assert desk.remote() == "" and git(desk.repo, "status", "--porcelain") == "M a.txt"
+
+
 def test_without_publish_roots_the_review_stays_read_only_and_nothing_is_offered(desk):
     desk.edit()
 

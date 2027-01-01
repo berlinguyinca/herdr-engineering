@@ -3,11 +3,13 @@ disk, as in tests/ship (no network, and nothing here was proven against GitHub i
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -583,8 +585,8 @@ def test_another_programs_index_lock_is_left_alone(world):
 def test_a_hook_that_times_out_after_the_commit_does_not_undo_the_index(world, monkeypatch):
     world.edit()
     body = world.body()
-    world.hook("post-commit", "exec sleep 20\n")
-    monkeypatch.setattr(sp, "HOOK_SECONDS", 5)
+    world.hook("post-commit", "exec sleep 60\n")
+    monkeypatch.setattr(sp, "HOOK_SECONDS", 20)
     status, done = world.publish(body)
     assert status == 201 and done["commit"] == git(world.repo, "rev-parse", "HEAD") == world.remote()
     assert git(world.repo, "status", "--porcelain") == ""
@@ -790,3 +792,220 @@ def test_a_strangers_commit_is_not_taken_for_the_unfinished_one(world):
     git(world.repo, "commit", "-q", "--amend", "-m", "something else")
     (world.repo / ".git" / "hooks" / "pre-push").unlink()
     assert world.publish(body)[0] == 409 and world.remote() == ""
+
+
+def lfs_object(world, content: bytes) -> str:
+    """``content`` stored as Git LFS would, and the pointer to it."""
+    digest = hashlib.sha256(content).hexdigest()
+    stored = world.repo / ".git" / "lfs" / "objects" / digest[:2] / digest[2:4] / digest
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    stored.write_bytes(content)
+    return f"version https://git-lfs.github.com/spec/v1\noid sha256:{digest}\nsize {len(content)}\n"
+
+
+def test_a_file_that_only_starts_like_a_large_file_pointer_is_searched_itself(world):
+    world.edit("config.py", lfs_object(world, b"harmless\n") + f"TOKEN = '{TOKEN}'\n")
+    refused(world, "config.py")
+
+
+def test_a_pointer_that_git_lfs_might_read_loosely_has_its_object_searched(world):
+    world.edit("big.psd", "\n" + lfs_object(world, TOKEN.encode()).replace("\n", "\r\n"))
+    refused(world, "big.psd")
+
+
+@pytest.mark.parametrize("was", [
+    b"-----BEGIN " + b"RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0000\n-----END " + b"RSA PRIVATE KEY-----\n",
+    b"\0\1\2",
+])
+def test_leaving_a_path_out_leaves_nothing_under_it_out(world, was):
+    git(world.repo, "checkout", "-q", "main")
+    (world.repo / "fixtures").write_bytes(was)
+    git(world.repo, "add", "-A")
+    git(world.repo, "commit", "-qm", "fixtures")
+    git(world.repo, "push", "-q", "origin", "main")
+    git(world.repo, "checkout", "-qB", "feat/green-beans")
+    (world.repo / "fixtures").unlink()
+    world.edit("fixtures/payload.sh", "echo visible payload\n")
+    world.edit(".gitattributes", "fixtures/** -diff\n")
+    view = world.review()
+    assert "+echo visible payload" in view["changes"]
+    assert "diff --git a/fixtures b/fixtures\nContent not shown" in view["changes"]
+
+
+def flip(world, change: str) -> str:
+    """A hook script that changes what the gh stand-in answers, as a person on GitHub would meanwhile."""
+    return (f"{sys.executable} - <<'P'\nimport json\np = {str(world.state)!r}\ns = json.load(open(p))\n{change}\n"
+            "json.dump(s, open(p, 'w'))\nP\n")
+
+
+@pytest.mark.parametrize("change, word", [
+    ("s['prs'][0]['draft'] = False", "ready"),
+    ("s['prs'][0]['auto_merge'] = {'x': 1}", "merge"),
+    ("s['protected'] = ['feat/green-beans']", "protected"),
+])
+def test_what_changes_on_github_while_the_commit_hooks_run_stops_the_push(world, change, word):
+    draft(world)
+    pushed = world.remote()
+    world.hook("pre-commit", flip(world, change))
+    status, answer = world.publish()
+    assert status == 422 and word in answer["error"] and "not pushed" in answer["error"] and world.remote() == pushed
+
+
+def test_every_failure_after_the_push_says_that_it_was_pushed(world):
+    draft(world)
+    pushed = world.remote()
+    world.hook("pre-push", flip(world, "s['prs'][0]['draft'] = False"))
+    body = world.body()
+    status, answer = world.publish(body)
+    assert status == 422 and answer["error"].startswith("The branch was pushed") and world.remote() != pushed
+    status, answer = world.publish(body)  # sent again, it is refused before the push, and says the same
+    assert status == 422 and answer["error"].startswith("The branch was pushed")
+
+
+def test_a_push_that_ran_out_of_time_after_origin_took_it_says_so(world, monkeypatch):
+    world.edit()
+    body = world.body()
+    hook = world.bare / "hooks" / "post-receive"
+    hook.write_text("#!/bin/sh\nexec sleep 60\n")
+    hook.chmod(0o755)
+    monkeypatch.setattr(sp, "HOOK_SECONDS", 20)
+    status, answer = world.publish(body)
+    assert world.remote() != "" and (status == 201 or "was pushed" in answer["error"])
+
+
+def test_names_that_only_the_default_branch_brought_do_not_refuse_a_merge(world):
+    commit(world, "b.txt", "b\n")
+    for number in ("1", "2"):  # merged twice, so that an earlier merge brought what the base no longer has
+        git(world.repo, "checkout", "-q", "main")
+        commit(world, ".npmrc", f"engine-strict={number}\n")
+        commit(world, "certs/ca.pem", f"certificate {number}\n")
+        git(world.repo, "push", "-q", "origin", "main")
+        git(world.repo, "checkout", "-q", "feat/green-beans")
+        git(world.repo, "merge", "-q", "--no-edit", "main")
+    assert world.publish()[0] == 201
+
+
+@pytest.mark.parametrize("text", [
+    "Never push without running the tests first.", "Do not push broken code.", "Never send push notifications from tests.",
+    "Don't push a red branch; run CI locally.", "Do not push if the tests fail.", "Never push untested or unformatted code.",
+    "Never send a push-notification twice.", "Do not push before CI is green.",
+])
+def test_rules_about_how_to_push_do_not_refuse(text):
+    sp._written_rules("AGENTS.md", f"# Rules\n- {text}\n")
+
+
+@pytest.mark.parametrize("text", [
+    "Never push.", "Agents must not run git push.", "Pushing is not allowed.", "Do not push from this machine.",
+    "Never push without running the tests first, and never push from here.", "Do not push the work branch.",
+    "Never push, whatever the tests say.", "Do not push when working here.",
+])
+def test_rules_that_ban_publishing_still_refuse(text):
+    with pytest.raises(sp.Refused):
+        sp._written_rules("AGENTS.md", f"# Rules\n- {text}\n")
+
+
+@pytest.mark.parametrize("hostile", [
+    "x\n" + "\n" * 400_000 + "x", "x\n" + " \n" * 200_000 + "x", "never " * 66_000, "never" + " " * 400_000,
+    "never push " + " " * 400_000, "do not push" + " a" * 200_000, "no push" * 50_000, ". " * 200_000,
+])
+def test_reading_hostile_rules_takes_linear_time(hostile):
+    started = time.process_time()
+    with contextlib.suppress(sp.Refused):
+        sp._written_rules("AGENTS.md", hostile)
+    assert time.process_time() - started < 3
+
+
+@pytest.mark.parametrize("hostile", [
+    b"-----BEGIN PRIVATE KEY-----" + b" " * 4_000_000 + b"!", b"-----BEGIN PRIVATE KEY-----\n" + b"A" * 4_000_000 + b"!",
+    b"-----BEGIN PRIVATE KEY-----\n" * 100_000, b"-----BEGIN " + b"A " * 1_000_000, b"-" * 4_000_000,
+    b"xoxb-" * 800_000, b"ghp_" + b"a" * 4_000_000 + b"_",
+])
+def test_searching_hostile_content_takes_linear_time(hostile):
+    started = time.process_time()
+    sp._found(hostile)
+    assert time.process_time() - started < 5
+
+
+def test_a_hostile_file_name_takes_linear_time():
+    started = time.process_time()
+    assert not sp._secret_path("serviceaccount" * 20_000)
+    assert sp._secret_path("a/" + "x" * 100_000 + "-service_account.json")
+    assert time.process_time() - started < 2
+
+
+def test_a_branch_switched_during_the_checks_gets_no_commit(world):
+    world.edit()
+    body = world.body()
+    checks = world.publisher._remote_checks
+
+    def meanwhile(snap):
+        found = checks(snap)
+        git(world.repo, "checkout", "-q", "main")  # the real program, at the moment an agent could run it
+        return found
+
+    world.publisher._remote_checks = meanwhile
+    main = git(world.repo, "rev-parse", "main")
+    status, answer = world.publish(body)
+    assert status == 409 and "branch" in answer["error"] and git(world.repo, "rev-parse", "main") == main
+    assert world.remote() == ""
+
+
+@pytest.mark.parametrize("hook", ["pre-commit", "pre-push"])
+def test_what_a_hook_prints_is_answered_without_secrets(world, hook):
+    world.edit()
+    body = world.body()
+    world.hook(hook, f"echo {TOKEN} >&2\nexit 1\n")
+    status, answer = world.publish(body)
+    assert status in (422, 502) and "<secret>" in answer["error"] and "A1b2A1b2" not in answer["error"]
+
+
+def test_a_rules_file_linked_out_of_the_checkout_is_not_read(world):
+    (world.tmp / "outside.md").write_text("Never push. A private sentence.\n")
+    (world.repo / "AGENTS.md").symlink_to(world.tmp / "outside.md")
+    world.edit()
+    view = world.review()
+    assert "private sentence" not in json.dumps(view) and view["publication"]["available"] is True
+
+
+@pytest.mark.parametrize("field", ["commit_message", "title", "description", "branch"])
+def test_a_lone_surrogate_is_a_bad_request(world, field):
+    world.edit()
+    assert world.publish(world.body(**{field: "x\ud800y"}))[0] == 400 and world.remote() == ""
+
+
+def test_an_agent_behind_a_linked_root_counts_as_at_work(world):
+    link = world.tmp / "link"
+    link.symlink_to(world.repo)
+    world.publisher.roots = (link,)
+    panes = [{"pane_id": "other", "agent": "claude", "agent_status": "working", "cwd": str(world.repo)}]
+    assert world.publisher.busy(panes, "mine", str(world.repo)) is True
+
+
+def test_an_envrc_file_is_a_secret(world):
+    world.edit(".envrc", "export X=1\n")
+    refused(world, ".envrc")
+
+
+def test_an_index_left_behind_by_a_stopped_gateway_is_brought_up_when_continued(world):
+    world.edit()
+    body = world.body()
+    index = world.repo / ".git" / "index"
+    before = index.read_bytes()
+    world.hook("pre-push", "exit 1\n")
+    world.publish(body)
+    index.write_bytes(before)  # as it is when the gateway is killed between the commit and replacing the index
+    (world.repo / ".git" / "hooks" / "pre-push").unlink()
+    assert world.publish(body)[0] == 201 and git(world.repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("path", ["secrets/prod.yaml", "deploy/.Secrets/api", "a/SECRETS/x/values.JSON", "secrets/db.properties"])
+def test_data_in_a_secrets_folder_is_a_secret(path):
+    assert sp._secret_path(path)
+
+
+@pytest.mark.parametrize("path", [
+    "src/secrets/manager.py", "internal/secrets/store.go", "secrets/README.md", "secrets/prod.example.yaml",
+    "secrets/values.yaml.template", "mysecrets/prod.yaml", "docs/secrets.md",
+])
+def test_code_and_examples_in_a_secrets_folder_are_not(path):
+    assert not sp._secret_path(path)

@@ -312,7 +312,9 @@ as `{path, state}` (`staged`, `unstaged`, `staged and unstaged`, `untracked`, `c
 `, content not shown` (binary, Git LFS pointer, or a file that holds a private key) and `, and earlier versions` (a commit
 on the branch holds other content of that file, which is pushed too and not shown); `only in earlier commits` is a file
 that is pushed although it is gone or back to what it was. Content is read from git's objects, so `.gitattributes`
-(`-diff`, `binary`, textconv) hides nothing, and replace refs are ignored. The suggested commit message, title and
+(`-diff`, `binary`, textconv) hides nothing, and replace refs are ignored. A file left out of `changes` (binary, private
+key, looks like a secret) is named there with the reason; exactly that file is left out, not what a directory of the same
+name holds now. The suggested commit message, title and
 description are made from the branch and file names alone; no code is sent anywhere to write them. An open draft of the
 branch brings its own title and description, and its status, files and comments as `pull_request`. Reading a review writes
 git objects for uncommitted files into the checkout, but changes neither its index nor its files.
@@ -324,6 +326,15 @@ review again. A description too long or unsafe to send back is offered as a one-
 The commit is made with a copy of the index, which the hooks see through `GIT_INDEX_FILE`. The real index is replaced only
 after the commit, under git's `index.lock`, and only if it still holds what it held. If another program holds the lock or
 staged something meanwhile, the index is left as it is: the commit is made, and `git status` then shows the difference.
+Continuing a publication that was stopped between the commit and the index brings the index up, if it still is as before.
+
+**Checked twice.** GitHub, `origin` and the draft's text are asked before the commit and again after the commit hooks,
+right before `git push`. A change made after that second look is not seen: the time left is that of the `pre-push` hook
+(up to 10 minutes; without one, the second or so of the push itself). Afterwards the pull request is read once more, and a
+failure then says that the branch was pushed. Likewise the branch and `HEAD` are looked at again right before
+`git commit`; a switch while its `pre-commit` or `commit-msg` hooks run still moves the commit to the other branch, where
+it stays, unpushed. Publishing is refused while another change is being made through the gateway (a restore among them);
+a restore started while a publication runs is not held back.
 
 **The request** is `{mode: "draft", branch, revision, commit_message, title, description}` with the header
 `X-Herdr-Session`, plus optionally `request_id` (8 to 64 letters, digits, dashes), `confirmed: true` and the review's
@@ -343,7 +354,8 @@ checkout stays as the attempt left it, and sending the request again continues: 
 - an `origin` that is not on GitHub, is a fork or archived, has another push address, or that this login cannot push to;
   a branch set to push elsewhere; commits on the remote branch that the checkout lacks;
 - files that look like secrets by name (`.env`, keys, key stores, credentials) or content (private keys, common tokens,
-  also inside binary files and local Git LFS files), in the changes or in any commit that would be pushed; also such a token
+  also `.envrc`, and data files (`.yaml`, `.json`, `.env`, `.txt`, ..., or no extension) in a folder named `secrets` or
+  `.secrets`, but not code or `.example` files there; also inside binary files and local Git LFS files), in the changes or in any commit that would be pushed; also such a token
   in a file name, the branch name, a commit message, or the message, title or description sent;
 - a shallow clone or a checkout with grafts; a base that GitHub does not have on its default branch; a commit object with
   headers or bytes git does not show; a Git LFS file that is not here to be checked; more than 200 commits, or more than
@@ -351,14 +363,16 @@ checkout stays as the attempt left it, and sending the request again continues: 
 - `.herdr/pipeline.yaml` at `mode: on` (that repository publishes through `herdr-eng ship`, run it in the session), and
   an `AGENTS.md` or `CLAUDE.md` that forbids pushing or pull requests or asks for `herdr-eng ship` or `merge-it`, in the
   checkout or on the default branch. This reads sentences, not intent: `@` imports are not followed, and a rule worded
-  unusually can be missed or refuse wrongly;
+  unusually can be missed or refuse wrongly. A rule about how to push ("never push without running the tests", "do not push
+  broken code", "never send push notifications") does not refuse. A symlink that leads out of the checkout is not read;
 - an open pull request of the branch that is ready for review, set to auto-merge or into another branch than the default;
 - another agent `working` in the same checkout;
 - nothing that differs from the default branch.
 
 The secret check is a filter for the usual mistakes, not a scanner. It does not see a secret that is encoded (base64,
 UTF-16, compressed, archived), split over lines, or of a kind it has no pattern for, and it does not refuse a secret that
-is already on the default branch. Also not covered: the content of binary files, of earlier versions of files and of Git
+is already on the default branch. A file or commit name counts as a secret only for content the branch itself pushes, not for what a merge brought from the
+default branch. Also not covered: the content of binary files, of earlier versions of files and of Git
 LFS files is named but not shown (and the LFS hook uploads where `.lfsconfig` points); commit authors and signatures are
 not shown; characters that reorder text (bidirectional controls) can make a shown line read differently; hooks and git
 configuration, trusted as said above, can change what is pushed by running their own commands.
