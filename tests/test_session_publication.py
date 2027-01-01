@@ -3,6 +3,7 @@ disk, as in tests/ship (no network, and nothing here was proven against GitHub i
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -17,7 +18,7 @@ SESSION = "a" * 64
 URL = "https://github.com/o/r.git"
 
 STAND_IN = r"""#!__PY__
-import json, os, sys
+import json, os, subprocess, sys
 state = json.load(open("__STATE__"))
 argv = sys.argv[1:]
 body = json.loads(sys.stdin.read()) if "--input" in argv else {}
@@ -38,6 +39,13 @@ elif parts[0] == "branches":
     if name not in state["protected"]: fail("gh: Branch not found (HTTP 404)")
     out({"protected": True})
 elif parts[0] == "rules": out(state["rules"])
+elif parts[0] == "compare":
+    head = parts[-1].partition("...")[2]
+    bare = lambda *a: subprocess.run(["git", "-C", "__BARE__", *a], capture_output=True, text=True)
+    if bare("cat-file", "-e", head + "^{commit}").returncode: fail("gh: Not Found (HTTP 404)")
+    tip = bare("rev-parse", "refs/heads/" + state["repo"]["default_branch"]).stdout.strip()
+    on = bare("merge-base", "--is-ancestor", head, tip).returncode == 0
+    out({"status": "identical" if head == tip else "behind" if on else "diverged"})
 elif parts[0] == "pulls" and len(parts) == 1 and method == "GET":
     out([p for p in state["prs"] if p["state"] == "open"])
 elif parts[0] == "pulls" and method == "POST":
@@ -83,7 +91,8 @@ class World:
         self.state, self.log = tmp / "gh.json", tmp / "gh.log"
         self.gh_state(prs=[])
         script = tmp / "gh"
-        script.write_text(STAND_IN.replace("__PY__", sys.executable).replace("__STATE__", str(self.state)).replace("__LOG__", str(self.log)))
+        script.write_text(STAND_IN.replace("__PY__", sys.executable).replace("__STATE__", str(self.state)).replace("__LOG__", str(self.log))
+                          .replace("__BARE__", str(self.bare)))
         script.chmod(0o755)
         self.publisher = sp.Publisher((self.repo,), tmp / "records", gh=(str(script),), env=self.env)
 
@@ -488,3 +497,296 @@ def test_a_continuation_needs_the_same_base_as_was_reviewed(world):
     world.publish(body)
     git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")  # the work reached the default branch meanwhile
     assert world.publish(body)[0] == 409
+
+
+# -- what is pushed was shown or named, nothing like a secret is shown or pushed, nothing of the person's is lost -------
+TOKEN = "ghp_" + "A1b2" * 10  # made up, in the shape of a token
+
+
+def commit(world, name: str, text: str, message: str = "Work") -> str:
+    world.edit(name, text)
+    git(world.repo, "add", "-A")
+    git(world.repo, "commit", "-qm", message)
+    return git(world.repo, "rev-parse", "HEAD")
+
+
+def refused(world, word: str) -> dict:
+    """The review and the publication both refuse, nothing like a token is shown, and nothing leaves this computer."""
+    view = world.review()
+    assert view["publication"]["available"] is False and word in view["publication"]["reason"], view["publication"]
+    assert TOKEN not in json.dumps(view)
+    status, answer = world.publish(world.body(view, branch=view["branch"] or "x"))
+    assert status in (409, 422) and word in answer["error"] and TOKEN not in answer["error"]
+    assert world.remote() == "" and world.writes() == []
+    return view
+
+
+def test_a_replace_ref_cannot_hide_a_commit_that_is_pushed(world):
+    bad = commit(world, "conf.txt", TOKEN + "\n", "bad")
+    git(world.repo, "rm", "-q", "conf.txt")
+    commit(world, "b.txt", "b\n", "good")
+    main = git(world.repo, "rev-parse", "origin/main")
+    clean = git(world.repo, "commit-tree", git(world.repo, "rev-parse", "main^{tree}"), "-p", main, "-m", "harmless")
+    git(world.repo, "replace", bad, clean)
+    refused(world, "conf.txt")
+
+
+@pytest.mark.parametrize("name, word", [("info/grafts", "graft"), ("shallow", "shallow")])
+def test_history_that_cannot_be_seen_completely_is_refused(world, name, word):
+    commit(world, "b.txt", "b\n")
+    head = git(world.repo, "rev-parse", "HEAD")
+    path = world.repo / ".git" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(head + "\n")
+    view = world.review()
+    assert view["publication"]["available"] is False and word in view["publication"]["reason"]
+    assert world.publish(world.body(view, branch="feat/green-beans"))[0] == 422 and world.remote() == ""
+
+
+def test_a_base_that_is_not_on_githubs_default_branch_is_refused(world):
+    commit(world, "conf.txt", TOKEN + "\n")
+    git(world.repo, "rm", "-q", "conf.txt")
+    git(world.repo, "commit", "-qm", "rm")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    commit(world, "b.txt", "b\n")
+    world.edit("c.txt")
+    refused(world, "default branch")
+
+
+def test_what_somebody_stages_while_a_commit_is_refused_stays_staged(world):
+    world.edit()
+    world.hook("pre-commit", "unset GIT_INDEX_FILE\necho theirs > theirs.txt\ngit add theirs.txt\nexit 1\n")
+    assert world.publish()[0] == 422
+    assert "theirs.txt" in git(world.repo, "ls-files").split()
+
+
+def test_the_hooks_see_the_staged_files_and_the_index_follows_the_commit(world):
+    world.edit()
+    world.edit("new.txt", "fresh\n")
+    world.hook("pre-commit", "git diff --cached --name-only > .git/seen\n")
+    assert world.publish()[0] == 201
+    assert (world.repo / ".git" / "seen").read_text().split() == ["a.txt", "new.txt"]
+    assert git(world.repo, "status", "--porcelain") == ""
+
+
+def test_another_programs_index_lock_is_left_alone(world):
+    world.edit("a.txt", "staged\n")
+    git(world.repo, "add", "a.txt")
+    lock = world.repo / ".git" / "index.lock"
+    index = (world.repo / ".git" / "index").read_bytes()
+    body = world.body()
+    lock.write_text("theirs")
+    assert world.publish(body)[0] == 201
+    assert lock.read_text() == "theirs" and (world.repo / ".git" / "index").read_bytes() == index
+
+
+def test_a_hook_that_times_out_after_the_commit_does_not_undo_the_index(world, monkeypatch):
+    world.edit()
+    body = world.body()
+    world.hook("post-commit", "exec sleep 20\n")
+    monkeypatch.setattr(sp, "HOOK_SECONDS", 5)
+    status, done = world.publish(body)
+    assert status == 201 and done["commit"] == git(world.repo, "rev-parse", "HEAD") == world.remote()
+    assert git(world.repo, "status", "--porcelain") == ""
+
+
+def test_attributes_hide_nothing_from_the_review_or_the_secret_check(world):
+    world.edit(".gitattributes", "*.txt -diff\n*.dat binary\n")
+    world.edit("plain.txt", "visible words\n")
+    world.edit("plain.dat", "more words\n")
+    view = world.review()
+    assert "+visible words" in view["changes"] and "+more words" in view["changes"]
+    world.edit("conf.txt", TOKEN + "\n")
+    refused(world, "conf.txt")
+
+
+def test_a_binary_file_is_named_and_searched(world):
+    (world.repo / "blob.bin").write_bytes(b"\x00\x01 hidden words \x00")
+    view = world.review()
+    assert "hidden words" not in view["changes"] and "blob.bin" in view["changes"]
+    assert view["publication"]["files"] == [{"path": "blob.bin", "state": "untracked, content not shown"}]
+    (world.repo / "blob.bin").write_bytes(b"\x00\x01 " + TOKEN.encode() + b" \x00")
+    refused(world, "blob.bin")
+
+
+@pytest.mark.parametrize("name", ["my notes.txt", "t\tab.txt", "new\nline.txt", "\u00e9 \u00fc.txt", "b/x y "])
+@pytest.mark.parametrize("committed", [False, True])
+def test_any_file_name_is_matched_to_its_content(world, name, committed):
+    world.edit(name, TOKEN + "\n")
+    if committed:
+        git(world.repo, "add", "-A")
+        git(world.repo, "commit", "-qm", "x")
+    view = world.review()
+    assert view["publication"]["available"] is False and "secret" in view["publication"]["reason"]
+    assert TOKEN not in view["changes"]
+
+
+@pytest.mark.parametrize("message", ["Fix " + TOKEN, "Fix\n\nused " + TOKEN + " to test"])
+def test_a_token_in_the_message_of_a_commit_is_refused(world, message):
+    commit(world, "b.txt", "b\n", message)
+    refused(world, "message of commit")
+
+
+@pytest.mark.parametrize("line", ["++ " + TOKEN, "a\r" + TOKEN, "a\u2028++ b " + TOKEN, "a\x0c" + TOKEN])
+def test_odd_lines_do_not_hide_a_token(world, line):
+    commit(world, "conf.txt", line + "\n")
+    refused(world, "conf.txt")
+
+
+def test_commit_messages_are_shown_whole_and_too_many_commits_are_refused(world, monkeypatch):
+    commit(world, "b.txt", "b\n", "Subject\n\nThe body of it")
+    assert world.review()["publication"]["commits"] == ["Subject\n\nThe body of it"]
+    commit(world, "c.txt", "c\n", "Two")
+    monkeypatch.setattr(sp, "MAX_COMMITS", 1)
+    view = world.review()
+    assert view["publication"]["available"] is False and "too many commits" in view["publication"]["reason"]
+
+
+def test_what_only_earlier_commits_hold_is_named(world):
+    commit(world, "gone.txt", "was here\n")
+    commit(world, "a.txt", "middle\n")
+    git(world.repo, "rm", "-q", "gone.txt")
+    git(world.repo, "commit", "-qm", "rm")
+    world.edit("a.txt", "end\n")
+    states = {f["path"]: f["state"] for f in world.review()["publication"]["files"]}
+    assert states == {"a.txt": "unstaged, and earlier versions", "gone.txt": "only in earlier commits"}
+
+
+def test_a_merge_of_the_default_branch_is_publishable(world):
+    commit(world, "b.txt", "b\n")
+    git(world.repo, "checkout", "-q", "main")
+    commit(world, "theirs.txt", TOKEN + "\n")  # already on GitHub, so nothing of it is pushed here
+    git(world.repo, "push", "-q", "origin", "main")
+    git(world.repo, "checkout", "-q", "feat/green-beans")
+    git(world.repo, "merge", "-q", "--no-edit", "main")
+    assert world.publish()[0] == 201
+
+
+def test_a_submodule_set_to_be_ignored_is_still_seen(world):
+    nested = world.repo / "vendor"
+    nested.mkdir()
+    git(nested, "init", "-q", "-b", "main")
+    git(nested, "commit", "-qm", "x", "--allow-empty")
+    world.edit(".gitmodules", '[submodule "vendor"]\n path = vendor\n url = ./vendor\n ignore = all\n')
+    git(world.repo, "config", "diff.ignoreSubmodules", "all")
+    assert "submodule" in world.publish()[1]["error"] and world.remote() == ""
+
+
+def test_a_private_key_that_was_already_there_is_not_shown_and_a_new_one_is_refused(world):
+    key = "-----BEGIN " + "PRIVATE KEY-----\n%s\n-----END " + "PRIVATE KEY-----\n"
+    git(world.repo, "checkout", "-q", "main")
+    commit(world, "fixture.py", key % "c2VjcmV0b25l" + "x = 1\n")
+    git(world.repo, "push", "-q", "origin", "main")
+    git(world.repo, "checkout", "-qB", "feat/green-beans")
+    world.edit("fixture.py", key % "c2VjcmV0b25l" + "x = 2\n")
+    view = world.review()
+    assert view["publication"]["available"] is True and "c2VjcmV0" not in view["changes"] and "fixture.py" in view["changes"]
+    assert view["publication"]["files"] == [{"path": "fixture.py", "state": "unstaged, content not shown"}]
+    world.edit("fixture.py", key % "b3RoZXJrZXk=" + "x = 2\n")
+    assert "fixture.py" in refused(world, "secret")["publication"]["reason"]
+
+
+def test_a_token_in_a_file_name_or_the_branch_is_refused(world):
+    world.edit(TOKEN + ".txt", "x\n")
+    refused(world, "secret")
+    (world.repo / (TOKEN + ".txt")).unlink()
+    git(world.repo, "checkout", "-qb", "feat/" + TOKEN)
+    world.edit()
+    assert world.publish()[0] == 422 and git(world.bare, "for-each-ref", "--format=%(refname)") == "refs/heads/main"
+
+
+def test_a_large_file_storage_pointer_is_searched_and_named(world):
+    def pointer(content: bytes) -> str:
+        digest = hashlib.sha256(content).hexdigest()
+        stored = world.repo / ".git" / "lfs" / "objects" / digest[:2] / digest[2:4] / digest
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes(content)
+        return f"version https://git-lfs.github.com/spec/v1\noid sha256:{digest}\nsize {len(content)}\n"
+
+    world.edit("big.psd", pointer(b"picture"))
+    assert world.review()["publication"]["files"] == [{"path": "big.psd", "state": "untracked, content not shown"}]
+    world.edit("big.psd", pointer(TOKEN.encode()))
+    refused(world, "big.psd")
+
+
+def test_a_commit_with_text_git_does_not_show_is_refused(world):
+    tree = git(world.repo, "rev-parse", "HEAD^{tree}")
+    head = git(world.repo, "rev-parse", "HEAD")
+    raw = f"tree {tree}\nparent {head}\nauthor a <a@x> 1 +0000\ncommitter a <a@x> 1 +0000\nnote hidden\n\nm\n"
+    made = subprocess.run(["git", "-C", str(world.repo), "hash-object", "-t", "commit", "-w", "--stdin"], input=raw,
+                          check=True, capture_output=True, text=True).stdout.strip()
+    git(world.repo, "update-ref", "HEAD", made)
+    world.edit()
+    view = world.review()
+    assert view["publication"]["available"] is False and "does not show" in view["publication"]["reason"]
+
+
+def draft(world, **changes) -> None:
+    """A published draft, then as somebody left it on GitHub, and new work in the checkout."""
+    world.edit()
+    assert world.publish()[0] == 201
+    world.gh_state(prs=[{**world.prs()[0], **changes}])
+    world.edit(text="three\n")
+
+
+def test_a_long_description_is_never_cut(world):
+    long = "x" * 30_000 + " end"
+    draft(world, body=long)
+    view = world.review()
+    assert view["description"] == long
+    assert world.publish(world.body(view))[0] == 201 and world.prs()[0]["body"] == long
+
+
+def test_a_description_too_long_to_send_back_is_kept(world):
+    long = "y" * 70_000
+    draft(world, body=long)
+    view = world.review()
+    assert len(view["description"]) < 300 and "70000" in view["description"]
+    assert world.publish(world.body(view))[0] == 201 and world.prs()[0]["body"] == long
+
+
+def test_text_edited_on_github_after_the_review_is_not_overwritten(world):
+    draft(world)
+    view = world.review()
+    world.gh_state(prs=[{**world.prs()[0], "body": "edited there", "title": "Their title"}])
+    world.review()  # the app reads the review again right before it sends the request
+    assert world.publish(world.body(view))[0] == 201  # nothing was changed here, so nothing is sent
+    assert (world.prs()[0]["title"], world.prs()[0]["body"]) == ("Their title", "edited there")
+
+
+def test_changing_text_that_changed_on_github_is_refused_until_it_was_seen(world):
+    draft(world)
+    view = world.review()
+    world.gh_state(prs=[{**world.prs()[0], "body": "edited there"}])
+    pushed = world.remote()
+    status, answer = world.publish(world.body(view, description="mine"))
+    assert status == 409 and "changed" in answer["error"] and world.remote() == pushed
+    again = world.review()
+    assert again["description"] == "edited there"
+    assert world.publish(world.body(again, description="mine"))[0] == 201 and world.prs()[0]["body"] == "mine"
+
+
+@pytest.mark.parametrize("number", [40, 41])
+def test_a_draft_into_another_branch_or_a_second_ready_one_is_not_pushed_to(world, number):
+    draft(world)
+    pushed = world.remote()
+    other = {**world.prs()[0], "number": number, "base": {"ref": "dev"}}
+    world.gh_state(prs=[other] if number == 40 else [world.prs()[0], {**other, "number": 39, "base": {"ref": "main"},
+                                                                      "draft": False}])
+    status, answer = world.publish()
+    assert status == 422 and "pull request" in answer["error"] and world.remote() == pushed
+
+
+def test_a_strangers_commit_is_not_taken_for_the_unfinished_one(world):
+    world.edit()
+    world.hook("pre-push", "exit 1\n")
+    body = world.body()
+    world.publish(body)
+    records = next((world.tmp / "records").glob("[0-9a-f]*[0-9a-f].json"))
+    found = json.loads(records.read_text())
+    for record in found.values():
+        record.update(stage="started", commit=None)
+    records.write_text(json.dumps(found))
+    git(world.repo, "commit", "-q", "--amend", "-m", "something else")
+    (world.repo / ".git" / "hooks" / "pre-push").unlink()
+    assert world.publish(body)[0] == 409 and world.remote() == ""

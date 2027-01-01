@@ -840,35 +840,66 @@ class Publisher:
             record.update(stage="pushed")
             self._save(root, records, asked.request_id, record)
 
-            number, url = self._draft(snap, asked)
+            number, url = self._draft(snap, asked, key)
             done = {"status": "draft", "number": number, "url": url, "branch": snap.branch, "commit": commit,
                     "request_id": asked.request_id}  # fmt: skip
             self._save(root, records, asked.request_id, {**record, "stage": "done", "result": done})
             return 201, {**done, "repeated": False}
 
+    def _staged(self, root: Path) -> bytes:
+        """What the real index holds, which a mere ``git status`` elsewhere does not change."""
+        done = self._run(root, "ls-files", "--stage", "-v", "-z")
+        if done.returncode:
+            raise Refused("the index of this checkout cannot be read")
+        return done.stdout
+
+    def _adopt_index(self, root: Path, made: Path, before: bytes) -> None:
+        """Put the index the commit was made with in place of the real one, under git's lock, and only if the real one still
+        holds what it held. Otherwise it is somebody else's now and stays."""
+        index = self._index(root)
+        lock = index.with_name(index.name + ".lock")
+        try:
+            handle = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except OSError:
+            return
+        installed = False
+        try:
+            with os.fdopen(handle, "wb") as stream:
+                if self._staged(root) != before:
+                    return
+                stream.write(made.read_bytes())
+            os.replace(lock, index)
+            installed = True
+        finally:
+            if not installed:
+                lock.unlink(missing_ok=True)
+
     def _commit(self, snap: Snapshot, asked: _Request, records: dict[str, dict], record: dict) -> str:
+        """Commit with an index of its own, so that a commit that fails or is refused leaves nothing to put back."""
         if self._git(snap.root, "rev-parse", "HEAD^{tree}").strip() == snap.tree:
             return snap.head  # nothing left to commit
-        index = Path(self._git(snap.root, "rev-parse", "--path-format=absolute", "--git-path", "index").strip())
-        before = index.read_bytes() if index.exists() else None
-        committed = False
-        try:
-            self._git(snap.root, "add", "-A")
-            if self._git(snap.root, "write-tree").strip() != snap.tree:
+        before = self._staged(snap.root)
+        with self._index_copy(snap.root) as (copy, env):
+            if self._add_all(snap.root, env) != snap.tree:
                 raise Refused("the checkout changed while it was being committed; look at it again", 409)
-            done = self._run(snap.root, "commit", "-q", "--cleanup=whitespace", "-F", "-", data=asked.message.encode(),
-                             seconds=HOOK_SECONDS)  # fmt: skip
-            if done.returncode:
+            try:
+                done = self._run(snap.root, "commit", "-q", "--cleanup=whitespace", "-F", "-", data=asked.message.encode(),
+                                 seconds=HOOK_SECONDS, env=env)  # fmt: skip
+            except Refused:
+                if self._git(snap.root, "rev-parse", "HEAD").strip() == snap.head:
+                    raise
+                done = None  # a hook ran out of time after the commit was made
+            commit = self._git(snap.root, "rev-parse", "HEAD").strip()
+            if done is not None and done.returncode and commit == snap.head:
                 said = _printable((done.stdout + done.stderr).decode(errors="replace"), 500)
                 raise Refused(f"the commit was refused (a git hook?): {said}")
-            committed = True
-        finally:
-            if not committed and before is not None:  # leave what was staged as it was
-                index.write_bytes(before)
-        commit = self._git(snap.root, "rev-parse", "HEAD").strip()
-        made = (self._ok(snap.root, "rev-parse", "HEAD^{tree}"), self._ok(snap.root, "rev-parse", "--verify", "-q", "HEAD^"),
-                self._ok(snap.root, "symbolic-ref", "-q", "HEAD"))  # fmt: skip
-        if made != (snap.tree, snap.head, f"refs/heads/{snap.branch}"):
+            holds = self._ok(snap.root, "rev-parse", f"{commit}^{{tree}}")
+            if holds == self._git(snap.root, "write-tree", env=env).strip():
+                self._adopt_index(snap.root, copy, before)
+        raw = self._run(snap.root, "cat-file", "commit", commit).stdout
+        parents, _, plain = _commit_parts(raw)
+        made = (holds, parents, self._ok(snap.root, "symbolic-ref", "-q", "HEAD"))
+        if made != (snap.tree, [snap.head], f"refs/heads/{snap.branch}") or not plain or _found(raw):
             self._save(snap.root, records, asked.request_id, {**record, "stage": "abandoned", "commit": commit})
             raise Refused("a git hook or another program changed what was committed. It is committed here but was not "
                           "pushed; review it again", 409)  # fmt: skip
