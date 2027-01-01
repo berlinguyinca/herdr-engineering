@@ -96,16 +96,23 @@ See [watcher admission and Emergency STOP](watcher-admission.md) for operator ac
 
 On a server with migration 0071, authenticated operators can inspect
 `GET /api/v1/policy-classes`. Each class has a lifecycle `version`.
-Only the configured owner can approve or change authority. The optional
+Any operator can propose, renew or suspend a class. Only the configured owner
+can approve, resume, widen or revoke one. The optional
 `sections.control_plane.values.policy_class_owner` setting must identify a
-configured operator by principal ID. With no owner configured, approval
-and lifecycle changes are disabled.
+configured operator by principal ID. With no owner configured, no class can be
+approved, resumed, widened or revoked.
 
 To propose a class, POST a JSON object to the list endpoint. Supply
 `name`, `action_types`, `scope`, `spend_ceiling`, `currency` and
 `window_seconds`. Specify the project and milestone if they constrain the
 grant. A proposal starts no work. Review the resulting proposal including
 every target and the expiry interval.
+
+A proposal made through this API also puts one `policy_class_proposal` item in
+the [decision inbox](decision-inbox.md), titled with the class name. Resolving
+that item records a preference and activates nothing. Use `approve` below. The
+item stays pending until someone resolves it, even after the class is approved.
+Approve as class makes no second item.
 
 Use `POST /api/v1/policy-classes/{name}/{operation}` for the following
 changes. Always send the version just reviewed. A 409 response means
@@ -114,16 +121,38 @@ the version changed, so read the class again before deciding.
 | Operation | Additional fields | Effect |
 | --- | --- | --- |
 | `approve` | `confirmed` set to true | Starts the window for a proposed class |
-| `suspend` | None | Removes authority until resumed |
+| `suspend` | None | Removes authority until the owner resumes it. Open to any operator |
 | `resume` | `confirmed` set to true | Restores the remaining time within the original window |
 | `widen` | `confirmed` set to true, `field`, `value` and `reason` | Expands one field of an active class |
 | `revoke` | None | Ends authority permanently |
+| `renew` | None | Proposes the same terms under a new name. Open to any operator |
 
 For narrower authority, revoke the old class first, then propose and review
 a smaller replacement under a new name. Expired classes also require a new
-proposal. A null spend balance means no verified ledger was supplied.
+proposal, which `renew` can make. A null spend balance means no verified ledger was supplied.
 These endpoints record authority. Only an executor that checks the current
 grant and reserves the charge at dispatch can use it.
+
+### Renewing a class
+
+`renew` works on an approved class, before or after its window closes. It
+creates `<name>-r2` (then `-r3` and so on, shortening a long name to fit) with
+the current actions, scope, ceiling, currency, window length, project and
+milestone. The new class is `proposed`: the owner approves it like any other,
+and the old class is not changed. The reply has `"created": true` and status
+201. Asking again while that successor is waiting or in its window returns it
+with `"created": false` and status 200. A proposed, suspended or revoked class
+cannot be renewed.
+
+The new class has a new name. A watcher envelope or other producer that names
+the old class does not move to it. While both windows are open, each class has
+its own ceiling.
+
+The `renewals` list of `GET /api/v1/watchers/weekly` offers approved classes
+that closed in the last seven days or are still open, whether or not they ran
+anything. Each entry has `class`, `version`, `closes_at` (Unix seconds) and the
+`renew` path. A class with a waiting or open successor is left out. Reading the
+report changes nothing.
 
 ## Failure playbook
 
@@ -199,7 +228,10 @@ reports unavailable instead of silently dropping observations.
 
 For a priced exception, compare the displayed action, target, project,
 milestone, duration and ceiling with the one-off request. Choose
-`approve_as_class` to create an inactive proposal. Check its version and
+`approve_as_class` to create an inactive proposal. It asks for a seven day
+window and a ceiling equal to the price of the action, and never less than 1.00
+in its currency, so a free action can become a class too. Run limits stay in the
+watcher envelope. Check its version and
 scope on the policy class list. The configured policy owner must separately
 confirm activation. If the name already exists, review that class before
 resolving the pending decision. A name-only handoff has no executable terms
