@@ -2657,6 +2657,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             self._response_status = 500
             self._request_cause = None
             try:
+                if self._refused_stop_reader():
+                    return None
                 return dispatch()
             except TombstoneUnavailable as exc:
                 self._request_cause = type(exc).__name__
@@ -2676,6 +2678,27 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     log.warning('request id=%s route=%s status=%s duration_ms=%.2f cause=%s',
                                 self._request_id, route, self._response_status,
                                 elapsed_ms, self._request_cause or 'unknown')
+
+        def _refused_stop_reader(self):
+            """True (response sent) when a stop_reader key is used for anything but reading Emergency STOP.
+
+            Here, before any routing: most routes let any recognised role read, and some check only that
+            a key is configured at all."""
+            from .launch_stop import STOP_READER
+
+            supplied = [v.encode() for v in self.headers.get_all("X-API-Key") or []]
+            reader = any(
+                secrets.compare_digest(value, key.encode())
+                for value in supplied
+                for key, role in server._keys.items()
+                if role == STOP_READER
+            )
+            if not reader or (
+                self.command == "GET" and self.path == "/api/v1/watchers/stop" and len(supplied) == 1
+                and not fabric and not operator and not public
+            ):
+                return False
+            return self._deny(403, "this key may only read Emergency STOP")
 
         def send_response(self, code, message=None):
             self._response_status = code

@@ -28,6 +28,7 @@ from typing import Any
 
 from .errors import HerdrEngineeringError
 from .herdr_adapter import NativeHerdrAdapter
+from .stop_gate import StopGate
 
 REV_RE = re.compile(r"[0-9a-f]{40}")
 UUID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]{5,127}")
@@ -551,19 +552,20 @@ class Timing:
 
 
 def restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: Timing,
-                 log: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
+                 log: Callable[[str], None] = lambda s: None, gate: StopGate | None = None) -> dict[str, Any]:
     """Restart one pi pane in place. Never interrupts: a non-idle pane is waited for, then re-checked.
+    ``gate`` (Emergency STOP) is asked right before /quit; refused, the result is ``stop_refused``.
     A herdr error mid-way is returned as `failed` with everything learned so far (pids, session id)."""
     rec: dict[str, Any] = {"pane": pane.pane_id, "machine": h.machine, "from_rev": pane.pi_eng_rev}
     try:
-        return _restart_pane(h, pane, target, staged_at, timing, rec, log)
+        return _restart_pane(h, pane, target, staged_at, timing, rec, log, gate)
     except (HerdrEngineeringError, subprocess.SubprocessError, OSError) as e:
         return {**rec, "result": "failed", "reason": f"herdr error: {e}" if isinstance(e, HerdrEngineeringError)
                 else f"{type(e).__name__}: {e}"}
 
 
 def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing: Timing,
-                  rec: dict[str, Any], log: Callable[[str], None]) -> dict[str, Any]:
+                  rec: dict[str, Any], log: Callable[[str], None], gate: StopGate | None) -> dict[str, Any]:
     current = h.pane(pane.pane_id)
     if current is None:
         return {**rec, "result": "skipped", "reason": "pane no longer reports a pi agent"}
@@ -590,6 +592,9 @@ def _restart_pane(h: Herdr, pane: PiPane, target: str, staged_at: float, timing:
     why_not = pre_quit_abort(current.session_id, old_pid, h.pane(pane.pane_id), h.foreground(pane.pane_id))
     if why_not:
         return {**rec, "result": "skipped", "reason": why_not}
+    # Last, after any wait for idle: once /quit is typed the pane is seen through to its resume.
+    if gate is not None and (held := gate.refusal()) is not None:
+        return {**rec, "result": "stop_refused", "reason": held}
     h.type_command(pane.pane_id, "/quit")
     deadline = time.monotonic() + timing.quit_timeout
     while True:
@@ -645,11 +650,12 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
                 send_continue: bool = False, restage: Callable[[str], Any] | None = None,
                 herdrs: dict[str | None, Herdr] | None = None,
                 log: Callable[[str], None] = lambda s: None,
-                out: dict[str, Any] | None = None) -> dict[str, Any]:
+                out: dict[str, Any] | None = None, gate: StopGate | None = None) -> dict[str, Any]:
     """Canary first, then the rest. Returns {panes, rollback, stopped}. Failure of the canary stops the run.
     `out`, if given, is filled in place as the run goes, so a caller still holds every pane result recorded so far
     when an unexpected error escapes."""
     herdrs = herdrs or {m: Herdr(m) for m in machines}
+    gate = gate or StopGate("pi-rollout")        # one rollout is one unit of work: STOP ends it for good
     if canary and len(machines) > 1:
         raise RolloutError("an explicit canary is a pane id: use one --machine")
     panes = [p for m in machines for p in herdrs[m].panes() if not only or p.pane_id in only]
@@ -663,9 +669,20 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
     canary_pending = True
     for pane in queue:
         h = herdrs[pane.machine]
-        res = restart_pane(h, pane, target, staged_at, timing, log)
+        res = restart_pane(h, pane, target, staged_at, timing, log, gate)
         results.append(res)
         log(f"{pane.pane_id}: {res['result']}" + (f" ({res.get('reason')})" if res.get("reason") else ""))
+        if res["result"] == "stop_refused":
+            out["stopped"] = res["reason"]
+            results.extend({"pane": r.pane_id, "machine": r.machine, "result": "not_started"}
+                           for r in queue[queue.index(pane) + 1:])
+            break
+        if res["result"] == "restarted" and send_continue and (held := gate.refusal()) is not None:
+            res["continue_sent"] = False          # the prompt would set the agent working again
+            res["continue_error"] = out["stopped"] = held
+            results.extend({"pane": r.pane_id, "machine": r.machine, "result": "not_started"}
+                           for r in queue[queue.index(pane) + 1:])
+            break
         if res["result"] == "restarted" and send_continue:
             try:
                 h.prompt(pane.pane_id, continue_message(target))
@@ -689,7 +706,7 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
                 out["rollback"] = {"result": "not_attempted", "reason": "remote machine: restage there, then restart"}
             elif previous and restage:
                 try:
-                    out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log)
+                    out["rollback"] = rollback_canary(h, pane, res, previous, restage, timing, log, gate)
                 except (HerdrEngineeringError, subprocess.SubprocessError, OSError) as e:
                     out["rollback"] = {"result": "failed", "reason": f"{type(e).__name__}: {e}"}
             else:
@@ -702,7 +719,8 @@ def run_restart(machines: list[str | None], target: str, previous: str | None, s
 
 
 def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: str,
-                    restage: Callable[[str], Any], timing: Timing, log: Callable[[str], None]) -> dict[str, Any]:
+                    restage: Callable[[str], Any], timing: Timing, log: Callable[[str], None],
+                    gate: StopGate | None = None) -> dict[str, Any]:
     """Restage the previous revision and bring the canary back on it (its pane is at a shell or on a bad pi)."""
     restage(previous)            # needs no session id: the previous release is back even if the canary cannot be
     staged_at = time.time()
@@ -725,6 +743,8 @@ def rollback_canary(h: Herdr, pane: PiPane, failed: dict[str, Any], previous: st
         live = None if live is None else live      # at a shell: nothing to interrupt
     elif live is None or live.status != "idle":
         return {"result": "skipped", "reason": f"canary status {live.status if live else 'unknown'}; not interrupted; restaged {previous[:12]}"}
+    if gate is not None and (held := gate.refusal()) is not None:      # restaged, but nothing is typed
+        return {"result": "restaged_only", "revision": previous, "reason": held}
     fg_pi = fg_first
     if fg_pi and fg_pi.get("argv0") == "pi" and fg_pi["pid"] != failed.get("new_pid"):
         return {"result": "skipped", "reason": f"foreground pi pid {fg_pi['pid']} is not the failed restart; "

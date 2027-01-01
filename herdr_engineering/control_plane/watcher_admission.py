@@ -26,7 +26,7 @@ from .decision_inbox import (
     default_schedule,
 )
 from .decision_routes import DecisionService, _snapshot
-from .launch_stop import COVERED, NOT_COVERED
+from .launch_stop import STOP_READER, coverage, recent_checks, record_check
 from .project_planning import TENANT
 from .redact import redact_text
 
@@ -461,8 +461,15 @@ def route_stop(handler, server, parts):
     report = handler.command == "GET" and parts in (["weekly"], ["status"])
     if (not resume and not report and parts != ["stop"]) or "?" in handler.path:
         return handler._deny(404, "not found")
-    if not can_view(handler, server) or (report and handler._role() != "operator"):
+    # The server lets a stop_reader key through for this one GET and nothing else (api.py).
+    reader = handler._role() == STOP_READER
+    if not reader and (
+        not can_view(handler, server) or (report and handler._role() != "operator")
+    ):
         return handler._deny(403, "authenticated viewer required")
+    launcher = handler.headers.get("X-Herdr-Launcher", "")
+    host = handler.headers.get("X-Herdr-Host", "")
+    records = handler._role() in {STOP_READER, "operator"}
     source = server.repo._durable_history
     if not supports_console(source):
         return handler._deny(503, "watcher storage unavailable")
@@ -499,18 +506,32 @@ def route_stop(handler, server, parts):
             if type(generation) is not int or generation < 0:
                 return handler._json({"error": "invalid generation"}, 400)
 
+    async def observed(conn, state):
+        # Evidence is best effort: failing to store or read it must not change the answer about STOP.
+        checks = []
+        try:
+            if launcher and records and handler.command == "GET" and not report:
+                await record_check(conn, launcher, host, state)
+            if not reader:
+                checks = await recent_checks(conn)
+        except Exception:
+            log.warning("STOP launcher evidence unavailable", exc_info=True)
+        return state if reader else {**state, **coverage(checks)}
+
     async def operate(conn):
         if report:
             from .watcher_reports import watcher_digest, watcher_status
 
-            return await (watcher_digest(conn) if parts == ["weekly"] else watcher_status(conn))
+            report_of = watcher_digest if parts == ["weekly"] else watcher_status
+            return await observed(conn, await report_of(conn))
         gate = WatcherGate(conn, notify=server._broadcast)
         if resume:
             await gate.resume(body["decision_id"], owner=actor, generation=body["generation"])
-            return {"released": True, "decision_id": body["decision_id"]}
+            return await observed(conn, {"released": True, "decision_id": body["decision_id"]})
         if requested is None:
-            return await gate.state()
-        return await gate.set_stop(requested, actor=actor, expected_generation=generation)
+            return await observed(conn, await gate.state())
+        return await observed(
+            conn, await gate.set_stop(requested, actor=actor, expected_generation=generation))
 
     try:
         result = console_query(source, operate)
@@ -527,15 +548,15 @@ def route_stop(handler, server, parts):
                 "entity_type": "watcher_control",
                 "entity_id": "admission",
                 "sequence": result["generation"],
-                "payload": result,
+                "payload": {k: result[k] for k in ("generation", "stopped")},
             }
         )
+    if reader:
+        return handler._json(result)
     return handler._json(
         {
             **result,
             "scope": "watcher_admission",
-            "covered": list(COVERED),
-            "not_covered": list(NOT_COVERED),
             "release_configured": bool(server.watcher_stop_owner),
         }
     )

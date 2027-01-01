@@ -85,9 +85,10 @@ See [watcher admission and Emergency STOP](watcher-admission.md) for operator ac
    for a configured target within an active class and run cap. They cannot grant
    themselves permission, widen the scope or reset a cap.
 4. [Emergency STOP](#emergency-stop) blocks watcher admission, fabric
-   scheduler execution claims and automatic CI fix dispatch, and cancels
-   cooperative operations running through the watcher supervisor. Other
-   launchers and detached processes can still run. Pause them separately and
+   scheduler execution claims, automatic CI fix dispatch and the host launchers
+   whose [stop gate](#host-stop-gate) is required, and cancels cooperative
+   operations running through the watcher supervisor. Other launchers and
+   detached processes can still run. Pause them separately and
    confirm that each target stopped. Only the owner may release the switch.
 5. Check the morning and evening exception batches for policy proposals,
    out-of-class actions, escalations and spending above a ceiling. Immediate
@@ -105,7 +106,8 @@ The commands use the control plane from `host.json`, or `--control-plane URL`.
 The key file must have mode 0600. A host's agent or ingest key cannot read or
 change the switch: `status` needs a viewer or operator key, `stop` an operator
 key, and `release` the key of `watcher_stop_owner` plus the generation that
-`status` showed. A failed command means the state is unknown, not released.
+`status` showed. A host's `stop_reader` key can read the switch and nothing else.
+A failed command means the state is unknown, not released.
 
 While STOP is engaged, or while the server cannot read it, the server refuses:
 
@@ -125,10 +127,71 @@ in their own controls. Running sessions are not killed. Release restarts nothing
 a queued CI fix is handed out at the runner's next poll, and the queue timeout
 still counts the time spent stopped.
 
-**Not covered yet:** collab spawns, helpers, assistant runtimes and summary
-fixes; supervisor `dispatch`, `restart` and `run --apply`; handoff successor
-launches; Pi rollout restarts and fleet-watch self-restarts; terminal gateway
-launches; autospec and AGAR Slurm launches; commands typed by hand.
+### Launchers on hosts
+
+Launchers that run on a host check STOP themselves, right before each launch,
+when the host is set to require it (below). A check allows only a `200` reply
+with `stopped: false` and a whole-number `generation`, within 2 seconds. Anything
+else starts nothing: STOP engaged, server unreachable, missing or refused key,
+unreadable setting, unexpected reply. "Allowed" is never cached. Work that began
+under an older generation stops at its next step, even after a release.
+
+| Launcher (name in `status`) | Checked before | When refused |
+|---|---|---|
+| `supervisor-run` | typing into a pane (`herdr-eng supervisor run --apply`) | Nothing is typed; the reason is printed. `--once` exits 2; the loop asks again next cycle. |
+| `supervisor-dispatch` | each item of `supervisor dispatch run --apply` | The items already launched are listed; relaunch the others with `--only <step>`. |
+| `supervisor-restart` | each item of `supervisor restart run --apply` | The actions already done are printed; run it again for the rest. |
+| `handoff-controller` | each attempt to launch a successor | The source pane stays open, the chain waits (`handoff.waiting`) and goes on after release. |
+| `handoff-autopilot` | telling a session to hand itself off | No instruction is given; the next turn boundary asks again. |
+| `pi-rollout` | each `/quit` and each continue prompt | The pane in progress is finished; the others are `not_started` and the command exits non-zero. |
+| `fleet-watch` | the loop's restart of itself | The restart is held and asked for again on every pass. |
+| `collab-spawn` | claiming a fleet request, creating its agents, and each agent | An unclaimed request waits (it can still expire). In a claimed one the remaining agents are reported failed and must be requested again. |
+| `collab-helper` | claiming a helper (summary fixes included) and starting it | An unclaimed helper waits; a claimed one is reported failed. |
+| `assistant-runtime` | claiming a runtime and starting its worker | A queued runtime stays queued; a claimed one is reported failed. |
+
+**A person or automation.** The supervisor's `--apply` commands and `pi-rollout`
+restarts are checked whoever types them: they are automation entry points and
+the code cannot tell reliably. Not checked: commands typed into Herdr or a
+harness by hand, a handoff an agent or a person launches itself with
+`herdr-handoff takeover`, a fleet-watch unit restarted by systemd after a crash
+or its watchdog, and sessions that are already running.
+
+**Not covered:** terminal gateway launches; autospec and AGAR Slurm launches; a
+handoff launched with `herdr-handoff takeover` by an agent or a person; commands
+typed by hand in a terminal.
+
+`console status` lists a launcher as covered only when a host reported a check
+by it in the last 7 days, with host, time and generation. A launcher or host that
+is not listed is not covered: its gate may be off, or it may not have launched
+anything. Only checks made with a `stop_reader` or operator key are recorded.
+
+### Host stop gate
+
+The gate is **off** by default; off means no request and no change in behaviour.
+To turn it on for a host:
+
+1. Create a random key and add it to `control_plane.api_keys` with the role
+   `stop_reader`, then restart the control plane. That key can only call
+   `GET /api/v1/watchers/stop`.
+2. Put the key in `~/.config/herdr-engineering/stop-read.key`, mode 0600.
+3. Write `~/.config/herdr-engineering/stop-gate.json`:
+
+   ```json
+   {"stop_gate": "required", "key_file": "~/.config/herdr-engineering/stop-read.key"}
+   ```
+
+| Setting | Meaning |
+|---|---|
+| `stop_gate` | `off` or `required`. No file is `off`. A file that cannot be read, or any other value, refuses. |
+| `key_file` | The key file: a regular file, mode 0600. Also needed on a control plane without `api_keys`. |
+| `control_plane_url` | Optional. Default: `control_plane_url` of `host.json`. |
+
+The host is named by `host_id` of `host.json`, else its hostname. The setting is
+in its own file because `herdr-eng fleet join` rewrites `host.json`. To
+turn the gate off for new work, set `"stop_gate": "off"` or remove the file.
+
+The collab runner loads `stop_gate.py` from beside `collab-spawn.py`; re-run
+`collab-sync.sh install` so that both are installed.
 
 Each engagement adds one `emergency_stop` escalation to the decision inbox, in
 the same transaction as the switch. If the item cannot be made, STOP is engaged

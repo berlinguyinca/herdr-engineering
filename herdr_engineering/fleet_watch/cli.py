@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 
+from ..stop_gate import StopGate
 from . import core, events, logs, poll, selfrestart, service, state
 from . import run as runner
 
@@ -209,8 +210,17 @@ def _loop_pass(args, local: str | None) -> tuple[dict, str]:
         engine = _engine(args, directory, local)
         engine.settle_locks(saved)
         outcome, rid = _drive(engine, saved, rollout, False)
-        if outcome == "succeeded" and rid is not None and \
-                selfrestart.needs_self_restart(saved["rollouts"].get(rid), local):
+        # A restart held by Emergency STOP is remembered on `args` and asked for again on every later pass: the
+        # rollout that calls for it is only seen once.
+        if getattr(args, "restart_held", False) or (
+                outcome == "succeeded" and rid is not None
+                and selfrestart.needs_self_restart(saved["rollouts"].get(rid), local)):
+            held = StopGate("fleet-watch").refusal()
+            if held is not None:
+                args.restart_held = True
+                print(f"fleet-watch loop: self-restart held: {held}", file=sys.stderr)
+                return report, f"{outcome} (watcher self-restart held: Emergency STOP check)"
+            args.restart_held = False
             if selfrestart.request_self_restart(log=lambda line: print(line, file=sys.stderr)):
                 return report, selfrestart.RESTART_OUTCOME
         return report, outcome

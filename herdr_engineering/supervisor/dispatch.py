@@ -502,7 +502,7 @@ def _machine_of(breaker: OpenBreaker) -> str:
 
 
 def _refusal(plan: DispatchPlan, policy: Policy, gate: GateLike, breakers: Iterable[OpenBreaker],
-             pane_room: Mapping[str, int] | None) -> str | None:
+             pane_room: Mapping[str, int] | None, stop: GateLike | None) -> str | None:
     if not policy.dispatch.allow_apply:
         return "refused: policy dispatch.allow_apply is false (set it true to let --apply launch anything)"
     if (stopped := gate.refusal()) is not None:
@@ -522,13 +522,16 @@ def _refusal(plan: DispatchPlan, policy: Policy, gate: GateLike, breakers: Itera
         for machine in sorted(used):
             if placed.count(machine) > pane_room.get(machine, 0):
                 return f"refused: pane cap on {machine} (needs {placed.count(machine)}, room {pane_room.get(machine, 0)})"
+    if stop is not None and (stopped := stop.refusal()) is not None:  # asked last: only for an otherwise launchable plan
+        return f"refused: {stopped}"
     return None
 
 
 def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditLog, *, apply: bool,
              worktrees: WorktreeSink, gate: GateLike, breakers: Iterable[OpenBreaker] = (), pane_room: Mapping[str, int] | None = None,
-             only: Sequence[str] = (), limits: LimitGuard | None = None) -> RunOutcome:
-    """Validate (always), audit, and launch only with `apply` and every gate open. Without `only`, the orchestrator and
+             only: Sequence[str] = (), limits: LimitGuard | None = None, stop: GateLike | None = None) -> RunOutcome:
+    """Validate (always), audit, and launch only with `apply` and every gate open (`stop`: Emergency STOP, asked before
+    each item). Without `only`, the orchestrator and
     the steps with no dependencies launch; the rest are deferred to the orchestrator. With `only`, just those steps."""
     validate_plan(plan, policy.dispatch)
     digest = plan_hash(plan)
@@ -539,7 +542,7 @@ def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditL
         raise DispatchError(why)
     if not apply:
         return RunOutcome(False)
-    if (why := _refusal(plan, policy, gate, list(breakers), pane_room)) is not None:
+    if (why := _refusal(plan, policy, gate, list(breakers), pane_room, stop)) is not None:
         audit.record_event("dispatch_refused", reason=why)
         return RunOutcome(False, why)
     chosen = [s for s in plan.steps if s.id in only] if only else [s for s in plan.steps if not s.depends_on]
@@ -572,7 +575,8 @@ def run_plan(plan: DispatchPlan, policy: Policy, sink: LaunchSink, audit: AuditL
     launched: list[str] = []
     for ident, machine, cwd, kind, _model, args, prompt in items:
         key = f"{machine}/dispatch:{ident}"
-        if (stopped := gate.refusal() or _limit_refusal(limits, key)) is not None:  # pause and caps hold per item
+        if (stopped := gate.refusal() or _limit_refusal(limits, key)
+                or (stop.refusal() if stop else None)) is not None:  # pause, caps and STOP hold per item
             why = f"refused before {ident}: {stopped}"
             audit.record_event("dispatch_refused", reason=why, item=ident)
             return RunOutcome(bool(launched), why, tuple(launched))

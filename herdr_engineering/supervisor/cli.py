@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..attention import AttentionCenter
+from ..stop_gate import StopGate
 from . import audit as audit_mod
 from .act import PEER_BURNING, ActOutcome, ActResult, EscalationLedger, act, refresher
 from .ci_cache import CiCache
@@ -275,6 +276,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
     audit = audit_mod.AuditLog(svc.state / "audit.jsonl")
     ledger = EscalationLedger(svc.state / "escalated.json")
     peer = _peer_inbox(svc, policy, audit)
+    stop = StopGate("supervisor-run")  # one cycle is one unit of work
     outcomes = []
     for f in findings:
         if f.verdict is Verdict.IGNORE:
@@ -293,7 +295,7 @@ def _run_once(args, svc: Services, attention: AttentionCenter,
                                         reason=f"approved by {step.by} (request {step.request.id})")
         outcome = act(f, apply=args.apply, screens=svc.fleet, sink=svc.fleet, audit=audit,
                       attention=attention, ledger=ledger, gate=gate, human=human, limits=limits,
-                      branch_reader=svc.branch_of_pane, pane_refresher=refresher(svc.fleet))
+                      branch_reader=svc.branch_of_pane, pane_refresher=refresher(svc.fleet), stop=stop)
         if grant is not None and peer is not None:
             peer.settle(grant, burn=outcome.result in PEER_BURNING, result=outcome.result.value)
         outcomes.append((f, outcome))
@@ -322,8 +324,11 @@ def _cmd_run(args, svc: Services) -> int:
             mode = "APPLY" if args.apply else "dry-run"
             print(f"[{mode}] " + (", ".join(f"{o['pane']}:{o['result']}" for o in payload["actions"])
                                   or "nothing waiting"))
+        stopped = next((o.detail for _, o in outcomes if o.result is ActResult.STOPPED), None)
+        if stopped:
+            print(stopped, file=sys.stderr)
         if args.once or not args.interval:
-            return EXIT_OK
+            return EXIT_USAGE if stopped else EXIT_OK
         sys.stdout.flush()
         time.sleep(args.interval)
 
@@ -789,12 +794,15 @@ def _cmd_dispatch_run(args, svc: Services) -> int:
     try:
         out = run_plan(plan, policy, svc.launch_sink or HerdrLaunchSink(), audit_mod.AuditLog(svc.state / "audit.jsonl"),
                        apply=args.apply, worktrees=svc.worktree_sink or GitWorktreeSink(), gate=gate,
-                       only=args.only or (), breakers=guard.open_breakers(), pane_room=room, limits=guard)
+                       only=args.only or (), breakers=guard.open_breakers(), pane_room=room, limits=guard,
+                       stop=StopGate("supervisor-dispatch"))
     except DispatchError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE
     if out.refusal:
         print(out.refusal, file=sys.stderr)
+        if out.launched:
+            print(f"launched: {', '.join(out.launched)}; relaunch the others with `--only <step>`", file=sys.stderr)
         return EXIT_USAGE
     if not args.apply:
         print("dry-run: validated and audited the plan; nothing was launched (pass --apply, with policy dispatch.allow_apply)")
@@ -886,12 +894,15 @@ def _cmd_restart_run(args, svc: Services) -> int:
                                audit_mod.AuditLog(svc.state / "audit.jsonl"), apply=args.apply,
                                gate=SendGate(Control(svc.state, svc.clock), HEARTBEAT_CYCLES * DEFAULT_CYCLE_S),
                                human_check=free, durability_now=durable, live_kind=live_kind, live_harness=live_harness,
-                               limits=LimitGuard(svc.state / "limits.json", policy.limits, svc.clock))
+                               limits=LimitGuard(svc.state / "limits.json", policy.limits, svc.clock),
+                               stop=StopGate("supervisor-restart"))
     except RestartError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_USAGE
     if out.refusal:
         print(out.refusal, file=sys.stderr)
+        if out.actions:
+            print(f"did before that: {', '.join(f'{k}:{r.value}' for k, r in out.actions)}", file=sys.stderr)
         return EXIT_USAGE
     if not args.apply:
         print("dry-run: validated and audited the plan; nothing was sent (pass --apply, with policy restart.allow_apply)")

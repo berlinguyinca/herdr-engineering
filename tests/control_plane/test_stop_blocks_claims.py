@@ -48,13 +48,13 @@ def _dsn(database):
 
 
 @contextmanager
-def control_plane(database, **options):
+def control_plane(database, *, extra_keys=None, **options):
     dsn = _dsn(database)
     repo = ControlPlaneRepo(sink=DurableEventSink(dsn=dsn))
     load_into(repo, PostgresSource(dsn=dsn))
     server = ControlPlaneServer(
         repo,
-        api_keys={OWNER: "operator", OPERATOR: "operator", VIEWER: "viewer"},
+        api_keys={OWNER: "operator", OPERATOR: "operator", VIEWER: "viewer", **(extra_keys or {})},
         watcher_stop_owner=OWNER_ID,
         scheduler_admission=True,
         ci_fix=CI_FIX,

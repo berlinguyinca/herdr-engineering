@@ -43,6 +43,7 @@ from ..handoff_adapters.base import (
 )
 from ..handoff_subagent_gate import prepare_drain
 from ..handoff_subagent_registry import live_entries, state_root
+from ..stop_gate import StopGate
 from .briefing import HarnessRunner, headless_runner, wait_for_briefing, write_fallback_briefing
 from .config import ControllerConfig, config_from_env
 from .credit import TickClock
@@ -592,10 +593,21 @@ def _finish(ctl: Controller, ref: SessionRef, chain: Chain, rt: PaneRuntime, pct
             _wait(ctl, ref, chain, rt, why[0], why[1], pct)
         return why is None
 
+    gate = StopGate("handoff-controller", ctl.env.get("HOME") or None)  # one call is one unit of work
+
+    def stopped() -> bool:
+        why = gate.refusal()
+        if why is None:
+            return False
+        if rt.wait_state != (why, 0):
+            _warn(f"handoff of pane {ref.pane_id} held: {why}; the session keeps running")
+        _wait(ctl, ref, chain, rt, why, 0, pct)
+        return True
+
     run_takeover(ref, ctl.adapter(ref.harness), handoff_id, ctl.cfg, ctl.log, ctl.handoff, ctl.herdr,
                  store_root=ctl.store_root, worktree=worktree, push_allowed=allowed and not unstageable, env=ctl.env,
                  chain_id=chain.chain_id, context_pct=pct, sleep=ctl.sleep, started=chain.takeover_started, ready=ready,
-                 attempts_made=chain.attempts, deadline_passed=deadline_passed,
+                 attempts_made=chain.attempts, deadline_passed=deadline_passed, stopped=stopped,
                  **ctl.takeover_kwargs)
 
 

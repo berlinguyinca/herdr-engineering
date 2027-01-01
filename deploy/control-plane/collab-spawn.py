@@ -39,6 +39,7 @@ import argparse
 import base64
 import binascii
 import errno
+import importlib.util
 import ipaddress
 import json
 import os
@@ -57,6 +58,22 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+
+def _load_stop_gate():
+    """The Emergency STOP client: installed beside this script, else the checkout's own. Without it nothing runs."""
+    here = Path(__file__).resolve()
+    path = here.with_name("stop_gate.py")
+    if not path.is_file():
+        path = here.parents[2] / "herdr_engineering" / "stop_gate.py"
+    spec = importlib.util.spec_from_file_location("collab_stop_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+StopGate = _load_stop_gate().StopGate
 
 MAX_AGENTS = 20
 PROBE_EVERY = 60.0
@@ -829,7 +846,8 @@ class Runner:
         except (Failure, KeyError, OSError):
             pass
 
-    def handle(self, spec: dict, eligible: list[str]) -> None:
+    def handle(self, spec: dict, eligible: list[str], gate=None) -> None:
+        gate = gate or StopGate("collab-spawn")            # one request is one unit of work
         sid = spec["spawn_id"]
         placements, error = [], None
         deadline = time.monotonic() + REQUEST_DEADLINE
@@ -858,6 +876,8 @@ class Runner:
                 if not target or target[0] not in self.targets:
                     raise Failure("the parent agent has no herdr pane on a host this runner can reach")
                 parent_host, parent_pane = target
+            if held := gate.refusal():
+                raise Failure(held)
             made = self.ok("POST", "agents/bulk", body)
             if made.get("error"):
                 error = trim(made["error"])
@@ -876,6 +896,8 @@ class Runner:
                         host = self.pick_host(eligible, preferred=parent_host) or ""
                     if not host:
                         raise Failure("every host opted out meanwhile")
+                    if held := gate.refusal():                  # per agent: a batch stops after the current one
+                        raise Failure(held)
                     pane_parent = parent_pane if host == parent_host else None
                     self.place(host, agent, spec["harness_type"], installed, spec["name_prefix"], pane_parent)
                     placements.append({"name": agent["name"], "host": host, "status": "started", "error": None})
@@ -1008,6 +1030,10 @@ class Runner:
 
     def claim_and_start(self, row: dict, backoff: dict | None = None) -> None:
         hid = row["helper_id"]
+        gate = StopGate("collab-helper")
+        if held := gate.refusal():
+            self.say(f"helper {hid} left waiting: {held}")
+            return
         self.helpers_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.helpers_dir.chmod(0o700)
         d = self.helpers_dir / hid
@@ -1033,7 +1059,7 @@ class Runner:
                   name=c.get("agent_name"), role=c.get("role"), family=c.get("family"))
         self.save_state(d, st)
         try:
-            self.start_helper(d, st, c)
+            self.start_helper(d, st, c, gate)
         except Exception as exc:                              # noqa: BLE001
             self.end_helper(d, st, "failed", trim(exc))
 
@@ -1238,7 +1264,7 @@ class Runner:
         run = os.environ.get("XDG_RUNTIME_DIR", "")
         return Path(run) if run.startswith("/") and os.path.isdir(run) else Path(tempfile.gettempdir())
 
-    def start_helper(self, d: Path, st: dict, c: dict) -> None:
+    def start_helper(self, d: Path, st: dict, c: dict, gate=None) -> None:
         hid, name, role, room = st["helper_id"], c.get("agent_name"), c.get("role"), c.get("room_id")
         if (not isinstance(name, str) or not NAME.fullmatch(name) or role not in HELPER_ROLES
                 or not isinstance(room, str) or not ROOM_ID.fullmatch(room) or not isinstance(st.get("agent_id"), str)
@@ -1306,6 +1332,8 @@ class Runner:
         pane, tab, own_tab = self.helper_pane(c, name, link)
         st.update(pane=pane, phase="launching", since=time.time())
         self.save_state(d, st)
+        if held := (gate or StopGate("collab-helper")).refusal():
+            raise Failure(held)
         self.launch_helper(d, st, helper_prompt(role, binds) + text)
         status, out = self.api("POST", f"fleet/helpers/{hid}/finish", {"status": "running"})
         if status != 200:
@@ -1711,9 +1739,13 @@ class Runner:
         except Failure as exc:
             self.say(f"names: {trim(exc)}")
         for sp in self.ok("GET", "fleet/spawns?status=requested")["spawns"]:
+            gate = StopGate("collab-spawn")
+            if held := gate.refusal():
+                self.say(f"spawn {sp['spawn_id']} left waiting: {held}")
+                continue
             status, spec = self.api("POST", f"fleet/spawns/{sp['spawn_id']}/claim", {})
             if status == 200:
-                self.handle(spec, eligible)
+                self.handle(spec, eligible, gate)
             elif status != 409:
                 self.say(f"claim {sp['spawn_id']}: {status}")
         return eligible

@@ -10,6 +10,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from ..attention import AttentionCenter
+from ..stop_gate import StopGate
 from .audit import AuditLog, excerpt_hash
 from .classify import classify
 from .control import SendGate
@@ -44,6 +45,7 @@ class ActResult(StrEnum):
     ESCALATED = "escalated"
     ALREADY_ESCALATED = "already_escalated"
     PAUSED = "paused"
+    STOPPED = "stopped"  # Emergency STOP is engaged, or cannot be read
     SUPERVISOR_STALLED = "supervisor_stalled"
     HUMAN_ACTIVE = "human_active"
     ABORTED_BRANCH_CHANGED = "aborted_branch_changed"
@@ -129,13 +131,14 @@ def act(finding: Finding, *, apply: bool, screens: ScreenSource, sink: KeySink, 
         attention: AttentionCenter | None = None, settle_s: float = 1.0, attempts: int = 3,
         ledger: EscalationLedger | None = None, gate: SendGate | None = None,
         human: HumanGuard | None = None, limits: LimitGuard | None = None,
-        branch_reader: BranchReader | None = None, pane_refresher: PaneRefresher | None = None) -> ActOutcome:
+        branch_reader: BranchReader | None = None, pane_refresher: PaneRefresher | None = None,
+        stop: StopGate | None = None) -> ActOutcome:
     if ledger is not None and finding.verdict is Verdict.ESCALATE:
         if ledger.already(finding):
             return ActOutcome(ActResult.ALREADY_ESCALATED, "escalated earlier; not raised again")
         ledger.mark(finding)
     outcome = _decide(finding, apply, screens, sink, attention, settle_s, attempts, gate, human, limits, branch_reader,
-                      pane_refresher)
+                      pane_refresher, stop)
     if limits is not None and outcome.result in (ActResult.SENT_VERIFIED, ActResult.SENT_UNVERIFIED):
         limits.record(finding)
     if outcome.result is not ActResult.IGNORED:
@@ -147,7 +150,7 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
             attention: AttentionCenter | None, settle_s: float, attempts: int,
             gate: SendGate | None = None, human: HumanGuard | None = None,
             limits: LimitGuard | None = None, branch_reader: BranchReader | None = None,
-            pane_refresher: PaneRefresher | None = None) -> ActOutcome:
+            pane_refresher: PaneRefresher | None = None, stop: StopGate | None = None) -> ActOutcome:
     if finding.kind is PromptKind.SUSPECT_INJECTION:  # whatever the verdict says, this is never sent
         _escalate(finding, attention)
         return ActOutcome(ActResult.ESCALATED, finding.reason)
@@ -199,6 +202,8 @@ def _decide(finding: Finding, apply: bool, screens: ScreenSource, sink: KeySink,
     if drifted:
         _escalate(finding, attention)
         return ActOutcome(ActResult.ABORTED_BRANCH_CHANGED, drifted + "; no keys sent")
+    if stop is not None and (stopped := stop.refusal()) is not None:  # Emergency STOP, right before the send
+        return ActOutcome(ActResult.STOPPED, stopped + "; no keys sent")
     if not sink.send_keys(finding.pane, keys):
         return ActOutcome(ActResult.SEND_FAILED, "herdr refused or failed to send keys", keys)
     return _verify(finding, screens, keys, settle_s, attempts)
