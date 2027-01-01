@@ -305,12 +305,25 @@ you, as they do when you commit there yourself.
 
 **What is committed** is what `git add -A` would take: staged, unstaged and untracked files that are not ignored. A file
 staged and then edited again is committed as it is on disk. The review shows that, together with the commits the branch
-already has over `origin`'s default branch, so it is what the pull request will contain. Nothing is fetched: the comparison
-uses the `origin/HEAD` this checkout knows. The review's `publication` is `{available, reason, base, files, commits}`, with
-`files` as `{path, state}` (`staged`, `unstaged`, `staged and unstaged`, `untracked`, `committed`). The suggested commit
-message, title and description are made from the branch and file names alone; no code is sent anywhere to write them. An
-open draft of the branch brings its own title and description, and its status, files and comments as `pull_request`.
-Reading a review writes git objects for uncommitted files into the checkout, but changes neither its index nor its files.
+already has over `origin`'s default branch. Nothing is fetched: the comparison uses the `origin/HEAD` this checkout knows,
+and GitHub must confirm that what it is compared with is on its default branch. The review's `publication` is
+`{available, reason, base, files, commits}`, with `commits` as the whole commit messages (at most 200 commits) and `files`
+as `{path, state}` (`staged`, `unstaged`, `staged and unstaged`, `untracked`, `committed`). A state goes on with
+`, content not shown` (binary, Git LFS pointer, or a file that holds a private key) and `, and earlier versions` (a commit
+on the branch holds other content of that file, which is pushed too and not shown); `only in earlier commits` is a file
+that is pushed although it is gone or back to what it was. Content is read from git's objects, so `.gitattributes`
+(`-diff`, `binary`, textconv) hides nothing, and replace refs are ignored. The suggested commit message, title and
+description are made from the branch and file names alone; no code is sent anywhere to write them. An open draft of the
+branch brings its own title and description, and its status, files and comments as `pull_request`. Reading a review writes
+git objects for uncommitted files into the checkout, but changes neither its index nor its files.
+
+An open draft's title and description are changed only where the text sent differs from the one the review offered, so
+edits made on GitHub stay. A changed field over text that changed on GitHub since the review answers 409; look at the
+review again. A description too long or unsafe to send back is offered as a one-line note; leaving the note keeps the text.
+
+The commit is made with a copy of the index, which the hooks see through `GIT_INDEX_FILE`. The real index is replaced only
+after the commit, under git's `index.lock`, and only if it still holds what it held. If another program holds the lock or
+staged something meanwhile, the index is left as it is: the commit is made, and `git status` then shows the difference.
 
 **The request** is `{mode: "draft", branch, revision, commit_message, title, description}` with the header
 `X-Herdr-Session`, plus optionally `request_id` (8 to 64 letters, digits, dashes), `confirmed: true` and the review's
@@ -329,17 +342,28 @@ checkout stays as the attempt left it, and sending the request again continues: 
   protects (branch protection or rules that stop a push);
 - an `origin` that is not on GitHub, is a fork or archived, has another push address, or that this login cannot push to;
   a branch set to push elsewhere; commits on the remote branch that the checkout lacks;
-- files that look like secrets by name (`.env`, keys, key stores, credentials) or content (private keys, common tokens),
-  in the changes or in any commit that would be pushed; also such a token in the message, title or description;
+- files that look like secrets by name (`.env`, keys, key stores, credentials) or content (private keys, common tokens,
+  also inside binary files and local Git LFS files), in the changes or in any commit that would be pushed; also such a token
+  in a file name, the branch name, a commit message, or the message, title or description sent;
+- a shallow clone or a checkout with grafts; a base that GitHub does not have on its default branch; a commit object with
+  headers or bytes git does not show; a Git LFS file that is not here to be checked; more than 200 commits, or more than
+  30 MB of content to check;
 - `.herdr/pipeline.yaml` at `mode: on` (that repository publishes through `herdr-eng ship`, run it in the session), and
   an `AGENTS.md` or `CLAUDE.md` that forbids pushing or pull requests or asks for `herdr-eng ship` or `merge-it`, in the
   checkout or on the default branch. This reads sentences, not intent: `@` imports are not followed, and a rule worded
   unusually can be missed or refuse wrongly;
-- an open pull request of the branch that is ready for review or set to auto-merge;
+- an open pull request of the branch that is ready for review, set to auto-merge or into another branch than the default;
 - another agent `working` in the same checkout;
 - nothing that differs from the default branch.
 
-The secret check is a filter for the usual mistakes, not a scanner. Git hooks run for the commit and the push; if the
+The secret check is a filter for the usual mistakes, not a scanner. It does not see a secret that is encoded (base64,
+UTF-16, compressed, archived), split over lines, or of a kind it has no pattern for, and it does not refuse a secret that
+is already on the default branch. Also not covered: the content of binary files, of earlier versions of files and of Git
+LFS files is named but not shown (and the LFS hook uploads where `.lfsconfig` points); commit authors and signatures are
+not shown; characters that reorder text (bidirectional controls) can make a shown line read differently; hooks and git
+configuration, trusted as said above, can change what is pushed by running their own commands.
+
+Git hooks run for the commit and the push; if the
 commit they leave is not exactly what was reviewed, it stays local and is not pushed. Nothing is ever forced, merged or
 armed to merge, and the pull request is always a draft. The audit log has `session.publish` with the pane, branch,
 revision and request id, and the outcome's status, never the text. What was asked is kept in `publications/` beside the
