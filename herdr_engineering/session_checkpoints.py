@@ -36,6 +36,7 @@ UNSUPPORTED = {
     "pi": "Restore is not implemented for pi on this gateway.",
     "opencode": "Restore is not implemented for opencode on this gateway.",
 }
+_UNNOTED = " The journal of this operation could not be written."
 KEPT = "Restoring opens a new tab with the earlier conversation; this one is kept."
 NOTES = {
     "claude": f"{KEPT} Only files Claude Code's editing tools changed can be shown or restored, not changes made by shell commands.",
@@ -93,6 +94,16 @@ class Checkpoints:
                      "mode": mode, "status": "applying", **facts}
         self._record(scope, operation)
         return operation
+
+    def _note(self, scope: Scope, operation: dict[str, Any]) -> bool:
+        """Record what happened to an operation that has already changed things; False when the journal cannot be written,
+        which must not hide what did happen."""
+        try:
+            self._record(scope, operation)
+        except OSError as exc:
+            log.error("a checkpoint journal entry could not be written: %s", exc)
+            return False
+        return True
 
     def _saved(self, scope: Scope, operation: str) -> Path:
         return self._folder(scope.owner) / operation / "saved"
@@ -188,13 +199,23 @@ class Checkpoints:
             raise Refused(500, "The restore could not be prepared. Nothing was changed.") from None
         operation["new_session"] = new
         changed: list[str] = []
+        saved = self._saved(scope, operation["id"])
         if targets is not None:
+            # Said before anything is written, so an undo of an interrupted restore can tell its writes from later ones.
+            operation["wrote"] = {name: files.digest(content) for name, content in targets.files.items()}
             try:
-                changed = await asyncio.to_thread(files.apply, scope.root, targets.files, self._saved(scope, operation["id"]))
+                await asyncio.to_thread(self._record, scope, operation)
+                changed = await asyncio.to_thread(files.apply, scope.root, targets.files, saved)
             except files.ApplyFailed as exc:
-                await asyncio.to_thread(self._record, scope, {**operation, "status": "rolled_back" if exc.rolled_back else "failed"})
-                raise Refused(500, f"{exc} " + ("Your files are as before." if exc.rolled_back else
-                                                "Some files could not be put back; undo this operation."),
+                noted = await asyncio.to_thread(
+                    self._note, scope, {**operation, "status": "rolled_back" if exc.rolled_back else "failed"})
+                said = "Your files are as before." if exc.rolled_back else \
+                    f"These files could not be put back: {', '.join(exc.left)}; undo this operation."
+                raise Refused(500, f"{exc} {said}{'' if noted else _UNNOTED}", operation=operation["id"],
+                              files_left=exc.left) from None
+            except (OSError, ValueError) as exc:  # apply raises these only before it writes
+                log.warning("restore could not save the present files: %s", type(exc).__name__)
+                raise Refused(500, "The present files could not be saved first. Nothing was changed.",
                               operation=operation["id"]) from None
         problem = None
         try:
@@ -203,27 +224,45 @@ class Checkpoints:
             log.warning("restore could not start the agent: %s", type(exc).__name__)
             made, problem = {}, "no new tab could be opened"
         if problem:
-            status, said = "rolled_back", "No files were changed."
-            if changed:
+            status, said, left = "rolled_back", "No files were changed.", []
+            if changed and targets is not None:
+                def back() -> list[str]:
+                    before = files.saved(saved)
+                    return files.put_back(scope.root, before, {name: targets.files[name] for name in changed})
+
                 try:
-                    await asyncio.to_thread(files.apply, scope.root, files.saved(self._saved(scope, operation["id"])),
-                                            self._folder(scope.owner) / operation["id"] / "rollback")
+                    left = await asyncio.to_thread(back)
                     said = "Your files are as before."
-                except files.ApplyFailed:
-                    status, said = "failed", "The files could not all be put back; undo this operation."
-            await asyncio.to_thread(self._record, scope, {**operation, "status": status, **made})
+                    if left:
+                        status = "failed"
+                        said = (f"Not put back, because they changed after the restore wrote them or cannot be written: "
+                                f"{', '.join(left)}. The other files it changed are as before. Undo this operation to bring "
+                                "those back too; what they hold now is saved first.")
+                except Exception as exc:  # noqa: BLE001 - the answer must still name the operation and its state
+                    log.error("restore could not put the files back: %s", type(exc).__name__)
+                    status, left = "failed", sorted(changed)
+                    said = (f"The files could not be put back: the saved copies cannot be read. Still as the restore wrote "
+                            f"them: {', '.join(left)}.")
+            if not await asyncio.to_thread(self._note, scope, {**operation, "status": status, **made}):
+                said += _UNNOTED
             raise Refused(502, f"The restored conversation was not started: {problem}. {said}",
-                          operation=operation["id"], pane_id=made.get("pane_id"))
-        await asyncio.to_thread(self._record, scope, {**operation, "status": "done", "files": changed, **made})
+                          operation=operation["id"], pane_id=made.get("pane_id"), files_left=left)
+        noted = await asyncio.to_thread(self._note, scope, {**operation, "status": "done", "files": changed, **made})
         return {"operation": operation["id"], "mode": mode, **made, "restored_files": changed,
-                "skipped_files": targets.skipped if targets else {}}
+                "skipped_files": targets.skipped if targets else {},
+                "overwritten_edits": [n for n in targets.overwritten if n in changed] if targets else [],
+                **({} if noted else {"warning": _UNNOTED.strip()})}
 
     def _undoable(self, scope: Scope, operation: dict[str, Any]) -> bool:
         return (operation["status"] in ("done", "failed", "applying")
                 and (self._saved(scope, operation["id"]) / "manifest.json").is_file())
 
     async def undo(self, scope: Scope, identifier: str) -> dict[str, Any]:
-        """Bring the files back to what they were before the operation. The restored conversation stays where it is."""
+        """Bring the files back to what they were before the operation. The restored conversation stays where it is.
+
+        Asked for by a person, this also overwrites what was changed since the operation: it is saved first, named in the
+        answer, and undoing the undo brings it back. Only what happens by itself (``files.put_back``) never overwrites.
+        """
         if not _OPERATION.fullmatch(identifier):
             raise Refused(404, "No such operation.")
         found = next((op for op in await asyncio.to_thread(self.operations, scope) if op["id"] == identifier), None)
@@ -234,19 +273,38 @@ class Checkpoints:
         self._quiet(scope)
         self._alone(scope)
 
-        def work() -> tuple[str, list[str]]:
-            operation = self._new(scope, "undo", undoes=identifier)
+        def work() -> dict[str, Any]:
             try:
                 before = files.saved(self._saved(scope, identifier))
-                wrote = found.get("files", before)  # an interrupted one did not say: all of them
-                changed = files.apply(scope.root, {n: v for n, v in before.items() if n in wrote},
-                                      self._saved(scope, operation["id"]))
+            except (OSError, ValueError, KeyError, TypeError):
+                raise Refused(409, "The saved copies of this operation cannot be read. Nothing was changed.",
+                              operation=identifier) from None
+            wrote: dict[str, str | None] = found.get("wrote", {})
+            # An interrupted or failed one did not say what it changed: everything it set out to change.
+            names = found.get("files", [n for n, v in before.items()
+                                        if n not in wrote or wrote[n] != files.digest(v[0] if v else None)])
+            skipped = files.refused(scope.root, names)
+            targets = {n: before[n] for n in names if n not in skipped}
+            operation = self._new(scope, "undo", undoes=identifier,
+                                  wrote={n: files.digest(v[0] if v else None) for n, v in targets.items()})
+            try:
+                changed = files.apply(scope.root, targets, self._saved(scope, operation["id"]))
             except files.ApplyFailed as exc:
-                self._record(scope, {**operation, "status": "rolled_back" if exc.rolled_back else "failed"})
-                raise Refused(500, str(exc), operation=operation["id"]) from None
-            self._record(scope, {**operation, "status": "done", "files": changed})
-            self._record(scope, {**found, "status": "undone"})
-            return operation["id"], changed
+                noted = self._note(scope, {**operation, "status": "rolled_back" if exc.rolled_back else "failed"})
+                said = "Nothing was changed." if exc.rolled_back else \
+                    f"Not put back: {', '.join(exc.left)}; undo the operation named here."
+                raise Refused(500, f"{exc} {said}{'' if noted else _UNNOTED}", operation=operation["id"],
+                              files_left=exc.left) from None
+            overwritten: list[str] = []
+            try:
+                present = files.saved(self._saved(scope, operation["id"]))
+                overwritten = sorted(n for n in changed
+                                     if n in wrote and files.digest(v[0] if (v := present[n]) else None) != wrote[n])
+            except (OSError, ValueError, KeyError, TypeError):
+                log.error("the saved copies of an undo cannot be read")
+            noted = self._note(scope, {**operation, "status": "done", "files": changed})
+            noted = self._note(scope, {**found, "status": "undone"}) and noted
+            return {"operation": operation["id"], "undone": identifier, "restored_files": changed, "skipped_files": skipped,
+                    "overwritten_edits": overwritten, **({} if noted else {"warning": _UNNOTED.strip()})}
 
-        operation, changed = await asyncio.to_thread(work)
-        return {"operation": operation, "undone": identifier, "restored_files": changed}
+        return await asyncio.to_thread(work)

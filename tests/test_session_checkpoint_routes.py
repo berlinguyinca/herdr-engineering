@@ -242,6 +242,107 @@ def test_restore_works_where_the_checkout_may_be_published_too(host, work, tmp_p
     drive(setup.gateway(publish_roots=(work,)), scenario)
 
 
+def failing_launch(setup_gateway, scenario) -> None:
+    from herdr_engineering import terminal_gateway
+    previous, terminal_gateway.AGENT_SECONDS = terminal_gateway.AGENT_SECONDS, 5
+    try:
+        drive(setup_gateway, scenario)
+    finally:
+        terminal_gateway.AGENT_SECONDS = previous
+
+
+def test_putting_back_after_a_failed_start_spares_what_was_edited_meanwhile(host, work, tmp_path):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    program(binaries, f"echo mine > '{work}/b.txt'\nexit 1")  # someone edits while the agent is starting
+
+    async def scenario(client):
+        answer = await setup.restore(client, await setup.review(client), setup.first, "conversation_and_files")
+        body = await answer.json()
+        assert answer.status == 502 and body["files_left"] == ["b.txt"], body
+        assert "b.txt" in body["error"] and "Your files are as before" not in body["error"]
+        assert (await setup.review(client))["operations"][0]["undo_available"]
+
+    failing_launch(setup.gateway(), scenario)
+    assert (work / "a.txt").read_text() == "one\n" and (work / "b.txt").read_text() == "mine\n"
+
+
+def test_undo_names_the_edits_it_overwrites_and_keeps_them(host, work, tmp_path):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    program(binaries, f"exec {herdr.program}")
+
+    async def undo(client, view, operation):
+        answer = await client.post(f"/v1/panes/{setup.pane}/review/restore/{operation}/undo", json={},
+                                   headers={"X-Herdr-Session": view["session_key"]})
+        assert answer.status == 200, await answer.text()
+        return await answer.json()
+
+    async def scenario(client):
+        view = await setup.review(client)
+        made = await (await setup.restore(client, view, setup.first, "conversation_and_files")).json()
+        assert made["overwritten_edits"] == []
+        (work / "a.txt").write_text("edited after the restore\n")
+        undone = await undo(client, view, made["operation"])
+        assert undone["overwritten_edits"] == ["a.txt"] and undone["skipped_files"] == {}
+        assert (work / "a.txt").read_text() == "one\n"
+        await undo(client, view, undone["operation"])
+        assert (work / "a.txt").read_text() == "edited after the restore\n"
+
+    drive(setup.gateway(), scenario)
+
+
+@pytest.mark.parametrize("starts", [False, True])
+def test_a_journal_that_cannot_be_written_is_not_called_no_change(host, work, tmp_path, starts):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    lock = f"for f in '{tmp_path}'/state/session-checkpoints/*/*/; do chmod 500 \"$f\"; done"
+    program(binaries, f"{lock}\n" + (f"exec {herdr.program}" if starts else "exit 1"))
+
+    async def scenario(client):
+        answer = await setup.restore(client, await setup.review(client), setup.first, "conversation_and_files")
+        body = await answer.json()
+        assert answer.status == (201 if starts else 502), body
+        assert body["operation"] and "journal" in body["warning" if starts else "error"]
+
+    try:
+        (drive if starts else failing_launch)(setup.gateway(), scenario)  # a program that starts gets the usual time
+    finally:
+        for folder in (tmp_path / "state/session-checkpoints").glob("*/*"):
+            folder.chmod(0o700)
+    assert (work / "a.txt").read_text() == ("original\n" if starts else "one\n")
+
+
+def test_unreadable_saved_copies_are_not_called_no_change(host, work, tmp_path):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    program(binaries, f"rm '{tmp_path}'/state/session-checkpoints/*/*/saved/*.blob\nexit 1")
+
+    async def scenario(client):
+        view = await setup.review(client)
+        answer = await setup.restore(client, view, setup.first, "conversation_and_files")
+        body = await answer.json()
+        assert answer.status == 502 and body["operation"] and "could not be put back" in body["error"], body
+        undo = await client.post(f"/v1/panes/{setup.pane}/review/restore/{body['operation']}/undo", json={},
+                                 headers={"X-Herdr-Session": view["session_key"]})
+        assert undo.status == 409 and "Nothing was changed" in (await undo.json())["error"]
+
+    failing_launch(setup.gateway(), scenario)
+
+
+def test_a_web_page_can_neither_restore_nor_undo(host, work, tmp_path):  # noqa: F811
+    setup = Setup(tmp_path, work, host[0])
+
+    async def scenario(client):
+        view = await setup.review(client)
+        for path in ("review/restore", f"review/restore/{'0' * 24}/undo"):
+            answer = await client.post(f"/v1/panes/{setup.pane}/{path}", json={},
+                                       headers={"X-Herdr-Session": view["session_key"], "Origin": "https://dash.example"})
+            assert answer.status == 403, path
+
+    drive(setup.gateway(origins=frozenset({"https://dash.example"})), scenario)  # even one that may read
+
+
 def test_restore_needs_review_roots(tmp_path):
     raw = {"bind": "100.64.0.8", "users": ["reader"], "checkpoint_restore": True}
     with pytest.raises(GatewayConfigError):

@@ -72,6 +72,8 @@ class CheckpointRoutes:
         cfg = self.gateway.cfg
         if request["level"] != "control" or cfg.ssh_host:
             raise web.HTTPForbidden()
+        if "Origin" in request.headers:  # as for publishing: no web page changes files, not one of a listed origin either
+            raise web.HTTPForbidden()
         if not cfg.checkpoint_restore or not cfg.review_roots:
             raise web.HTTPNotFound()
         if request.content_type != "application/json":
