@@ -6,7 +6,8 @@ been saved (``checkpoint_files``), and can be brought back. Every attempt is jou
 before anything happens, so an interrupted one can be seen and undone.
 
 A checkpoint id is the message and the state it was listed in: any further message, or any restore, makes it stale, so a
-request can neither act on a conversation nobody looked at nor be repeated.
+request can neither act on a conversation nobody looked at nor be repeated. It also holds what the files a restore of them
+would write held then: the checkout's revision does not cover the content of untracked files.
 """
 from __future__ import annotations
 
@@ -154,7 +155,7 @@ class Checkpoints:
         if not recorded:
             restore["files_reason"] = codex.NO_FILES if agent == "codex" else "Claude Code recorded no file checkpoints for this session."
         return {"restore": restore, "operations": operations, "checkpoints": [
-            {"id": f"{t.uuid}.{state}", "message": t.message.encode()[:4000].decode("utf-8", "ignore"), "diff": diffs[t.uuid]}
+            {"id": f"{t.uuid}.{state}{history.present(scope.root, t.uuid)}", "message": t.message.encode()[:4000].decode("utf-8", "ignore"), "diff": diffs[t.uuid]}
             for t in history.turns]}
 
     # -- changing ------------------------------------------------------------------------------------------------------
@@ -180,8 +181,10 @@ class Checkpoints:
         def prepare() -> tuple[History, str, claude.Targets | None]:
             history = self._history(scope)
             message, _, state = checkpoint.partition(".")
-            if state != self._state(scope, history) or not any(t.uuid == message for t in history.turns):
+            if state[:16] != self._state(scope, history) or not any(t.uuid == message for t in history.turns):
                 raise Refused(409, "The conversation changed. Reopen review. Nothing was changed.")
+            if mode != "conversation" and state[16:] != history.present(scope.root, message):
+                raise Refused(409, "A file this restore would write changed since the review. Reopen review. Nothing was changed.")
             return history, message, history.targets(scope.root, message) if mode != "conversation" else None
 
         try:
@@ -285,6 +288,10 @@ class Checkpoints:
                                         if n not in wrote or wrote[n] != files.digest(v[0] if v else None)])
             skipped = files.refused(scope.root, names)
             targets = {n: before[n] for n in names if n not in skipped}
+            if skipped and not targets:
+                why = "; ".join(f"{name}: {reason}" for name, reason in sorted(skipped.items()))
+                raise Refused(409, f"None of these files can be put back ({why}). Nothing was changed.",
+                              operation=identifier, skipped_files=skipped)
             operation = self._new(scope, "undo", undoes=identifier,
                                   wrote={n: files.digest(v[0] if v else None) for n, v in targets.items()})
             try:
@@ -303,7 +310,8 @@ class Checkpoints:
             except (OSError, ValueError, KeyError, TypeError):
                 log.error("the saved copies of an undo cannot be read")
             noted = self._note(scope, {**operation, "status": "done", "files": changed})
-            noted = self._note(scope, {**found, "status": "undone"}) and noted
+            if not skipped:  # else the operation stays offered: what was skipped may be possible later
+                noted = self._note(scope, {**found, "status": "undone"}) and noted
             return {"operation": operation["id"], "undone": identifier, "restored_files": changed, "skipped_files": skipped,
                     "overwritten_edits": overwritten, **({} if noted else {"warning": _UNNOTED.strip()})}
 

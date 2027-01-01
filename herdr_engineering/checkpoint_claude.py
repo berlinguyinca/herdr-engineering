@@ -15,6 +15,7 @@ for writing. The transform follows ``fork_session`` of Anthropic's claude-agent-
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -36,6 +37,10 @@ MAX_ALL_DIFFS = 1_200_000
 _TRANSCRIPT = ("user", "assistant", "attachment", "system", "progress")
 _BACKUP = re.compile(r"[0-9a-f]{8,64}@v[0-9]{1,6}")
 _EDITORS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
+
+class _NotUnderstood(files.Unrestorable):
+    """A record this does not understand. It says nothing about the file, least of all that there was none."""
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,7 @@ class History:
     _turn_backups: dict[tuple[Path, str], dict[str, Any]] = field(default_factory=dict)
     _judged: dict[tuple[Path, str], str | None] = field(default_factory=dict)
     _present: dict[tuple[Path, str], bytes | None] = field(default_factory=dict)
+    _targets: dict[tuple[Path, str], Targets] = field(default_factory=dict)
 
     @property
     def recorded(self) -> bool:
@@ -122,13 +128,13 @@ class History:
 
     def _backup(self, backup: Any) -> bytes | None:
         """The content Claude Code saved; None when the file did not exist. Raises when it cannot be had."""
-        name = backup.get("backupFileName") if isinstance(backup, dict) else ""
+        name = backup.get("backupFileName", "") if isinstance(backup, dict) else ""  # only an explicit null: no file
         if name is None:
             return None
         if isinstance(name, str) and name in self._read:
             return self._read[name]
         if not isinstance(name, str) or not _BACKUP.fullmatch(name):
-            raise files.Unrestorable("Claude Code's record of a file backup is not understood.")
+            raise _NotUnderstood("Claude Code's record of a file backup is not understood.")
         folder = self.path.parent.parent.parent / "file-history" / self.path.stem
         try:
             with os.fdopen(os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
@@ -209,12 +215,29 @@ class History:
                 if positions[turn.uuid] > last:
                     found, backup = self._before(root, index, name)
                     if found:
-                        known, state = True, self._backup(backup)
+                        try:
+                            known, state = True, self._backup(backup)
+                        except files.Unrestorable:
+                            pass  # this only decides whether to warn
                     break
         return known and _plain(present) != _plain(state)
 
+    def present(self, root: Path, message: str) -> str:
+        """Of the files a restore to before ``message`` would write, as they are now; empty where it cannot write any."""
+        try:
+            names = sorted(self.targets(root, message).files)
+        except files.Unrestorable:
+            return ""
+        held = [(name, files.digest(self._current(root, name))) for name in names]
+        return hashlib.sha256(json.dumps(held).encode()).hexdigest()[:16]
+
     def targets(self, root: Path, message: str) -> Targets:
         """What the files Claude edited from ``message`` on were before it."""
+        if (root, message) not in self._targets:
+            self._targets[root, message] = self._judge(root, message)
+        return self._targets[root, message]
+
+    def _judge(self, root: Path, message: str) -> Targets:
         index = next((i for i, t in enumerate(self.turns) if t.uuid == message), None)
         if index is None:
             raise files.Unrestorable("That message is not part of the conversation.")
@@ -234,7 +257,11 @@ class History:
             elif not found:
                 skipped[name] = "Claude Code kept no checkpoint of it from before this message"
             else:
-                out[name] = self._backup(backup)
+                try:
+                    out[name] = self._backup(backup)
+                except _NotUnderstood:
+                    skipped[name] = "Claude Code's record of its backup is not understood"
+                    continue
                 try:
                     current = self._current(root, name)
                 except (OSError, files.Unrestorable):

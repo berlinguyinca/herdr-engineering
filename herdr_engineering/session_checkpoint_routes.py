@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 
 _BODY = {"checkpoint_id", "mode", "revision"}
 _SCOPE = {"project_id", "milestone_id", "session_id"}  # the app's management scope, unused here
-_DISABLED = {"restore": {"available": False, "reason": "Restore is not enabled on this gateway."}}
 
 
 class CheckpointRoutes:
@@ -57,9 +56,10 @@ class CheckpointRoutes:
         return (await asyncio.to_thread(review_changes, cwd, cfg.review_roots, scope.key))["revision"]
 
     async def view(self, request: web.Request, root: Path, result: dict[str, Any]) -> dict[str, Any]:
-        """``result`` of the review with this session's checkpoints, or why it has none."""
+        """``result`` of the review with this session's checkpoints, or why it has none; as it is where restore is not
+        configured, which the app knows from the missing ``restore_v1``."""
         if not self.gateway.cfg.checkpoint_restore:
-            return {**result, **_DISABLED}
+            return result
         try:
             scope = await self._scope(request)
         except Refused:

@@ -12,7 +12,7 @@ pytest.importorskip("aiohttp")
 
 from herdr_engineering.terminal_gateway import Gateway, GatewayConfigError, parse_config  # noqa: E402
 from tests.handoff_controller_herdr import isolated_herdr  # noqa: E402
-from tests.test_session_checkpoints import SID, Recorder, git, work  # noqa: E402, F401
+from tests.test_session_checkpoints import SID, Recorder, git, nested, work  # noqa: E402, F401
 from tests.test_terminal_gateway import IPAD, PHONE, audit, config, drive  # noqa: E402
 
 pytestmark = pytest.mark.herdr_server
@@ -42,7 +42,7 @@ class Setup:
                           "--agent-session-id", SID)
 
     def gateway(self, **kw) -> Gateway:
-        cfg = config(self.tmp / "state", review_roots=(self.root,), checkpoint_restore=True, **kw)
+        cfg = config(self.tmp / "state", review_roots=(self.root,), **{"checkpoint_restore": True, **kw})
         return Gateway(cfg, env=self.env, whois=lambda ip: IPAD if ip == "127.0.0.2" else PHONE)
 
     async def review(self, client) -> dict:
@@ -341,6 +341,62 @@ def test_a_web_page_can_neither_restore_nor_undo(host, work, tmp_path):  # noqa:
             assert answer.status == 403, path
 
     drive(setup.gateway(origins=frozenset({"https://dash.example"})), scenario)  # even one that may read
+
+
+def test_an_edit_after_the_review_of_a_file_to_restore_makes_it_stale(host, work, tmp_path):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    program(binaries, f"exec {herdr.program}")
+
+    async def scenario(client):
+        view = await setup.review(client)
+        (work / "b.txt").write_text("my edit after the review\n")  # untracked: the checkout's revision does not move
+        answer = await setup.restore(client, view, setup.first, "conversation_and_files")
+        assert answer.status == 409 and "changed" in (await answer.json())["error"], await answer.text()
+        assert (work / "b.txt").read_text() == "my edit after the review\n" and (work / "a.txt").read_text() == "one\n"
+        fresh = await setup.restore(client, await setup.review(client), setup.first, "conversation_and_files")
+        assert fresh.status == 201, await fresh.text()
+
+    drive(setup.gateway(), scenario)
+
+
+@pytest.mark.parametrize("partly", [False, True])
+def test_an_undo_says_what_it_cannot_put_back(host, work, tmp_path, partly):  # noqa: F811
+    herdr, binaries = host
+    setup = Setup(tmp_path, work, herdr)
+    program(binaries, f"exec {herdr.program}")
+    third = setup.made.ask("add c", **{"a.txt": True, "b.txt": True})
+    setup.made.edit("lib/c.txt", "c\n")
+    if partly:
+        setup.made.edit("a.txt", "three\n")
+    changed = ["a.txt", "lib/c.txt"] if partly else ["lib/c.txt"]
+
+    async def scenario(client):
+        view = await setup.review(client)
+        made = await (await setup.restore(client, view, third, "conversation_and_files")).json()
+        assert sorted(made["restored_files"]) == changed, made
+        nested(work, "lib", submodule=True)  # since then the folder became a submodule
+        answer = await client.post(f"/v1/panes/{setup.pane}/review/restore/{made['operation']}/undo", json={},
+                                   headers={"X-Herdr-Session": view["session_key"]})
+        body = await answer.json()
+        if partly:
+            assert answer.status == 200 and list(body["skipped_files"]) == ["lib/c.txt"], body
+            assert body["restored_files"] == ["a.txt"] and (work / "a.txt").read_text() == "three\n"
+        else:
+            assert answer.status == 409 and "lib/c.txt" in body["error"] and "Nothing was changed" in body["error"], body
+        assert (await setup.review(client))["operations"][0]["undo_available"]
+
+    drive(setup.gateway(), scenario)
+    assert not (work / "lib/c.txt").exists()
+
+
+def test_a_gateway_without_restore_says_nothing_about_it(host, work, tmp_path):  # noqa: F811
+    setup = Setup(tmp_path, work, host[0])
+
+    async def scenario(client):
+        assert "restore" not in await setup.review(client)
+
+    drive(setup.gateway(checkpoint_restore=False), scenario)
 
 
 def test_restore_needs_review_roots(tmp_path):

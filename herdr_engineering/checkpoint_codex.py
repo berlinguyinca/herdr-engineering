@@ -55,6 +55,9 @@ class History:
             out[turn.uuid] = text
         return out
 
+    def present(self, root: Path, message: str) -> str:
+        return ""  # no files are restored
+
     def targets(self, root: Path, message: str) -> Any:
         raise files.Unrestorable(NO_FILES)
 

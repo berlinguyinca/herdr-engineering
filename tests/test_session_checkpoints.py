@@ -306,3 +306,53 @@ def test_putting_back_leaves_what_someone_else_wrote(work):
     before = {"a.txt": (b"before\n", 0o644), "b.txt": (b"before\n", 0o644)}
     assert files.put_back(work, before, {"a.txt": b"written\n", "b.txt": b"written\n"}) == ["b.txt"]
     assert (work / "a.txt").read_text() == "before\n" and (work / "b.txt").read_text() == "someone else\n"
+
+
+def nested(work: Path, name: str, *, submodule: bool) -> None:
+    """A repository inside the checkout, recorded by the outer one as a submodule or not at all."""
+    inner = work / name
+    inner.mkdir(exist_ok=True)
+    git(inner, "init", "-q")
+    (inner / "in.txt").write_text("in\n")
+    git(inner, "add", "in.txt")
+    git(inner, "commit", "-qm", "in")
+    if submodule:
+        git(work, "add", name)
+
+
+@pytest.mark.parametrize("submodule", [True, False])
+def test_a_file_in_another_repository_is_skipped_and_the_rest_restored(tmp_path, work, submodule):
+    nested(work, "lib", submodule=submodule)
+    made = Recorder(tmp_path, work)
+    first = made.ask("change both")
+    made.edit("a.txt", "one\n")
+    made.edit("lib/in.txt", "changed\n")
+    history = claude.read(made.path)
+    found = history.targets(work, first)
+    assert found.files == {"a.txt": b"original\n"} and "another git repository" in found.skipped["lib/in.txt"]
+    assert "+one" in history.changes(work)[first]
+
+
+def test_one_path_git_cannot_judge_does_not_stop_the_others(work):
+    (work / "gone").mkdir()
+    git(work, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},gone")  # a submodule that is not checked out
+    found = files.refused(work, ["gone/x.txt", "a.txt", "build/out.txt", "x" * 300, "bad\ud800"])
+    assert set(found) == {"gone/x.txt", "build/out.txt", "x" * 300, "bad\ud800"}
+    assert found["build/out.txt"] == "ignored by git" and "cannot say" in found["gone/x.txt"]
+
+
+def test_a_backup_record_that_is_not_understood_never_deletes(tmp_path, work):
+    made = Recorder(tmp_path, work)
+    first = made.ask("change")
+    (work / "b.txt").write_text("b\n")
+    made.add({"type": "file-history-delta", "snapshotMessageId": first, "trackingPath": "b.txt", "backup": {"version": 1}})
+    made.edit("a.txt", "one\n")
+    history = claude.read(made.path)
+    found = history.targets(work, first)
+    assert found.files == {"a.txt": b"original\n"} and "not understood" in found.skipped["b.txt"]
+    assert "-b" not in history.changes(work)[first]
+
+
+def test_folders_that_hold_secrets_are_left_alone(work):
+    secret = ["secrets/prod.yaml", "deploy/.secrets/x", ".aws/config", "home/.ssh/config", "Secrets/a.txt"]
+    assert set(files.refused(work, [*secret, "src/aws/config.py", "docs/secrets.md.d/x"])) == set(secret)

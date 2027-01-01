@@ -20,6 +20,8 @@ from pathlib import Path, PurePosixPath
 MAX_FILE_BYTES = 5 * 1024 * 1024
 _SECRET = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc",
            ".npmrc", ".pypirc", "*credential*", "*secret*", "*token*.json", "*.tfstate*")
+# Whatever lies under them: those publication counts, and folders named for secrets, whose files need not say so.
+_SECRET_FOLDERS = frozenset({".ssh", ".aws", "secrets", ".secrets"})
 
 
 class Unrestorable(Exception):
@@ -42,15 +44,30 @@ def git_env() -> dict[str, str]:
             "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
 
 
-def _ignored(root: Path, names: Iterable[str]) -> set[str]:
-    wanted = list(names)
-    if not wanted:
-        return set()
+def _ask_ignored(root: Path, names: list[str]) -> set[str] | None:
+    """Which of ``names`` git ignores; None when it cannot say (a path inside a submodule makes it give up on all)."""
     done = subprocess.run(["git", "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"], cwd=root, env=git_env(),
-                          input=b"".join(os.fsencode(n) + b"\0" for n in wanted), capture_output=True, timeout=10, check=False)
+                          input=b"".join(os.fsencode(n) + b"\0" for n in names), capture_output=True, timeout=10, check=False)
     if done.returncode not in (0, 1):
-        raise Unrestorable("Git could not say which files are ignored.")
+        return None
     return {os.fsdecode(n) for n in done.stdout.split(b"\0") if n}
+
+
+def _ignored(root: Path, names: list[str]) -> dict[str, str]:
+    """Of ``names`` those git ignores or cannot judge, each with the reason. One it cannot judge does not stop the others."""
+    unjudged = "git cannot say whether it is ignored"
+    if not names:
+        return {}
+    try:
+        if (found := _ask_ignored(root, names)) is not None:
+            return dict.fromkeys(found, "ignored by git")
+        out = {}
+        for name in names:
+            if (one := _ask_ignored(root, [name])) is None or one:
+                out[name] = unjudged if one is None else "ignored by git"
+    except (OSError, subprocess.SubprocessError):
+        return dict.fromkeys(names, unjudged)
+    return out
 
 
 def _parts(name: str) -> tuple[str, ...]:
@@ -65,7 +82,6 @@ def refused(root: Path, names: Iterable[str]) -> dict[str, str]:
     out: dict[str, str] = {}
     rest = []
     for name in names:
-        lowered = PurePosixPath(name).name.lower()
         if name.startswith("/") or ".." in PurePosixPath(name).parts:
             out[name] = "outside the checkout"
             continue
@@ -74,18 +90,37 @@ def refused(root: Path, names: Iterable[str]) -> dict[str, str]:
         except Unrestorable:
             out[name] = "git's own files"
             continue
-        if any(PurePosixPath(lowered).match(pattern) for pattern in _SECRET):
-            out[name] = "may hold a secret"
-        elif any((root.joinpath(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1)):
-            out[name] = "a symbolic link"
-        elif (root / name).exists() and not (root / name).is_file():
-            out[name] = "not a regular file"
-        elif (root / name).is_file() and (root / name).stat().st_size > MAX_FILE_BYTES:
-            out[name] = "too large"
-        else:
-            rest.append(name)
-    out.update({name: "ignored by git" for name in _ignored(root, rest)})
+        try:
+            if reason := _unfit(root, name, parts):
+                out[name] = reason
+            else:
+                rest.append(name)
+        except (OSError, ValueError):  # a name the file system does not take, a folder that may not be entered
+            out[name] = "cannot be read"
+    out.update(_ignored(root, rest))
     return out
+
+
+def _unfit(root: Path, name: str, parts: tuple[str, ...]) -> str | None:
+    """Why this file of the checkout is never read or written, from its name and what is there now."""
+    os.fsencode(name)
+    lowered = parts[-1].lower()
+    if any(PurePosixPath(lowered).match(pattern) for pattern in _SECRET) or _SECRET_FOLDERS & {p.lower() for p in parts[:-1]}:
+        return "may hold a secret"
+    if any(root.joinpath(*parts[:i]).is_symlink() for i in range(1, len(parts) + 1)):
+        return "a symbolic link"
+    if any((root.joinpath(*parts[:i]) / ".git").exists() for i in range(1, len(parts))):
+        return "in another git repository (a submodule or a nested one)"
+    path = root / name
+    if any(root.joinpath(*parts[:i]).is_file() for i in range(1, len(parts))):
+        return "a folder of its path is now a file"
+    if path.exists() and not path.is_file():
+        return "not a regular file"
+    if path.is_file() and path.stat().st_size > MAX_FILE_BYTES:
+        return "too large"
+    if path.is_file() and not os.access(path, os.R_OK):
+        return "cannot be read"
+    return None
 
 
 @contextmanager
