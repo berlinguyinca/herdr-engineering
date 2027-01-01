@@ -74,7 +74,7 @@ _SECRET_TEXT = re.compile(
 # target (the default branch, force pushes, secrets) does not. When in doubt this refuses and quotes the sentence.
 _FORBIDS = re.compile(
     r"(?i)\b(?:never|do not|don't|must not|should not|shall not|may not|cannot|not allowed to|forbidden to)\b"
-    r"(?:(?P<gap>[^,:]{0,30}?)\bpush(?:es|ing)?"
+    r"(?:(?P<gap>[^,:]{0,30}?)\b(?:push(?:es|ing)?|publish(?:ing)?(?= (?:any |the |a |your |this )?(?:work |feature )?branch))"
     r"|\s+(?:ever |also |automatically |directly )?(?:open|creat|submit)\w*\s+(?:a |any |the )?(?:draft )?(?:prs?|pull[ -]requests?))\b"
     r"(?P<rest>[^,]*)"
 )

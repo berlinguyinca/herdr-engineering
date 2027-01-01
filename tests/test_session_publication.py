@@ -322,6 +322,7 @@ def test_an_example_env_file_is_fine(world):
         "Do NOT push that branch",
         "Agents must not open pull requests here.",
         "Pushing is forbidden.",
+        "You may not publish branches.",
         "Ship committed work with `herdr-eng ship`.",
     ],
 )
@@ -352,6 +353,7 @@ def test_ordinary_rules_about_main_do_not_refuse(world):
         "- Do not push commits directly to `main`/`master`. Never push implementation work directly to `main`.",
         "- **Never push to or merge into `master` directly.**",
         "- Never rebase a branch that has an open PR or has been shared.",
+        "- Do not publish packages by hand. Never publish to the default branch.",
     ]))
     assert world.publish()[0] == 201
 
