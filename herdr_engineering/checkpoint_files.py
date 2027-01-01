@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
-_SECRET = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc",
+_SECRET = (".env", ".envrc", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc",
            ".npmrc", ".pypirc", "*credential*", "*secret*", "*token*.json", "*.tfstate*")
 # Whatever lies under them: those publication counts, and folders named for secrets, whose files need not say so.
 _SECRET_FOLDERS = frozenset({".ssh", ".aws", "secrets", ".secrets"})

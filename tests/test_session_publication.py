@@ -897,6 +897,9 @@ def test_rules_about_how_to_push_do_not_refuse(text):
 @pytest.mark.parametrize("text", [
     "Never push.", "Agents must not run git push.", "Pushing is not allowed.", "Do not push from this machine.",
     "Never push without running the tests first, and never push from here.", "Do not push the work branch.",
+    "Do not push without the maintainer's explicit approval.", "Never push without being told to.",
+    "Never push without a sign-off from the security team.", "Do not push without my OK.",
+    "Never push before the owner has seen the checks.", "Never push without passing tests and getting approval.",
     "Never push, whatever the tests say.", "Do not push when working here.",
 ])
 def test_rules_that_ban_publishing_still_refuse(text):

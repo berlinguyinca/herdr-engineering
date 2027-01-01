@@ -107,7 +107,10 @@ _OTHER_TARGET = re.compile(  # against what follows "push", without its leading 
     r"|-?notif"
     r"|(?:any |the |a |an )?(?:broken|red|failing|untested|unformatted|unlinted|unreviewed|unfinished|incomplete|"
     r"half[- ]?(?:done|finished)|dirty|wip|debug|temporary|generated)\b"
-    r"|without\b|(?:before|if|when|while)\s[^.]{0,40}?\b(?:tests?|ci|checks?|build|lint\w*|pipeline)\b"
+    # Only exempt a complete quality condition. A second condition can require someone else's approval.
+    r"|(?:without|before|if|when|while|until|with)\s+(?:(?:running|passing|failing)\s+)?"
+    r"(?:(?:the|all|local)\s+){0,2}(?:tests?|ci|checks?|build|lint(?:ing)?|pipeline)"
+    r"(?:\s+(?:first|pass(?:es)?|fail(?:s)?|(?:is|are) (?:green|red|passing|failing)))?[.!?]?\s*$"
     r"|(?:unless (?:asked|the user|you are asked)|until (?:asked|the user)))"
 )
 # A line that does not continue the one before: blank, or the start of a list item or heading.
@@ -883,6 +886,13 @@ class Publisher:
             if asked.branch != snap.branch:
                 raise Refused("the checkout is on another branch than the reviewed one", 409)
             pushed = bool(unfinished and unfinished.get("pushed"))
+            uncertain = bool(unfinished and unfinished.get("push_uncertain"))
+            if uncertain and unfinished and unfinished.get("commit"):
+                try:
+                    pushed = self._remote_tip(snap) == unfinished["commit"]
+                    uncertain = not pushed
+                except Refused:
+                    pass  # Keep the uncertainty until origin confirms it.
             try:
                 self._local_checks(snap)
                 if busy:
@@ -891,7 +901,7 @@ class Publisher:
                 self._github_allows(snap, key, asked)  # refuses before anything is committed
                 record = {"fingerprint": asked.fingerprint, "session": session, "branch": snap.branch,
                           "revision": asked.revision, "head": snap.head, "tree": snap.tree, "target": snap.target,
-                          "stage": "started", "commit": None, "pushed": pushed,
+                          "stage": "started", "commit": None, "pushed": pushed, "push_uncertain": uncertain,
                           "message": self._cleaned(root, asked.message),
                           "staged": hashlib.sha256(self._staged(root)).hexdigest()}  # fmt: skip
                 if unfinished:
@@ -905,22 +915,21 @@ class Publisher:
                 try:  # again: the commit hooks may have run for minutes, and GitHub may say something else by now
                     self._github_allows(replace(snap, head=commit), key, asked)
                 except Refused as exc:
-                    said = exc.reason if pushed else f"committed locally, but not pushed: {exc.reason}"
+                    said = exc.reason if pushed or uncertain else f"committed locally, but not pushed: {exc.reason}"
                     raise Refused(said, exc.status) from exc
-                self._push(snap, commit)
+                self._push(snap, commit, records, asked.request_id, record)
                 pushed = True
-                record.update(stage="pushed", pushed=True)
-                self._save(root, records, asked.request_id, record)
 
                 number, url = self._draft(snap, asked, key)
                 done = {"status": "draft", "number": number, "url": url, "branch": snap.branch, "commit": commit,
                         "request_id": asked.request_id}  # fmt: skip
                 self._save(root, records, asked.request_id, {**record, "stage": "done", "result": done})
             except (Refused, OSError) as exc:
-                if not pushed:
+                if not (pushed or uncertain):
                     raise
                 said, status = (exc.reason, exc.status) if isinstance(exc, Refused) else ("the checkout could not be read", 502)
-                raise Refused(f"The branch was pushed. {said}", status) from exc
+                prior = "The branch was pushed." if pushed else "The earlier push could not be confirmed."
+                raise Refused(f"{prior} {said}", status) from exc
             return 201, {**done, "repeated": False}
 
     def _github_allows(self, snap: Snapshot, key: str, asked: _Request) -> None:
@@ -999,7 +1008,7 @@ class Publisher:
                           "pushed; review it again", 409)  # fmt: skip
         return commit
 
-    def _push(self, snap: Snapshot, commit: str) -> None:
+    def _push(self, snap: Snapshot, commit: str, records: dict[str, dict], request_id: str, record: dict) -> None:
         """Exactly this commit to the branch of the same name. Never forced, and the hooks run."""
         try:
             done = self._run(snap.root, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "origin",
@@ -1010,16 +1019,24 @@ class Publisher:
             tip = self._remote_tip(snap)
         except Refused:
             tip = None
-        if tip == commit:
+        if tip == commit or (done is not None and done.returncode == 0):
+            record.update(stage="pushed", pushed=True, push_uncertain=False)
+            self._save(snap.root, records, request_id, record)
+            if tip != commit:
+                raise Refused("The branch was pushed, but origin does not show the pushed commit. "
+                              "Send the request again to continue", 502)
             return
+        if tip is None:
+            record["push_uncertain"] = True
+            self._save(snap.root, records, request_id, record)
+            raise Refused("Committed locally. Origin could not be read, so it may have been pushed. "
+                          "Send the request again to continue", 502)
         if done is None:
-            unknown = "origin could not be read, so it may have been pushed" if tip is None else "origin does not have it"
-            raise Refused(f"committed locally, but the push did not finish and {unknown}. Send the request again to continue", 502)
-        if done.returncode:
-            said = _printable(done.stderr.decode(errors="replace"), 400)
-            said = re.sub(r"(?:https?|ssh)://\S+|\S+@\S+:\S+", "<remote>", said)
-            raise Refused(f"committed locally, but the push failed: {said}. Send the request again to continue", 502)
-        raise Refused("The branch was pushed, but origin does not show the pushed commit. Send the request again to continue", 502)
+            raise Refused("committed locally, but the push did not finish and origin does not have it. "
+                          "Send the request again to continue", 502)
+        said = _printable(done.stderr.decode(errors="replace"), 400)
+        said = re.sub(r"(?:https?|ssh)://\S+|\S+@\S+:\S+", "<remote>", said)
+        raise Refused(f"committed locally, but the push failed: {said}. Send the request again to continue", 502)
 
     def _draft(self, snap: Snapshot, asked: _Request, key: str) -> tuple[int, str]:
         """Open the draft, or bring the branch's open draft up to what was confirmed."""

@@ -192,7 +192,7 @@ def test_files_that_must_not_be_touched_are_named_not_shown(tmp_path, work):
     outside.write_text("mine\n")
     (work / "linked.txt").symlink_to(outside)
     first = made.ask("touch everything")
-    for name in (".env", "build/out.txt", "linked.txt", str(outside), ".git/config", "key.pem"):
+    for name in (".env", ".envrc", "build/out.txt", "linked.txt", str(outside), ".git/config", "key.pem"):
         made.add({"type": "file-history-delta", "snapshotMessageId": first, "trackingPath": name,
                   "backup": {"backupFileName": None, "version": 1}})
     (work / ".env").write_text("TOKEN=hunter2\n")
@@ -200,7 +200,7 @@ def test_files_that_must_not_be_touched_are_named_not_shown(tmp_path, work):
     diff = history.changes(work)[first]
     assert "hunter2" not in diff and "mine" not in diff and "outside the checkout" in diff
     found = history.targets(work, first)
-    assert found.files == {} and set(found.skipped) == {".env", "build/out.txt", "linked.txt", str(outside), ".git/config", "key.pem"}
+    assert found.files == {} and set(found.skipped) == {".env", ".envrc", "build/out.txt", "linked.txt", str(outside), ".git/config", "key.pem"}
 
 
 def test_a_lost_backup_makes_the_files_unrestorable(recorded):
