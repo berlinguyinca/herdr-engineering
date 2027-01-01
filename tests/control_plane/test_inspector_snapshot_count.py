@@ -1,11 +1,12 @@
 """The count that proves a snapshot complete: same answer as reading every row, served from the sequence index."""
 import asyncio
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
 from herdr_engineering.control_plane import inspector_snapshot as snap
+from herdr_engineering.control_plane.bridge import PostgresSource
+from herdr_engineering.control_plane.projection_replay import _stored_snapshot
 from tests.control_plane._private_pg import private_postgres
 from tests.control_plane.test_inspector_snapshot_postgres import FABRIC
 from tests.control_plane.test_inspector_snapshot_rebuild import INDEX_MIGRATION, MIGRATIONS
@@ -86,7 +87,33 @@ def test_a_failed_tick_names_the_error(tmp_path, caplog):
     assert "inspector snapshot failed: TimeoutError" in caplog.text
 
 
-def test_every_reader_of_the_count_uses_the_shared_query():
-    package = Path(snap.__file__).parent
-    for name in ("bridge.py", "projection_replay.py"):
-        assert "live_inspector_count" in (package / name).read_text(), name
+@pytest.mark.integration
+def test_an_unsettled_row_is_left_out_only_within_the_newest_slice(tmp_path):
+    """Older unsettled rows are counted on purpose: the count then differs and the rebuild comes before they settle."""
+    async def scenario(conn, now):
+        cutoff = now - timedelta(hours=1)
+        sql = snap.live_count_sql(settled_before="$2")
+        counts = [await conn.fetchval(sql, WATERMARK, cutoff)]
+        for name, below in (("inside", snap._UNSETTLED_SPAN_MS - 1), ("boundary", snap._UNSETTLED_SPAN_MS)):
+            await conn.execute(INSERT, name, WATERMARK - below, "inspector", "s1", now)
+            counts.append(await conn.fetchval(sql, WATERMARK, cutoff))
+        return counts
+
+    assert with_journal(tmp_path, scenario) == [3000, 3000, 3001]
+
+
+@pytest.mark.integration
+def test_both_restore_paths_accept_a_snapshot_over_blank_ids_and_refuse_a_wrong_count(tmp_path):
+    async def scenario(conn, now):
+        source = PostgresSource("postgresql://unused", inspector_snapshots=True)
+        accepted = []
+        for count in (3007, 3006):
+            await conn.execute(
+                "INSERT INTO inspector_snapshots (id, schema_version, fingerprint, watermark, event_count, body, created_at)"
+                " VALUES (1, 1, 'test', $1, $2, $3, now()) ON CONFLICT (id) DO UPDATE SET event_count = EXCLUDED.event_count",
+                WATERMARK, count, b"{}")
+            _, skipped_upto = await source._inspector_snapshot_row(conn)
+            accepted.append((skipped_upto, await _stored_snapshot(conn) is not None))
+        return accepted
+
+    assert with_journal(tmp_path, scenario) == [(WATERMARK, True), (None, False)]

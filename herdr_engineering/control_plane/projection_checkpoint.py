@@ -41,6 +41,8 @@ from .stream_policy import CORE_TYPES
 # v7 drops mission state: replay and checkpoints rebuild no mission stores and skip old mission rows.
 # v8 drops the same retired id from delivery, usage, handoff and event records; usage is bucketed by kind alone.
 PROJECTION_SCHEMA_VERSION = 8
+# NO_STATE_CHANGE: the count that accepts or refuses an inspector snapshot comes from the sequence index. Both restore
+# paths get the same number as before, and the count is never part of the restored state.
 # NO_STATE_CHANGE: activity and event history pick approved entity types when read. The journal and restored order are unchanged.
 # NO_STATE_CHANGE: handoff nodes show the room of their stored scope label when read. Stored labels and replay are unchanged.
 # NO_STATE_CHANGE: a resent review finding is matched to its stored receipt at admission. Stored rows and replay are unchanged.
