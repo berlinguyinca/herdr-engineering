@@ -63,7 +63,9 @@ A trusted server producer can call `decision_routes.submit_action` with the
 server, an out-of-class draft, a priced `ActionRequest` and a stable
 `source_ref`. Supply matching project and milestone IDs. Leave the draft's
 `proposed_class` unset. The service derives the name, one action, one literal
-target and the spending ceiling from the request. The actor and timestamp
+target and the spending ceiling from the request. The ceiling is the price of
+the action and at least 1.00 in its currency. The window is seven days and
+starts only when the policy owner approves the class. The actor and timestamp
 remain in private context. A retry must carry the same request.
 
 The list and voice confirmation expose the exact `class_proposal` terms.
