@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
@@ -17,8 +17,15 @@ import asyncpg
 from . import policy_classes as pc
 from .class_lifecycle import load_class
 from .console_storage import console_query, supports_console
-from .decision_inbox import DecisionDraft, DecisionInbox, EscalationReason, ItemKind
+from .decision_inbox import (
+    DecisionDraft,
+    DecisionInbox,
+    EscalationReason,
+    ItemKind,
+    default_schedule,
+)
 from .decision_routes import DecisionService, _snapshot
+from .launch_stop import COVERED, NOT_COVERED
 from .project_planning import TENANT
 from .redact import redact_text
 
@@ -107,13 +114,16 @@ class WatcherGate:
         self.notify = notify
 
     def _changed(self):
+        self._hint("watcher_status", "targets", "WatcherStatusChanged")
+
+    def _hint(self, entity_type: str, entity_id: str, event_type: str) -> None:
         if self.notify is not None:
             try:
                 self.notify(
                     {
-                        "entity_type": "watcher_status",
-                        "entity_id": "targets",
-                        "event_type": "WatcherStatusChanged",
+                        "entity_type": entity_type,
+                        "entity_id": entity_id,
+                        "event_type": event_type,
                         "sequence": 0,
                         "payload": {},
                     }
@@ -154,7 +164,33 @@ class WatcherGate:
                 stopped,
                 actor,
             )
-            return {"generation": generation, "stopped": stopped}
+            engaged = stopped and not state["stopped"]
+            if engaged:
+                await self._announce_stop(generation)
+        if engaged:
+            self._hint("decision_inbox", "pending", "DecisionInboxChanged")
+        return {"generation": generation, "stopped": stopped}
+
+    async def _announce_stop(self, generation: int) -> None:
+        """One urgent inbox item per engagement, committed with the switch itself."""
+        draft = DecisionDraft(
+            ItemKind.ESCALATION,
+            "Emergency STOP engaged",
+            "Watcher actions, scheduler execution claims and CI fix dispatch are refused "
+            "until the owner releases STOP.",
+            "fleet",
+            "emergency-stop",
+            context={"generation": generation},
+            escalation_reason=EscalationReason.EMERGENCY_STOP,
+            urgent=True,
+        )
+        # Store eligibility; the operator's urgency override is applied on every read.
+        item = DecisionInbox(replace(default_schedule(), urgency_override_enabled=True)).submit(
+            draft, at=await self.conn.fetchval("SELECT clock_timestamp()")
+        )
+        await DecisionService._insert(
+            self.conn, f"emergency_stop:{generation}", _snapshot(draft), item
+        )
 
     async def resume(self, decision_id: str, *, owner: str, generation: int) -> None:
         """Release one reviewed pause without resetting the run or spend ledgers."""
@@ -398,7 +434,7 @@ def can_view(handler, server):
 
 
 def route_stop(handler, server, parts):
-    """The switch controls only admission consumers. It never sends shell or scheduler commands."""
+    """The switch refuses new starts (launch_stop.COVERED). It never sends shell or scheduler commands."""
     resume = handler.command == "POST" and parts == ["resume"]
     report = handler.command == "GET" and parts in (["weekly"], ["status"])
     if (not resume and not report and parts != ["stop"]) or "?" in handler.path:
@@ -476,6 +512,8 @@ def route_stop(handler, server, parts):
         {
             **result,
             "scope": "watcher_admission",
+            "covered": list(COVERED),
+            "not_covered": list(NOT_COVERED),
             "release_configured": bool(server.watcher_stop_owner),
         }
     )
