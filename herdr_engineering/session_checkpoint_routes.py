@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from . import historical_snapshots as snapshots
 from .native_reports import review_changes
 from .native_review_records import enrich
 from .review_outcomes import Conflict, Outcome
@@ -29,7 +30,10 @@ class CheckpointRoutes:
     def __init__(self, gateway: Gateway, unanswered: type[Exception]) -> None:
         self.gateway, self.unanswered = gateway, unanswered  # what a Herdr call raises
         self.checkpoints = Checkpoints(
-            gateway.sessions, gateway.cfg.audit_log.parent / "session-checkpoints", gateway.env
+            gateway.sessions,
+            gateway.cfg.audit_log.parent / "session-checkpoints",
+            gateway.env,
+            file_snapshots=gateway.cfg.checkpoint_file_snapshots,
         )
 
     def add(self, router: web.UrlDispatcher) -> None:
@@ -38,7 +42,13 @@ class CheckpointRoutes:
         router.add_post("/v1/panes/{pane}/review/restore/{operation}/undo", self.undo)
 
     def features(self) -> tuple[str, ...]:
-        return ("restore_v1",) if self.gateway.cfg.checkpoint_restore else ()
+        if not self.gateway.cfg.checkpoint_restore:
+            return ()
+        return (
+            ("restore_v1", "file_snapshot_v1")
+            if self.gateway.cfg.checkpoint_file_snapshots
+            else ("restore_v1",)
+        )
 
     async def _scope(self, request: web.Request) -> Scope:
         """The pane as it is now."""
@@ -235,6 +245,11 @@ class CheckpointRoutes:
             )
         try:
             body = json.loads(raw)
+            if isinstance(body, dict) and body.get("mode") == snapshots.MODE:
+                if not self.gateway.cfg.checkpoint_file_snapshots:
+                    raise web.HTTPNotFound()
+                if body.pop("confirmed", None) is not True or not body.get("request_id"):
+                    raise ValueError
             if (
                 not isinstance(body, dict)
                 or not _BODY <= set(body) <= _BODY | _SCOPE | {"request_id"}
@@ -289,6 +304,10 @@ class CheckpointRoutes:
     async def undo(self, request: web.Request) -> web.Response:
         await self._guarded(request)
         identifier = request.match_info["operation"]
+        if self.gateway.cfg.checkpoint_file_snapshots and not request.headers.get(
+            "X-Herdr-Request-ID"
+        ):
+            raise web.HTTPBadRequest()
 
         async def work(scope: Scope) -> tuple[int, dict[str, Any]]:
             return 200, await self.checkpoints.undo(scope, identifier)

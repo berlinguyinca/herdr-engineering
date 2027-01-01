@@ -207,6 +207,7 @@ _KEYS = {
     "review_roots",
     "publish_roots",
     "checkpoint_restore",
+    "checkpoint_file_snapshots",
     "worktree_roots",
     "launch_profiles",
 }
@@ -245,6 +246,7 @@ class GatewayConfig:
     native_report: Path | None = None
     native_handover: bool = False
     review_records: Path | None = None
+    checkpoint_file_snapshots: bool = False
     checkpoint_restore: bool = False  # restore conversations to before a message
     review_roots: tuple[Path, ...] = ()
     publish_roots: tuple[Path, ...] = ()
@@ -357,12 +359,32 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     checkpoint_restore = raw.get("checkpoint_restore", False)
     if type(checkpoint_restore) is not bool or (checkpoint_restore and not roots):
         raise GatewayConfigError("checkpoint_restore must be a boolean and needs review_roots")
+    snapshots = raw.get("checkpoint_file_snapshots", False)
+    audit_log = (
+        Path(text["audit_log"]).expanduser()
+        if text["audit_log"]
+        else state_dir / "terminal-gateway.jsonl"
+    )
+    if type(snapshots) is not bool or (
+        snapshots
+        and (
+            not checkpoint_restore
+            or not audit_log.is_absolute()
+            or any(
+                audit_log.parent.resolve().is_relative_to(Path(root).resolve()) for root in roots
+            )
+        )
+    ):
+        raise GatewayConfigError(
+            "checkpoint_file_snapshots requires restore and storage outside reviewed checkouts"
+        )
     if text["ssh_host"] and (roots or report or launch_profiles or worktrees):
         raise GatewayConfigError("native reports and checkout review require a local gateway")
     return GatewayConfig(
         review_records=Path(records) if records else None,
         publish_roots=tuple(map(Path, publish)),
         checkpoint_restore=checkpoint_restore,
+        checkpoint_file_snapshots=snapshots,
         native_handover=native_handover,
         launch_profiles=launch_profiles,
         worktree_roots=tuple(map(Path, worktrees)),
@@ -376,9 +398,7 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         origins=_names(raw, "origins"),
         tls_cert=text["tls_cert"],
         tls_key=text["tls_key"],
-        audit_log=Path(text["audit_log"]).expanduser()
-        if text["audit_log"]
-        else state_dir / "terminal-gateway.jsonl",
+        audit_log=audit_log,
         max_streams=_number(raw, "max_streams", 32, 1, 256),
         recheck_seconds=_number(raw, "recheck_seconds", 30, 5, 300),
         herdr_bin=text["herdr_bin"] or "herdr",
