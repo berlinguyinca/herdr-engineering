@@ -43,6 +43,7 @@ from .stream_policy import CORE_TYPES
 # NO_STATE_CHANGE: STOP gates new claims at admission. Committed scheduler events replay unchanged.
 PROJECTION_SCHEMA_VERSION = 8
 # NO_STATE_CHANGE: activity and event history pick approved entity types when read. The journal and restored order are unchanged.
+# NO_STATE_CHANGE: launcher checks use a separate evidence table and never change journal replay.
 # NO_STATE_CHANGE: handoff nodes show the room of their stored scope label when read. Stored labels and replay are unchanged.
 # NO_STATE_CHANGE: a resent review finding is matched to its stored receipt at admission. Stored rows and replay are unchanged.
 # NO_STATE_CHANGE: the retired graph scope and node kind are refused on new events and gated at read time. Stored

@@ -278,7 +278,8 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
                      gate: GateLike, human_check: Callable[[str], str | None],
                      durability_now: Callable[[str], Durability],
                      live_kind: Callable[[str], PromptKind | None],
-                     live_harness: Callable[[str], str | None], limits: LimitGuard | None = None) -> RestartOutcome:
+                     live_harness: Callable[[str], str | None], limits: LimitGuard | None = None,
+                     stop: GateLike | None = None) -> RestartOutcome:
     """Validate (always) and audit. With `apply`, and every gate open, run the first rung of each pane's ladder.
     `live_kind` re-derives the pane's CURRENT kind from its live screen; a pane whose live kind is not the plan's kind
     (recovered, unreadable, or escalate-only such as a usage limit) gets nothing sent. `live_harness` re-reads the
@@ -292,7 +293,7 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
     why = None
     if not policy.restart.allow_apply:
         why = "refused: policy restart.allow_apply is false (set it true to let --apply restart anything)"
-    elif (stopped := gate.refusal()) is not None:
+    elif (stopped := gate.refusal() or (stop.refusal() if stop else None)) is not None:
         why = f"refused: {stopped}"
     if why:
         audit.record_event("restart_refused", reason=why)
@@ -348,6 +349,10 @@ def run_restart_plan(plan: RestartPlan, policy: Policy, sink: RestartSink, audit
             skipped.append((key, skip or "no action"))
             audit.record_event("restart_skipped", pane=key, reason=skip or "no action")
             continue
+        if stop is not None and (stopped := stop.refusal()) is not None:  # Emergency STOP, right before the send
+            why = f"refused before {key}: {stopped}"
+            audit.record_event("restart_refused", pane=key, reason=why)
+            return RestartOutcome(bool(actions), why, tuple(actions), tuple(skipped))
         try:
             _execute(sink, policy.restart, p, rung)
         except OSError as exc:

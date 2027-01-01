@@ -176,13 +176,16 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                  env: Mapping[str, str], ready: Callable[[], bool], attempts_made: int = 0, chain_id: str | None = None,
                  predecessor_id: str | None = None, context_pct: float | None = None, started: bool = False,
                  confirm_timeout_s: float = 25.0, call_margin_s: float = 60.0, retry_delay_s: float = 2.0,
-                 keep_source: bool = False, deadline_passed: bool = False, sleep: Callable[[float], None] = time.sleep) -> HandoffEvent | None:
+                 keep_source: bool = False, deadline_passed: bool = False, sleep: Callable[[float], None] = time.sleep,
+                 stopped: Callable[[], bool] | None = None) -> HandoffEvent | None:
     """Up to `cfg.max_attempts` takeovers (each preceded by a look at the record), with the source pane exiting at the end
     of the turn that requested the handoff. The returned event, `handoff.succeeded` (the successor is confirmed and the source
     pane has exited) or `handoff.stuck` (no successor: the source runs on untouched and the operator is notified), is appended
     to `log` exactly once, after `handoff.takeover_started`. `started`: the chain's `handoff.takeover_started` is already in
     the log. `ready` is asked right before every call to herdr-handoff, after the look at the record; when it says no, nothing
     is called and None is returned with no terminal event: the chain goes on waiting, and the next call starts over.
+    `stopped` (Emergency STOP) is asked right before every launch; when it says yes nothing is called and None is
+    returned in the same way, the source pane open and the chain waiting.
     `attempts_made`: the calls the log already counts for this chain; only the rest of `cfg.max_attempts` is made."""
     chain = chain_id or handoff_id
 
@@ -266,6 +269,8 @@ def run_takeover(ref: SessionRef, adapter: HarnessAdapter, handoff_id: str, cfg:
                     return succeeded(current, current.child_pane, kept=False)
                 return stuck(deadline_reason(current), current, current.child_pane)
             return stuck("source_dirty", view, view.child_pane)
+        if stopped is not None and stopped():  # the last thing before a successor can be launched
+            return None
         event("handoff.takeover_started", reason=ATTEMPT)  # counted in the log: a later call never exceeds `max_attempts`
         result = classify(handoff.takeover(store_root, handoff_id, parent_pane=ref.pane_id, worktree=worktree,
                                            exit_plan=exit_plan, allow_dirty=allow_dirty_source(

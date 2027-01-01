@@ -11,12 +11,15 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+from .stop_gate import StopGate
 
 SHA256 = re.compile(r"sha256:[a-f0-9]{64}\Z")
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
@@ -426,7 +429,8 @@ def attestation(host_id, artifact_digest, sandbox, limits, models, nonce, enforc
 
 def run_activation(client, runtime_id, host_id, nonce, claim_value, root, runtime_dir,
                    sandbox, worker, collab_base, egress_sock, enforcement, profile_hash,
-                   role_registry=None):
+                   role_registry=None, gate=None):
+    gate = gate or StopGate("assistant-runtime")
     claim_value = validate_claim(claim_value, host_id, nonce)
     if time.time() >= claim_value["lease_expires_at"]:
         raise RunnerError("claim lease expired")
@@ -446,6 +450,9 @@ def run_activation(client, runtime_id, host_id, nonce, claim_value, root, runtim
         client.report(runtime_id, {"claim_token": token, "attestation_nonce": nonce,
                       "status": "starting", "checkpoint": {
                           "sequence": sequence, "phase": "starting", "output_sha256": None}})
+        if held := gate.refusal():             # right before the worker: reported as failed, nothing started
+            print(f"assistant-pi-runner: runtime {runtime_id}: {held}", file=sys.stderr)
+            raise RunnerError(held)
         process = launch_worker(activation, env)
         deadline = min(time.time() + 30, claim_value["lease_expires_at"])
         while time.time() < deadline and process.poll() is None and not (activation / "ready").exists():
@@ -514,6 +521,13 @@ def stop_sandbox_unit(unit: str):
         raise RunnerError("sandbox scope did not stop")
 
 
+def claim_if_released(client, gate, runtime_id, host_id, nonce):
+    """``(claim, None)`` under a released STOP, else ``(None, why)`` and the runtime stays queued."""
+    if held := gate.refusal():
+        return None, held
+    return client.claim(runtime_id, host_id, nonce), None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="assistant-pi-runner")
     parser.add_argument("--operator-origin", required=True)
@@ -549,6 +563,7 @@ def main(argv=None):
     role_registry = load_role_registry(Path(args.role_registry)) if args.role_registry else {}
     sandbox = Path(args.sandbox).resolve(strict=True)
     client = OperatorClient(args.operator_origin)
+    said = None
     while True:
         nonce = secrets.token_urlsafe(24)
         enforcement = strict_preflight(sandbox, runtime_dir, Path(args.egress_sock), limits,
@@ -562,16 +577,23 @@ def main(argv=None):
             candidate = next((x for x in queued if x.get("host_id") == args.host_id), None)
             if candidate:
                 runtime_id = candidate.get("runtime_id")
-                claimed = client.claim(runtime_id, args.host_id, nonce)
-                try:
-                    run_activation(client, runtime_id, args.host_id, nonce, claimed,
-                                   Path(args.activation_root), runtime_dir, sandbox,
-                                   Path(args.worker), args.collab_base, Path(args.egress_sock),
-                                   proof["enforcement"], proof["profile_digest"], role_registry)
-                except RunnerError:
-                    if args.once:
-                        return 1
-                break
+                gate = StopGate("assistant-runtime")          # one activation is one unit of work
+                claimed, held = claim_if_released(client, gate, runtime_id, args.host_id, nonce)
+                if held is None:
+                    try:
+                        run_activation(client, runtime_id, args.host_id, nonce, claimed,
+                                       Path(args.activation_root), runtime_dir, sandbox,
+                                       Path(args.worker), args.collab_base, Path(args.egress_sock),
+                                       proof["enforcement"], proof["profile_digest"], role_registry, gate)
+                    except RunnerError:
+                        if args.once:
+                            return 1
+                    break
+                if held != said:                               # once per distinct reason, not every 5 s
+                    said = held
+                    print(f"assistant-pi-runner: runtime {runtime_id} left queued: {held}", file=sys.stderr)
+                if args.once:
+                    return 1
             if args.once:
                 return 0
             time.sleep(5)

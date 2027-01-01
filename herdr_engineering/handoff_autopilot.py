@@ -50,6 +50,7 @@ except ImportError:  # pragma: no cover - Windows
 
 from .config import declared_keys, load_config
 from .errors import InvalidError
+from .stop_gate import StopGate
 
 #: The percent of the context window at which a session is considered nearly out of
 # context. The harness-neutral agent rule ("warn and recommend a fresh session past 50%")
@@ -123,6 +124,7 @@ TRIGGER_CODES = (
 )
 #: The decision code of an autopilot that stands down because the Herdr handoff controller owns the pane.
 CODE_HERDR_MANAGED = "herdr_controller_managed"
+CODE_STOP_GATE = "stop_gate"
 
 
 # ------------------------------------------------------------------- paths and policy
@@ -578,6 +580,10 @@ def decide(
             f"{underway['handoff_id']} is {underway['state']} for session "
             f"{session_id}; a handoff is already underway",
         )
+    # Last of all, and only when an instruction to launch a successor would really go out.
+    held = StopGate("handoff-autopilot").refusal()
+    if held is not None:
+        return Decision(False, CODE_STOP_GATE, held, percent=used, threshold=threshold, window=window)
     return Decision(
         True,
         "context_is_full",
@@ -1127,6 +1133,8 @@ def hook(
             with contextlib.suppress(Exception):  # the ledger note is visibility only; never fail the hook
                 record_skip(session_id=session_id, harness=harness, code=decision.code, reason=decision.reason, home=home)
         return out
+    if decision.code == CODE_STOP_GATE:  # say why; nothing is recorded, so a later boundary asks again
+        out["systemMessage"] = f"[herdr] automatic handoff held: {decision.reason}"
     if not decision.trigger:
         return out
     if event in CLAUDE_MODEL_REACHING_EVENTS:

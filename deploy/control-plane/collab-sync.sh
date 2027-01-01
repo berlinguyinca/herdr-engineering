@@ -197,6 +197,7 @@ certbot_dry_run() {   # proves the renewal path end to end against Let's Encrypt
 install_spawn_timer() {
   local u="$HOME/.config/systemd/user" d="$HOME/.local/share/herdr-engineering"
   install -m 0755 "$(dirname "$0")/collab-spawn.py" "$d/collab-spawn.py"
+  install -m 0644 "$(dirname "$0")/../../herdr_engineering/stop_gate.py" "$d/stop_gate.py"   # Emergency STOP
   install -m 0644 "$(dirname "$0")/collab-worker.sh" "$d/collab-worker.sh"
   install -m 0644 "$(dirname "$0")/collab-sandbox.sh" "$d/collab-sandbox.sh"
   install -m 0755 "$(dirname "$0")/collab-egress.py" "$d/collab-egress.py"

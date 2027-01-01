@@ -14,6 +14,8 @@ changes to a live deployment remain separate operator actions.
 ## Operator API
 
 An authenticated viewer or operator can read `GET /api/v1/watchers/stop`.
+A `stop_reader` key can call that route only, and gets `stopped` and
+`generation`; see [Host stop gate](management-console.md#host-stop-gate).
 An operator sends `{"stopped":true}` to `POST /api/v1/watchers/stop` to
 invalidate every outstanding watcher permission. A release requires the
 operator identified by `sections.control_plane.values.watcher_stop_owner`
