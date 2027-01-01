@@ -90,7 +90,7 @@ def stack(pg, root, tmp_path):
     only = ControlPlaneServer(ControlPlaneRepo(), host="127.0.0.1", port=0, collab=svc, allow_open=True,
                               public_port=0, public_host="127.0.0.1", collab_only=True, collab_require_https=True,
                               operator_port=port, operator_user=OPERATOR, operator_email=f"{OPERATOR}@example.org",
-                              operator_hosts=[HOST, f"127.0.0.1:{port}"])
+                              operator_hosts=[HOST, f"127.0.0.1:{port}", f"0.0.0.0:{port}"])
     only_thread = serve(only)
     blobs = FakeBlobs()
 

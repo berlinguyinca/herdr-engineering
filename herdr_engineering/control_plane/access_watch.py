@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 from ..collab_agents_client import AgentsError
-from ..collab_agents_client import _call as collab_call
+from ..collab_agents_client import configured_call as collab_call
 from .assistant import AssistantError
 
 log = logging.getLogger("herdr.control_plane.access_watch")

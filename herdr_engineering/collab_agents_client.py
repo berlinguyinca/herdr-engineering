@@ -50,8 +50,19 @@ def _check_url(base):
         raise AgentsError("--operator-url: plain http is only allowed to loopback (the answer carries a credential); use https")
 
 
+def configured_call(base, method, path, timeout=15.0, body=None):
+    """The dashboard's own calls to the listener it was started with (``--collab-operator-url``). That address is
+    deployment configuration, a private one on the same host in the shipped compose files, and the dashboard already
+    proxies /api/v1/collab to it over http, so the CLI's loopback rule for a typed ``--operator-url`` does not apply."""
+    return _request(base, method, path, timeout, body)
+
+
 def _call(base, method, path, timeout=15.0, body=None):
     _check_url(base)
+    return _request(base, method, path, timeout, body)
+
+
+def _request(base, method, path, timeout, body):
     req = urllib.request.Request(base.rstrip("/") + BASE + path, method=method,
                                  data=json.dumps(body or {}).encode() if method == "POST" else None,
                                  headers={"Content-Type": "application/json"} if method == "POST" else {})

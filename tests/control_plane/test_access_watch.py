@@ -113,3 +113,14 @@ def test_unreachable_collab_skips_the_tick(s):
     server = s.env.server
     server.collab_operator_url = "http://127.0.0.1:9"
     assert server.access_watch_tick() == 0
+
+
+def test_a_configured_listener_off_loopback_is_read(s):
+    """The deployed dashboard reaches the collab listener over http at the host's private address, which the CLI's
+    loopback rule refused: the Access page answered 502 and nobody was told that someone waits."""
+    server = s.env.server
+    server.assistant = AssistantService(config=assistant_config({"personal_assistant": {"enabled": True}}))
+    server.collab_operator_url = server.collab_operator_url.replace("127.0.0.1", "0.0.0.0")     # not a loopback literal
+    status, body = s.get("/api/v1/access")
+    assert status == 200 and [r["user_id"] for r in body["waiting"]] == ["bob"]
+    assert server.access_watch_tick(now=s.clock.t) == 1

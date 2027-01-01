@@ -15,7 +15,7 @@ from urllib.parse import quote, urlsplit
 
 from ..access_registry import AccessRegistry, AccessSnapshot, Verdict
 from ..collab_agents_client import AgentsError
-from ..collab_agents_client import _call as collab_call
+from ..collab_agents_client import configured_call as collab_call
 from .artifact_share_api import ShareHTTPError, _call, _share_body
 
 log = logging.getLogger("herdr.control_plane.access_api")

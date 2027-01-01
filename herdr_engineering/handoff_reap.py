@@ -103,6 +103,8 @@ def _json(text: str) -> Any:
 def _child_env(home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _ROOT_OVERRIDES}
     env["HOME"] = str(home)
+    # herdr-handoff starts `herdr` by name, and a systemd user unit's PATH has no ~/.local/bin, where both are installed.
+    env["PATH"] = os.pathsep.join([str(home / ".local" / "bin"), env.get("PATH") or os.defpath])
     return env
 
 
