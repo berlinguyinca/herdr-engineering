@@ -536,6 +536,15 @@ class Publisher:
                                   commits=list(snap.subjects))  # fmt: skip
         return out
 
+    def revision(self, cwd: Path, session: str) -> str | None:
+        """The revision ``review`` gives this checkout now; None where it keeps that of the read-only review."""
+        try:
+            snap = self.snapshot(cwd)
+            unfinished = self._unfinished(snap, session, self._records(snap.root))
+        except (Refused, OSError):
+            return None
+        return unfinished["revision"] if unfinished else snap.revision
+
     def publish(self, cwd: Path, session: str, body: object, *, busy: bool = False) -> tuple[int, dict[str, Any]]:
         asked = _parse(body, session)
         root = self._root(cwd)

@@ -51,8 +51,10 @@ class CheckpointRoutes:
 
     async def _revision(self, scope: Scope) -> str:
         """Of the checkout, the same one the review answered with."""
-        roots = self.gateway.cfg.review_roots
-        return (await asyncio.to_thread(review_changes, Path(scope.pane["cwd"]), roots, scope.key))["revision"]
+        cfg, cwd = self.gateway.cfg, Path(scope.pane["cwd"])
+        if cfg.publish_roots and (published := await asyncio.to_thread(self.gateway.publication.revision, cwd, scope.key)):
+            return published
+        return (await asyncio.to_thread(review_changes, cwd, cfg.review_roots, scope.key))["revision"]
 
     async def view(self, request: web.Request, root: Path, result: dict[str, Any]) -> dict[str, Any]:
         """``result`` of the review with this session's checkpoints, or why it has none."""

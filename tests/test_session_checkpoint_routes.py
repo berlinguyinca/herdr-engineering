@@ -218,6 +218,30 @@ def test_restore_opens_the_earlier_conversation_and_can_be_undone(host, work, tm
     assert ("changed", "session.restore", 201) in kinds and ("changed", "session.restore.undo", 200) in kinds
 
 
+def test_restore_works_where_the_checkout_may_be_published_too(host, work, tmp_path):  # noqa: F811
+    """Publishing gives the review a revision of its own; the app sends that one back to restore."""
+    herdr, binaries = host
+    program(binaries, "sleep 60")
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(work, "remote", "add", "origin", str(origin))
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+    git(work, "remote", "set-head", "origin", "main")
+    git(work, "checkout", "-q", "-b", "feat/beans")
+    setup = Setup(tmp_path, work, herdr)
+
+    async def scenario(client):
+        view = await setup.review(client)
+        assert "base" in view["publication"] and view["restore"]["available"]
+        (work / "untracked.txt").write_text("new\n")
+        stale = await setup.restore(client, view, setup.second)
+        assert stale.status == 409 and "checkout changed" in (await stale.json())["error"]
+        answer = await setup.restore(client, await setup.review(client), setup.second)
+        assert answer.status == 201, await answer.text()
+
+    drive(setup.gateway(publish_roots=(work,)), scenario)
+
+
 def test_restore_needs_review_roots(tmp_path):
     raw = {"bind": "100.64.0.8", "users": ["reader"], "checkpoint_restore": True}
     with pytest.raises(GatewayConfigError):
