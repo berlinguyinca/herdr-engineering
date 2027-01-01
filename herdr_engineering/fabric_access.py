@@ -60,26 +60,44 @@ class TailscaleWhois:
 
     def lookup(self, ip: str) -> Identity | None:
         """The peer's identity, or None when tailscaled does not know the address. Raises OSError if unreachable."""
+        status, body = self._get(sidecar_path(ip) if self.proxy else whois_path(ip))
+        if status == 404:
+            return None
+        if status != 200:
+            raise OSError(f"tailscaled whois returned {status}")
+        data = json.loads(body)
+        node, profile = data.get("Node") or {}, data.get("UserProfile") or {}
+        login = profile.get("LoginName")
+        return Identity(user=None if login in (None, "", "tagged-devices") else login.lower(),
+                        tags=tuple(sorted(node.get("Tags") or ())), node=(node.get("Name") or "").rstrip(".") or None)
+
+    def status(self) -> dict:
+        """This host and its peers, as ``tailscale status --json`` has them. Needs tailscaled itself."""
+        status, body = self._get("/localapi/v0/status")
+        if status != 200:
+            raise OSError(f"tailscaled status returned {status}")
+        return json.loads(body)
+
+    def self_ips(self) -> tuple[str, ...]:
+        """This host's own tailnet addresses. Needs tailscaled itself, not the whois sidecar."""
+        status, body = self._get("/localapi/v0/status?peers=false")
+        if status != 200:
+            raise OSError(f"tailscaled status returned {status}")
+        return tuple((json.loads(body).get("Self") or {}).get("TailscaleIPs") or ())
+
+    def _get(self, request_path: str) -> tuple[int, bytes]:
         last: Exception | None = None
         for path in self.sockets:
             try:
                 conn = _UnixHTTP(path, self.timeout)
-                conn.request("GET", sidecar_path(ip) if self.proxy else whois_path(ip), headers={"Host": "local-tailscaled.sock"})
+                conn.request("GET", request_path, headers={"Host": "local-tailscaled.sock"})
                 resp = conn.getresponse()
                 body = resp.read()
                 conn.close()
             except OSError as exc:
                 last = exc
                 continue
-            if resp.status == 404:
-                return None
-            if resp.status != 200:
-                raise OSError(f"tailscaled whois returned {resp.status}")
-            data = json.loads(body)
-            node, profile = data.get("Node") or {}, data.get("UserProfile") or {}
-            login = profile.get("LoginName")
-            return Identity(user=None if login in (None, "", "tagged-devices") else login.lower(),
-                            tags=tuple(sorted(node.get("Tags") or ())), node=(node.get("Name") or "").rstrip(".") or None)
+            return resp.status, body
         raise OSError(f"tailscaled LocalAPI unreachable: {last}")
 
 

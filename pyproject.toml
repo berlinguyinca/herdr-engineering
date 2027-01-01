@@ -14,6 +14,7 @@ dev = ["pytest>=8", "pytest-timeout>=2.3", "pytest-xdist==3.8.0", "execnet==2.1.
 ci-tools = ["uv==0.13.7"]   # test-only (uv.lock export check); installed by scripts/ci/unit-gates.sh, never by install.sh
 collab = ["PyJWT[crypto]==2.15.1", "cryptography==50.0.2"]
 review-gate = ["PyJWT[crypto]==2.15.1", "cryptography==50.0.2"]
+terminal-gateway = ["aiohttp==3.13.5"]   # herdr-eng terminal-gateway (ADR-0009)
 acme = ["certbot>=3", "certbot-dns-route53>=3", "boto3>=1.34"]   # publicly trusted fabric certificates (devfabric cert/dns)
 share = ["cryptography>=42"]   # lab-share session AEAD (share_session.py)
 federation = ["cryptography>=42"]   # Ed25519 request/export signing (ADR-0008 P2); imported lazily
@@ -75,6 +76,7 @@ herdr_engineering = ["*.mjs", "secrets_registry.yaml", "extension_data/*.ts", "s
                      "skill_data/ship/*.md", "skill_data/ship/adapters/*.md",
                      "skill_data/herdr-update/*.md", "skill_data/herdr-update/adapters/*.md",
                      "skill_data/herdr-sweep/*.md", "skill_data/herdr-sweep/adapters/*.md",
+                     "skill_data/device-sound/*.md", "skill_data/device-sound/adapters/*.md",
                      "control_plane/share_static/*.html", "control_plane/share_static/*.js",
                      "control_plane/share_static/*.css", "control_plane/share_static/fonts/*.woff2",
                      "control_plane/share_static/fonts/OFL.txt", "control_plane/share_static/vendor/pdfjs/*",

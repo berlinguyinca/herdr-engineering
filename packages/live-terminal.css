@@ -1,0 +1,20 @@
+/* Live terminal dialog (live-terminal.js). Always dark, whatever the dashboard theme: programs pick colours for a dark
+   terminal. The colours are declared here once; xterm.js reads them from the computed style. */
+.lt { --lt-bg: #14161b; --lt-bar: #1f232b; --lt-text: #e6e8ee; --lt-muted: #aab0bf; --lt-line: #3a404d; --lt-focus: #7cc4ff; --lt-typing: #ffb454;
+  position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; box-sizing: border-box; background: var(--lt-bg); color: var(--lt-text); }
+.lt[open] { display: flex; flex-direction: column; }
+.lt__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; background: var(--lt-bar); border-bottom: 1px solid var(--lt-line); }
+.lt--typing .lt__bar { border-bottom-color: var(--lt-typing); }
+.lt .lt__title { margin: 0; color: var(--lt-text); font-size: 0.9375rem; font-weight: 600; overflow-wrap: anywhere; }
+.lt .lt__status { flex: 1 1 14em; margin: 0; font-size: 0.8125rem; color: var(--lt-muted); overflow-wrap: anywhere; }
+.lt .lt__btn { min-height: 44px; min-width: 44px; padding: 0 12px; border: 1px solid var(--lt-line); border-radius: var(--radius-sm); background: transparent; color: var(--lt-text); font: inherit; font-size: 0.8125rem; cursor: pointer; box-shadow: none; }
+.lt .lt__btn:hover { background: var(--lt-line); }
+.lt .lt__btn[aria-pressed="true"] { background: var(--lt-typing); border-color: var(--lt-typing); color: var(--lt-bg); }
+.lt .lt__btn:focus-visible { outline: 2px solid var(--lt-focus); outline-offset: 2px; }
+.lt [hidden] { display: none !important; }
+.lt__screen { flex: 1 1 0; min-height: 0; overflow: auto; padding: 8px; }
+.lt__mount { width: 100%; height: 100%; }
+.lt--typing .lt__screen { touch-action: none; }
+.lt__screen:focus-within { outline: 1px solid var(--lt-line); outline-offset: -1px; }
+.lt__keys { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: var(--lt-bar); border-top: 1px solid var(--lt-line); }
+.lt__hint { margin: 0; font-size: 0.75rem; color: var(--lt-muted); }

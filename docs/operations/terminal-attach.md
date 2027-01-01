@@ -1,17 +1,43 @@
 # Terminal button: attach your terminal to an agent
 
 The operator browses the dashboard from any machine in the fabric, and an agent's HerdR
-server may run on another host (for example beast). A browser cannot open a terminal on the
-machine you are browsing from: the dashboard has no in-browser terminal and there is no
-URL-scheme handler. The server must also never spawn a terminal itself. So the **Terminal**
-button on an agent page only shows the exact command, and you run it in a terminal on your
-own machine.
+server may run on another host (for example beast). The **Terminal** button on an agent page
+does two things:
 
-## What the button shows
+- when the agent's host has a [terminal gateway](terminal-gateway.md) that the dashboard knows
+  about, it opens a **live terminal** in the page;
+- it always shows the exact command to run in a terminal on your own machine.
+
+The control plane never spawns a terminal itself, and a live terminal does not pass through it.
+
+## Live terminal
+
+Set up the gateway on the agent's host, then name it in the `control_plane` section of the fleet
+config and restart the control plane:
+
+```yaml
+terminal_gateways:
+  beast: "https://beast.tail1.ts.net:29990"   # host id: URL as the browser reaches it, nothing after the port
+```
+
+The gateway must list the dashboard's address in its own `origins`. A dashboard on https needs a
+gateway with a certificate (`tls_cert`, `tls_key`), because browsers refuse to mix the two.
+
+It opens **watch-only** and leaves the pane as it is. **Type** appears on devices the gateway lists
+in `control_nodes`. While you type, the pane has the size of your screen for everyone, so stop
+when you are done. If someone else is typing you are asked before you take over. On a small screen
+a wide pane scrolls sideways while you watch.
+
+While typing, Tab and Esc go to the terminal, the mouse wheel or a finger scrolls back, and
+**Ctrl+Alt+Q** stops typing. The key bar has Ctrl, Esc, Tab, the arrows and Ctrl+C for touch keyboards.
+Mouse clicks are not passed on. Pastes over 1 MiB are refused.
+
+## The command
 
 `POST /api/v1/sessions/<id>/terminal` builds the command from the session record the feed
 reported (`host_id`, `herdr_session`, `pane_id`, `terminal_id`). The request body is ignored:
-no client-supplied string ever reaches the command. Two forms are always returned:
+no client-supplied string ever reaches the command. The answer also names the host's gateway and the
+terminal id, for operators only. Two forms are always returned:
 
 | Where you are       | Command                                                                  |
 |---------------------|--------------------------------------------------------------------------|

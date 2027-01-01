@@ -216,9 +216,10 @@ def _parse_size(s: str) -> int:
 
 class HostSampler:
     def __init__(self, agent_lookup: Callable[[int], str | None] = lambda pid: None,
-                 agent_binaries=DEFAULT_AGENT_BINARIES) -> None:
+                 agent_binaries=DEFAULT_AGENT_BINARIES, *, use_sudo: bool = True) -> None:
         self._agent_lookup = agent_lookup
         self._agent_binaries = tuple(agent_binaries)
+        self._use_sudo = use_sudo  # for the GPU's use on a Mac; off where a remote request starts the reading
         self._prev_cpu: tuple[int, int] | None = None
         self._prev_net: tuple[float, int, int] | None = None
         self._probe_lock = threading.Lock()
@@ -259,6 +260,17 @@ class HostSampler:
             for g in out["gpus"]:  # unified memory: report system RAM use
                 g["vram_used_b"], g["vram_total_b"] = out["mem_used_b"], out["mem_total_b"]
         return out
+
+    def prime(self) -> None:
+        """Only the first of the two readings CPU and network rates need, so that the next ``sample()`` has them.
+
+        macOS takes its CPU figure from ``top`` in one go; only the network needs a reading before."""
+        steps = [self._mac_net] if platform.system() == "Darwin" else [self._linux_cpu, self._linux_net]
+        for step in steps:
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - as in sample(): the field is then omitted
+                pass
 
     # -- shared ----------------------------------------------------------
     def _cpu_delta(self, cur: tuple[int, int]) -> dict:
@@ -327,8 +339,11 @@ class HostSampler:
         if total <= 0:
             return None
         used = total - st.f_bfree * st.f_frsize
+        # A read-only image is as full as it was built: listed, it would look critical for
+        # good. "/" stays, as macOS seals the volume that stands for the main disk.
+        ro = path != "/" and bool(getattr(st, "f_flag", 0) & os.ST_RDONLY)
         return {"path": path, "pct": _pct(used, total), "used_b": used, "total_b": total,
-                "_dev": (self._st_dev(path), total)}
+                "_dev": (self._st_dev(path), total), "_ro": ro}
 
     def _st_dev(self, path: str):
         try:
@@ -352,7 +367,7 @@ class HostSampler:
         return {"disk": u["pct"]} if u else {}
 
     def _cap_mounts(self, mounts: list[dict]) -> dict:
-        mounts = [{k: v for k, v in m.items() if k != "_dev"}
+        mounts = [{k: v for k, v in m.items() if not k.startswith("_")}
                   for m in sorted(mounts, key=lambda m: m["path"])[:MAX_MOUNTS]]
         return {"mounts": mounts} if mounts else {}
 
@@ -368,7 +383,7 @@ class HostSampler:
         if platform.system() == "Darwin":
             txt = self._try(["system_profiler", "SPDisplaysDataType", "-json"])
             gpus = parse_apple_gpu(txt) if txt else []
-            if gpus and self._try(["sudo", "-n", "true"]) is not None:
+            if gpus and self._use_sudo and self._try(["sudo", "-n", "true"]) is not None:
                 pm = self._try(["sudo", "-n", "powermetrics", "--samplers", "gpu_power",
                                 "-n", "1", "-i", "200"])
                 m = re.search(r"GPU (?:HW )?active residency:\s+([\d.]+)%", pm or "")
@@ -453,7 +468,7 @@ class HostSampler:
                 u = self._usage(path)
             except OSError:
                 continue
-            if u:
+            if u and not u["_ro"]:
                 mounts.append(u)
         return self._cap_mounts(self._dedupe(mounts))
 
@@ -528,13 +543,20 @@ class HostSampler:
             if len(f) < 6 or not f[0].startswith("/dev/"):
                 continue
             path = " ".join(f[8:]) if len(f) >= 9 else f[-1]
+            # Apple's own helper volumes; of them only Data holds what the user stores.
+            if path == "/Volumes/Recovery" or (path.startswith("/System/Volumes/")
+                                               and path != "/System/Volumes/Data"):
+                continue
             try:
                 u = self._usage(path)
             except OSError:
                 continue
-            if u and not path.startswith(("/System/Volumes/VM", "/System/Volumes/Preboot",
-                                          "/System/Volumes/Update")):
+            if u and not u["_ro"]:
                 mounts.append(u)
+        # In one APFS container "/" and Data report the same size and use: "/" stands for both.
+        root = next((m["total_b"] for m in mounts if m["path"] == "/"), None)
+        mounts = [m for m in mounts
+                  if m["path"] != "/System/Volumes/Data" or m["total_b"] != root]
         return self._cap_mounts(self._dedupe(mounts))
 
 

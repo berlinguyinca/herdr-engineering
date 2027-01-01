@@ -42,9 +42,11 @@ API = re.compile(r"createElement\(\s*['\"`](iframe|frame|object|embed)|\.srcdoc\
 RICH_VIEW = "packages/artifact-rich-view.js"
 LIBRARY_FRAME = "packages/library-frame.js"
 SHARE_RICH = "herdr_engineering/control_plane/share_static/rich-toggle.js"
+XTERM = "packages/vendor/xterm/xterm.mjs"
 ALLOWED: dict[str, str] = {       # "relative/path" -> reason; a new entry needs a reason a reviewer can check
     SHARE_RICH: "share Rich view (opt-in, 2026-11-05): one iframe with an empty sandbox whose src is the bundled author page",
     LIBRARY_FRAME: "dashboard library item preview (2026-11-08): one iframe with an empty sandbox whose src can only be the library content route (pinned below)",
+    XTERM: "live terminal (2026-12-27): xterm.js posts a counter to its own window as a faster setTimeout; no frame is involved (pinned below)",
     RICH_VIEW: "report Rich view: one iframe with an empty sandbox, whose src can only be the rich route (pinned below)",
 }
 SCANNED_SUFFIXES = {".js", ".mjs", ".html", ".css"}
@@ -72,7 +74,9 @@ def test_the_scan_sees_the_files_it_is_supposed_to_see():
                      "herdr_engineering/control_plane/share_render.py",
                      "herdr_engineering/control_plane/intel_attachments.py"):
         assert expected in names, expected
-    assert not any("/vendor/" in n or "node_modules" in n or n.endswith(".test.js") for n in names)
+    # xterm.js is scanned like our own code; its one exception is the named file in ALLOWED
+    assert {n for n in names if "/vendor/" in n} == {XTERM, "packages/vendor/xterm/addon-fit.mjs", "packages/vendor/xterm/xterm.css"}
+    assert not any("node_modules" in n or n.endswith(".test.js") for n in names)
 
 
 def test_a_source_scan_finds_no_frame_markup_or_frame_apis():
@@ -99,6 +103,34 @@ def test_a_source_scan_finds_no_frame_markup_or_frame_apis():
 def test_the_allow_list_only_names_files_that_exist_and_give_a_reason():
     for rel, reason in ALLOWED.items():
         assert (ROOT / rel).is_file() and reason.strip(), rel
+
+
+def xterm_shape_problems(text: str) -> list[str]:
+    """Why ``text`` does more with frames or messages than the one self-addressed timer (empty list when it does not)."""
+    timer = re.compile(r'([\w$]+)\.addEventListener\("message",([\w$]+)=>\{if\(\2\.data&&\2\.data\.vscodeScheduleAsyncWork\)'
+                       r'.{0,300}?\1\.postMessage\(\{vscodeScheduleAsyncWork:[\w$]+\},"\*"\)', re.S)
+    problems = []
+    if len(timer.findall(text)) != 1 or len(re.findall(r"postMessage\(", text)) != 1:
+        problems.append("exactly one postMessage, to the window that listens for it")
+    if TAG.search(text) or re.search(r"createElement\(\s*['\"`](?:iframe|frame|object|embed)|srcdoc|contentWindow|contentDocument", text, re.I):
+        problems.append("no frame, plugin element or access to one")
+    return problems
+
+
+def test_xterm_only_posts_its_own_timer_message():
+    assert xterm_shape_problems((ROOT / XTERM).read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("old, new", [
+    ("Ve.postMessage({", "parent.postMessage({"),
+    ("Ve.postMessage({", "parent.postMessage(1,'*'),Ve.postMessage({"),
+    ("{vscodeScheduleAsyncWork:i}", "{vscodeScheduleAsyncWork:i,text:document.title}"),
+    ("Ve.postMessage({", "document.createElement('iframe'),Ve.postMessage({"),
+])
+def test_any_other_message_from_xterm_is_rejected(old, new):
+    text = (ROOT / XTERM).read_text(encoding="utf-8")
+    assert text.count(old) == 1, old
+    assert xterm_shape_problems(text.replace(old, new)), new
 
 
 def rich_view_shape_problems(text: str) -> list[str]:

@@ -328,7 +328,7 @@ class ControlPlaneServer:
                  operator_hosts=(), collab_operator_url=None, collab_dashboard_hosts=(),
                  policy_class_owner=None,
                  summary_config=None, summary_client=None, summary_report_config=None, usage_retention=None, lineage_key_scopes=None, history_retention_enabled=False,
-                 review_quorum=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
+                 review_quorum=None, terminal_gateways=None, system_graph: bool = False, evolution=None, learning=None, attention=None, ci_fix=None, github_pg_dsn=None, ci_log_tests=None, usage_prices=None, native_usage=None,
                  architecture_enabled=None, architecture_explain=None, architecture_options=None,
                  watcher_stop_owner=None,
                  request_workers=128, request_queue=256, single_operator=False, decision_schedule=None,
@@ -366,6 +366,7 @@ class ControlPlaneServer:
         # control_plane.usage.prices (validated by the caller; empty = no estimate).
         self.usage_prices = list(usage_prices or [])
         self.native_usage = native_usage
+        self.terminal_gateways = terminal_gateways or {}
         from .project_planning import PlanningBoard
         self.planning = PlanningBoard(repo, self.usage_prices)
         from .decision_routes import DecisionService
@@ -4639,7 +4640,8 @@ def _make_handler(server, public=False, operator=False, fabric=False):
                     return self._json({"error": "agent not found"}, 404)
                 try:
                     return self._json(attach_commands(s, hosts=r.list_hosts(),
-                                                      peer=self.client_address[0]))
+                                                      peer=self.client_address[0],
+                                                      gateways=server.terminal_gateways))
                 except AttachRefused as exc:
                     return self._json(exc.body, exc.status)
             if resource == "host" and len(parts) == 6 and parts[4] == "summary-reports" and parts[5] in {"claim", "result", "publish"}:

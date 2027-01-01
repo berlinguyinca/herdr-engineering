@@ -429,6 +429,13 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
         from .settings_cli import register
         register(sub)
 
+    if sub.wants("terminal-gateway"):
+        from .terminal_gateway_cli import register
+        register(sub)
+    if sub.wants("device"):
+        from .device_outbox import register
+        register(sub)
+
     # fleet ----------------------------------------------------------------
     p = sub.add_parser("fleet", help="one-command fleet onboarding + version sync")
     fsub = p.add_subparsers(dest="fleet_command", required=True)
@@ -5272,6 +5279,11 @@ def _cmd_cp_web(args) -> int:
         attention = attention_config(cp.get("attention"))
     except ValueError as exc:
         raise SystemExit(f"fleet config {exc}") from None
+    from .control_plane.terminal_attach import terminal_gateways_config
+    try:
+        terminal_gateways = terminal_gateways_config(cp.get("terminal_gateways"))
+    except ValueError as exc:
+        raise SystemExit(f"fleet config {exc}") from None
     from .control_plane.ci_fix import ci_fix_config
     try:
         ci_fix = ci_fix_config(cp.get("ci_fix"))
@@ -5502,6 +5514,7 @@ def _cmd_cp_web(args) -> int:
                              policy_class_owner=cp.get("policy_class_owner"),
                              history_retention_enabled=cp.get("history_retention_enabled") is True,
                              usage_retention=usage_retention, usage_prices=usage_prices, native_usage=native_usage, evolution=evolution, learning=learning, attention=attention,
+                             terminal_gateways=terminal_gateways,
                              ci_fix=ci_fix, github_pg_dsn=dsn, ci_log_tests=ci_log_tests,
                              public_port=args.collab_public_port,
                              public_host=args.collab_public_host,

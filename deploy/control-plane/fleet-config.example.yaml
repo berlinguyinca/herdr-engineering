@@ -43,6 +43,10 @@ sections:
       minio_user: "REDACTED"        # the object store's access key (what the web reads)
       minio_password: "REDACTED"
       rustfs_bucket: "REDACTED"
+      # OPTIONAL: live terminals on agent pages, one URL per host that runs `herdr-eng terminal-gateway serve`
+      # (docs/operations/terminal-attach.md). Without an entry the Terminal button only shows the attach command.
+      # terminal_gateways:
+      #   beast: "https://beast.example.ts.net:29990"
       ci_actions: false             # true lets operators retry/cancel CI pipelines
       # OPTIONAL: hosts that are meant to be off (benchmark boxes, powered-off machines). They raise no host_stale item and
       # are listed quietly as "Expected offline" on Attention. Host names or ids. Empty by default; REPLACE with your own.

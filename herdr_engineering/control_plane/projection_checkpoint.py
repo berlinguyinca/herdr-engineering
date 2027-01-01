@@ -92,6 +92,8 @@ PROJECTION_SCHEMA_VERSION = 8
 # NO_STATE_CHANGE: stream counters are derived from restored rows and never enter the capsule.
 # NO_STATE_CHANGE: hourly usage history lives in PostgreSQL. Retained raw events and capsule fields are unchanged.
 # NO_STATE_CHANGE: agent-pane registers a local CLI command only.
+# NO_STATE_CHANGE: terminal-gateway registers a local CLI command only.
+# NO_STATE_CHANGE: terminal_gateways is passed to the web server only; it is read when a terminal is opened.
 # NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.
 # NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
 # NO_STATE_CHANGE: optional resource expiry keeps stream keys opaque and the same checkpoint fields.
