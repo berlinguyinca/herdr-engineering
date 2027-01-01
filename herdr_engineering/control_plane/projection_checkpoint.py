@@ -44,6 +44,7 @@ PROJECTION_SCHEMA_VERSION = 8
 # NO_STATE_CHANGE: activity and event history pick approved entity types when read. The journal and restored order are unchanged.
 # NO_STATE_CHANGE: handoff nodes show the room of their stored scope label when read. Stored labels and replay are unchanged.
 # NO_STATE_CHANGE: a resent review finding is matched to its stored receipt at admission. Stored rows and replay are unchanged.
+# NO_STATE_CHANGE: checkpoint pruning keeps other releases' recent checkpoints. Capsules and replay are unchanged.
 # NO_STATE_CHANGE: the retired graph scope and node kind are refused on new events and gated at read time. Stored
 # events replay to the same labels, and the envelope id no longer stored for new lineage is one their labels never use.
 # NO_STATE_CHANGE: paired attempt counts read the admission ledger outside journal replay.
