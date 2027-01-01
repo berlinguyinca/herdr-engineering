@@ -180,8 +180,12 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `GET /v1/panes/{pane}/text` | `{text}`: the pane as plain text to copy from; the last 2000 lines with `control`, else what is on the screen |
 | `POST /v1/panes/{pane}/message` | `{text}`: text and Return for the agent in the pane, up to 64 KB; 409 while the agent waits for a decision |
 | `POST /v1/panes/{pane}/answer` | `{screen, keys}` or `{screen, text}`: keys, or a line and Return, for the question the pane shows; 409 if the screen has changed |
+| `GET /v1/panes/{pane}/review` | `control` only: the checkout of the pane's agent, see [review records](native-review-records.md); with `publish_roots` what publishing would take, with `checkpoint_restore` the messages to restore to, see below |
+| `POST /v1/panes/{pane}/review/publish` | `control` only: commit, push and open a draft pull request, see below |
 | `POST /v1/files?name=…` | body `application/octet-stream`, up to 25 MB; answers 201 `{path}` |
 | `GET /v1/panes/{pane}/conversation?limit=1..100` | the agent's conversation as text, see below |
+| `POST /v1/panes/{pane}/review/restore` | `{checkpoint_id, mode, revision}`: restore to before a message, see below |
+| `POST /v1/panes/{pane}/review/restore/{operation}/undo` | `{}`: put back the files a restore changed |
 | `GET /v1/tunnel/{port}` (WebSocket) | a TCP connection to that port on the loopback of the agents' computer, `control` only |
 | `GET /v1/events` (WebSocket) | sounds and texts agents want played on the device |
 | `POST /v1/workspaces` | `{from_pane, label, agent}` |
@@ -284,6 +288,173 @@ agent's own session record (claude, codex, pi, opencode): what a person wrote an
 calls and results, injected reminders and wrappers, or subagents. Up to 64 KB a message and 1 MB an answer; of a large record
 only the last 16 MB are read. Send `If-None-Match` with the `ETag` to get 304 when nothing changed. A shell, or an agent whose
 record Herdr does not name, gets 409.
+
+## Publish a draft pull request
+
+Off by default. It takes the review's checkout list and a second list of the ones that may be published:
+
+```yaml
+terminal_gateway:
+  review_roots: [/home/alice/code/garden]
+  publish_roots: [/home/alice/code/garden]   # each must also be in review_roots; not with ssh_host
+```
+
+The computer needs `git`, `gh` signed in (`gh auth status`, as the account that runs the gateway) and a `PATH` that finds
+both; the overview then lists `draft_pr_v1`. Naming a checkout here trusts it: its git hooks and git configuration run as
+you, as they do when you commit there yourself.
+
+**What is committed** is what `git add -A` would take: staged, unstaged and untracked files that are not ignored. A file
+staged and then edited again is committed as it is on disk. The review shows that, together with the commits the branch
+already has over `origin`'s default branch. Nothing is fetched: the comparison uses the `origin/HEAD` this checkout knows,
+and GitHub must confirm that what it is compared with is on its default branch. The review's `publication` is
+`{available, reason, base, files, commits}`, with `commits` as the whole commit messages (at most 200 commits) and `files`
+as `{path, state}` (`staged`, `unstaged`, `staged and unstaged`, `untracked`, `committed`). A state goes on with
+`, content not shown` (binary, Git LFS pointer, or a file that holds a private key) and `, and earlier versions` (a commit
+on the branch holds other content of that file, which is pushed too and not shown); `only in earlier commits` is a file
+that is pushed although it is gone or back to what it was. Content is read from git's objects, so `.gitattributes`
+(`-diff`, `binary`, textconv) hides nothing, and replace refs are ignored. A file left out of `changes` (binary, private
+key, looks like a secret) is named there with the reason; exactly that file is left out, not what a directory of the same
+name holds now. The suggested commit message, title and
+description are made from the branch and file names alone; no code is sent anywhere to write them. An open draft of the
+branch brings its own title and description, and its status, files and comments as `pull_request`. Reading a review writes
+git objects for uncommitted files into the checkout, but changes neither its index nor its files.
+
+An open draft's title and description are changed only where the text sent differs from the one the review offered, so
+edits made on GitHub stay. A changed field over text that changed on GitHub since the review answers 409; look at the
+review again. A description too long or unsafe to send back is offered as a one-line note; leaving the note keeps the text.
+
+The commit is made with a copy of the index, which the hooks see through `GIT_INDEX_FILE`. The real index is replaced only
+after the commit, under git's `index.lock`, and only if it still holds what it held. If another program holds the lock or
+staged something meanwhile, the index is left as it is: the commit is made, and `git status` then shows the difference.
+Continuing a publication that was stopped between the commit and the index brings the index up, if it still is as before.
+
+**Checked twice.** GitHub, `origin` and the draft's text are asked before the commit and again after the commit hooks,
+right before `git push`. A change made after that second look is not seen: the time left is that of the `pre-push` hook
+(up to 10 minutes; without one, the second or so of the push itself). Afterwards the pull request is read once more, and a
+failure then says that the branch was pushed. Likewise the branch and `HEAD` are looked at again right before
+`git commit`; a switch while its `pre-commit` or `commit-msg` hooks run still moves the commit to the other branch, where
+it stays, unpushed. Publishing is refused while another change is being made through the gateway (a restore among them);
+the gateway also refuses restore while publishing.
+
+**The request** is `{mode: "draft", branch, revision, commit_message, title, description}` with the header
+`X-Herdr-Session`, plus optionally `request_id` (a UUID), `confirmed: true` and the review's
+project ids. It answers 201 `{status: "draft", number, url, branch, commit, request_id, repeated}`. The revision covers
+the branch, the commit, every file's content, the base and the repository; anything that changed answers 409. Without
+`request_id` the content of the request is its id. The same id again answers 200 with the first result and does nothing;
+the same id with other content is refused.
+
+**If it stops half way** (a failed push or pull request), the review keeps showing the same revision and changes while the
+checkout stays as the attempt left it. Check the receipt before taking any further action.
+
+**Refused**, with the reason in the answer, in `publication.reason` and in the suggested description:
+
+- a detached HEAD, an unfinished merge, rebase, cherry-pick or bisect, conflicts, changed submodules or nested repositories;
+- the default branch, `main`, `master`, `trunk`, `develop`, `production`, `release*`, `gh-pages`, and whatever GitHub
+  protects (branch protection or rules that stop a push);
+- an `origin` that is not on GitHub, is a fork or archived, has another push address, or that this login cannot push to;
+  a branch set to push elsewhere; commits on the remote branch that the checkout lacks;
+- files that look like secrets by name (`.env`, keys, key stores, credentials) or content (private keys, common tokens,
+  also `.envrc`, and data files (`.yaml`, `.json`, `.env`, `.txt`, ..., or no extension) in a folder named `secrets` or
+  `.secrets`, but not code or `.example` files there; also inside binary files and local Git LFS files), in the changes or in any commit that would be pushed; also such a token
+  in a file name, the branch name, a commit message, or the message, title or description sent;
+- a shallow clone or a checkout with grafts; a base that GitHub does not have on its default branch; a commit object with
+  headers or bytes git does not show; a Git LFS file that is not here to be checked; more than 200 commits, or more than
+  30 MB of content to check;
+- `.herdr/pipeline.yaml` at `mode: on` (that repository publishes through `herdr-eng ship`, run it in the session), and
+  an `AGENTS.md` or `CLAUDE.md` that forbids pushing or pull requests or asks for `herdr-eng ship` or `merge-it`, in the
+  checkout or on the default branch. This reads sentences, not intent: `@` imports are not followed, and a rule worded
+  unusually can be missed or refuse wrongly. A rule about how to push ("never push without running the tests", "do not push
+  broken code", "never send push notifications") does not refuse. A symlink that leads out of the checkout is not read;
+- an open pull request of the branch that is ready for review, set to auto-merge or into another branch than the default;
+- another agent `working` in the same checkout, or a publication, restore or undo of it under way (they exclude each other);
+- nothing that differs from the default branch.
+
+The secret check is a filter for the usual mistakes, not a scanner. It does not see a secret that is encoded (base64,
+UTF-16, compressed, archived), split over lines, or of a kind it has no pattern for, and it does not refuse a secret that
+is already on the default branch. A file or commit name counts as a secret only for content the branch itself pushes, not for what a merge brought from the
+default branch. Also not covered: the content of binary files, of earlier versions of files and of Git
+LFS files is named but not shown (and the LFS hook uploads where `.lfsconfig` points); commit authors and signatures are
+not shown; characters that reorder text (bidirectional controls) can make a shown line read differently; hooks and git
+configuration, trusted as said above, can change what is pushed by running their own commands.
+
+Git hooks run for the commit and the push; if the
+commit they leave is not exactly what was reviewed, it stays local and is not pushed. Nothing is ever forced, merged or
+armed to merge, and the pull request is always a draft. The audit log has `session.publish` with the pane, branch,
+revision and request id, and the outcome's status, never the text. What was asked is kept in `publications/` beside the
+audit log.
+
+## Restore to before a message
+
+Off by default. It needs `"checkpoint_restore": true` and `"review_roots": ["/absolute/checkout", ...]` in the gateway's
+config, a gateway on the computer of the agents (no `ssh_host`), and a device in `control`. The overview then lists
+`restore_v1` beside `session_review_v1`. These are conversation checkpoints; they have nothing to do with backups or
+recovery of production data.
+
+| Agent | Conversation | Files | Per-message diffs |
+|---|---|---|---|
+| Claude Code | yes, by a new session file beside the original (checked with 2.1.358) | no, exclusive access unavailable | of its editing tools |
+| Codex | yes, by `codex app-server` `thread/fork` with `lastTurnId` (checked with 0.177.4) | no: Codex keeps no file backups | of its own edits |
+| pi, opencode, others | no | no | no |
+
+What each agent offers for going back to an earlier message (checked December 2026):
+
+- Claude Code 2.1.358: `--fork-session` copies a whole conversation. `--resume-session-at <message id>` is not in
+  `--help` and is ignored without `--print`; `--rewind-files` restores files only, also only with `--print`. In the TUI
+  there is `/rewind`. Anthropic's Agent SDK has `fork_session(up_to_message_id=...)`, which the gateway's transform
+  follows. The [session docs](https://code.claude.com/docs/en/sessions) call the record format internal and changing
+  between versions: run the two `-m integration` tests `tests/test_session_checkpoint_*_e2e.py` after an agent update.
+- Codex 0.177.4: `codex fork` and `codex resume` take no message; `codex app-server` has `thread/fork` with
+  `lastTurnId`, and `thread/revert`, which rewrites the thread and is not used here.
+- pi 1.10.0: `--fork` copies a whole session; `/fork` in the TUI and the RPC command `fork` (`entryId`) start one from
+  an earlier message. No command line option does. Its JSONL tree is documented. Not implemented.
+- opencode 1.18.23: `--fork` copies a whole session; its server API documents a fork at a message. Not implemented.
+
+Where restore is configured, `GET /v1/panes/{pane}/review` adds (else none of these keys):
+
+```json
+{"restore": {"available": true, "modes": ["conversation"], "note": "..."},
+ "checkpoints": [{"id": "<message>.<state>", "message": "what was typed", "diff": "diff --git a/x b/x ..."}],
+ "operations": [{"id": "24 hex", "at": 1798760000.0, "mode": "conversation", "status": "done", "undo_available": false}]}
+```
+
+or `{"restore": {"available": false, "reason": "..."}, "operations": [...]}`. `modes` without files comes with
+`files_reason`. At most the newest 200 messages are listed; a diff is cut at 60,000 characters and all of them at 1.2
+million. Checkpoints a `review_records` provider supplied stay when this gateway has none of its own; they cannot be
+restored here.
+
+`POST .../review/restore` takes `{"checkpoint_id", "mode": "conversation", "request_id": "<UUID>", "revision"}` (the
+app's `project_id`, `milestone_id` and `session_id` are checked when supplied) with `X-Herdr-Session: <session_key>`. It
+answers 201 `{"operation", "mode", "pane_id", "terminal_id", "tab_id", "workspace_id", "restored_files", "skipped_files",
+"overwritten_edits"}`, plus `warning` when the restore happened but its journal entry could not be written afterwards.
+The earlier conversation runs in a **new tab** of the same workspace (`claude --resume`, `codex resume`, or a fresh agent
+before the first message), with the agent's default permissions. The original pane, its record and the branch, index and
+stash of the checkout are not changed.
+The gateway refuses in-place file restore and undo because another editor can change a file
+between validation and replacement. The review explains this in `files_reason`. The gateway
+keeps earlier journal records and saved files intact for manual reconciliation. It also refuses
+a changed checkout, a different conversation, an active agent or a repeated restore.
+
+## Recovering an interrupted review action
+
+A gateway advertising `review_outcomes_v1` accepts a fresh UUID in the `request_id` field
+of a restore or publish request, or the `X-Herdr-Request-ID` header for undo.
+Keep the receipt until the operation is resolved. After interruption, read
+`GET /v1/panes/{pane}/review/outcomes/{request_id}` with the original `X-Herdr-Session`.
+This read requires control access and rejects browser origins. It never starts or resumes a write.
+
+The response echoes `request_id` and `session_key`. A known receipt includes `action`
+(`restore`, `publish` or `undo`). The `state` field is one of the following.
+
+- `completed` includes the original successful response in `result`.
+- `refused` includes an `error`. Inspect the checkout for any local changes before another attempt.
+- `pending` means the gateway reserved the request and may have performed work. Recheck later.
+- `unknown` means no receipt is available in this owner, checkout, pane and session.
+
+Never infer that an unknown or pending operation is safe to repeat. Inspect the checkout,
+gateway journal and remote if an interruption leaves a receipt unresolved. A pending UUID
+cannot start another write. An identical completed request replays its result without a write.
+Receipts are stored beside the audit log under `review-outcomes/` with private permissions.
+Request text is represented by a digest and is excluded from the lookup response.
 
 ## Know before you type
 

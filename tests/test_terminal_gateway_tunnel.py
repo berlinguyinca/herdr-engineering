@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import getpass
 import hashlib
@@ -263,7 +264,7 @@ def test_nothing_listening_is_said_before_the_upgrade(tmp_path, there):
     assert not (tmp_path / "audit.jsonl").exists() and not gateway.tunnels.open
 
 
-UPGRADE = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+UPGRADE = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode("ascii")}
 
 
 def test_only_control_devices_and_no_web_page_open_a_tunnel(tmp_path, monkeypatch):

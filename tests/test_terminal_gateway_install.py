@@ -53,7 +53,9 @@ def localapi(sock: str, *, tags: list[str] | None = None, login: str = "Alice@Ex
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path_factory, monkeypatch):
+    # The absolute LocalAPI socket name must fit macOS sockaddr_un, even for long test names.
+    tmp_path = tmp_path_factory.mktemp("g")
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in ("XDG_CONFIG_HOME", "HERDR_ENGINEERING_CONFIG", "HERDR_ENGINEERING_STATE"):
         monkeypatch.delenv(name, raising=False)
@@ -190,10 +192,10 @@ def test_a_terminal_gateway_section_in_the_live_config_is_not_merged(home, tailn
 
 @pytest.mark.parametrize("kw", [{"tags": ["tag:server"]}, {"login": ""}])
 def test_tagged_hosts_are_refused(home, kw):
-    srv = localapi("tagged.sock", **kw)
+    srv = localapi("t.sock", **kw)
     try:
         with pytest.raises(gwi.InstallError, match="tagged"):
-            install(home, "tagged.sock")
+            install(home, "t.sock")
     finally:
         srv.shutdown()
         srv.server_close()
@@ -286,9 +288,9 @@ def settings(home: Path, **section) -> Path:
 
 
 def test_a_config_file_serves_a_tagged_host(home):
-    srv = localapi("tagged.sock", tags=["tag:server"])
+    srv = localapi("t.sock", tags=["tag:server"])
     try:
-        out = install(home, None, config=settings(home, hosts=[NAME], tailscaled_socket=str(home / "tagged.sock")))
+        out = install(home, None, config=settings(home, hosts=[NAME], tailscaled_socket=str(home / "t.sock")))
     finally:
         srv.shutdown()
         srv.server_close()

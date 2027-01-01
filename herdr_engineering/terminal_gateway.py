@@ -58,6 +58,7 @@ import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,9 @@ from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
 from .native_review_records import enrich
 from .project_layout import Layout
+from .session_checkpoint_routes import CheckpointRoutes
+from .session_publication import Publisher
+from .session_publication import handle as handle_publication
 from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
 from .terminal_gateway_events import Events
 from .terminal_gateway_host import new_sampler, read_host
@@ -201,6 +205,8 @@ _KEYS = {
     "native_handover",
     "review_records",
     "review_roots",
+    "publish_roots",
+    "checkpoint_restore",
     "worktree_roots",
     "launch_profiles",
 }
@@ -239,7 +245,9 @@ class GatewayConfig:
     native_report: Path | None = None
     native_handover: bool = False
     review_records: Path | None = None
+    checkpoint_restore: bool = False  # restore conversations to before a message
     review_roots: tuple[Path, ...] = ()
+    publish_roots: tuple[Path, ...] = ()
 
     def lookup(self, ip: str) -> Identity | None:
         return tailscale_source(self.tailscaled_socket).lookup(ip)
@@ -321,6 +329,9 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         raise GatewayConfigError("review_roots must list absolute checkout paths")
     if report is not None and not (isinstance(report, str) and Path(report).is_absolute()):
         raise GatewayConfigError("native_report must be an absolute path")
+    publish = raw.get("publish_roots", [])
+    if not isinstance(publish, list) or any(r not in roots for r in publish):
+        raise GatewayConfigError("publish_roots must list checkouts that are in review_roots")
     records = raw.get("review_records")
     if records is not None and (
         not roots
@@ -343,10 +354,15 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     native_handover = raw.get("native_handover", False)
     if type(native_handover) is not bool or (native_handover and text["ssh_host"]):
         raise GatewayConfigError("native_handover must be a boolean and requires a local gateway")
+    checkpoint_restore = raw.get("checkpoint_restore", False)
+    if type(checkpoint_restore) is not bool or (checkpoint_restore and not roots):
+        raise GatewayConfigError("checkpoint_restore must be a boolean and needs review_roots")
     if text["ssh_host"] and (roots or report or launch_profiles or worktrees):
         raise GatewayConfigError("native reports and checkout review require a local gateway")
     return GatewayConfig(
         review_records=Path(records) if records else None,
+        publish_roots=tuple(map(Path, publish)),
+        checkpoint_restore=checkpoint_restore,
         native_handover=native_handover,
         launch_profiles=launch_profiles,
         worktree_roots=tuple(map(Path, worktrees)),
@@ -597,6 +613,7 @@ class Gateway:
             self.cfg.audit_log, **({"ssh_host": self.cfg.ssh_host} if self.cfg.ssh_host else {})
         )
         self.sessions = SessionReader(Path((self.env or os.environ).get("HOME") or Path.home()))
+        self.checkpoints = CheckpointRoutes(self, HerdrError)
         self._reading: asyncio.Task[dict[str, list]] | None = (
             None  # the overview being read, shared by whoever asks now
         )
@@ -617,6 +634,9 @@ class Gateway:
         self.events = Events(self)
         self.jobs = Jobs()
         self.requests = TypingRequests()
+        self.publication = Publisher(
+            self.cfg.publish_roots, self.cfg.audit_log.parent / "publications", env=self.env
+        )
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_INPUT_BYTES)
@@ -637,6 +657,8 @@ class Gateway:
         app.router.add_get("/v1/schedules", self._report)
         app.router.add_get("/v1/usage", self._report)
         app.router.add_get("/v1/panes/{pane}/review", self._review)
+        app.router.add_post("/v1/panes/{pane}/review/publish", partial(handle_publication, self))
+        self.checkpoints.add(app.router)
         app.router.add_get("/v1/panes/{pane}/text", self._text)
         app.router.add_post("/v1/panes/{pane}/message", self._message)
         app.router.add_post("/v1/panes/{pane}/answer", self._answer)
@@ -982,7 +1004,9 @@ class Gateway:
                 }:
                     features.append("worktree_v1:" + pane["pane_id"])
             if self.cfg.review_roots:
-                features.append("session_review_v1")
+                features.extend(("session_review_v1", "review_outcomes_v1"))
+                features.extend(self.publication.features())
+                features.extend(self.checkpoints.features())
             if self.cfg.native_report:
                 report = await asyncio.to_thread(
                     read_report, self.cfg.native_report, request["ident"].user
@@ -1257,12 +1281,14 @@ class Gateway:
             key = _session_key(current)
             if not key or not current.get("cwd"):
                 raise web.HTTPConflict()
+            busy = self.publication.busy(panes, current.get("pane_id"), current["cwd"])
             return (
                 key,
                 current["cwd"],
                 current.get("terminal_id"),
                 current.get("workspace_id"),
                 current.get("tab_id"),
+                busy,
             )
 
         try:
@@ -1274,10 +1300,22 @@ class Gateway:
                 (r for r in self.cfg.review_roots if Path(before[1]).resolve().is_relative_to(r)),
                 key=lambda r: len(r.parts),
             )
-            result = await asyncio.to_thread(
-                enrich, result, self.cfg.review_records, request["ident"].user, root
+            annotate = partial(
+                enrich, path=self.cfg.review_records, owner=request["ident"].user, root=root
             )
-            if before != await scope():
+            if self.cfg.publish_roots:
+                result = await asyncio.to_thread(
+                    self.publication.review,
+                    Path(before[1]),
+                    before[0],
+                    result,
+                    annotate,
+                    busy=before[5],
+                )
+            else:
+                result = await asyncio.to_thread(annotate, result)
+            result = await self.checkpoints.view(request, root, result)
+            if before[:5] != (await scope())[:5]:
                 raise web.HTTPConflict()
         except (ValueError, OSError, HerdrError, subprocess.SubprocessError):
             return web.json_response(

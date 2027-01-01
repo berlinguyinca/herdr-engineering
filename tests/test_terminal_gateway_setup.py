@@ -55,7 +55,9 @@ def tailnet_status(**change) -> dict:
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path_factory, monkeypatch):
+    # The absolute LocalAPI socket name must fit macOS sockaddr_un, even for long test names.
+    tmp_path = tmp_path_factory.mktemp("g")
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in ("XDG_CONFIG_HOME", "HERDR_ENGINEERING_CONFIG", "HERDR_ENGINEERING_STATE"):
         monkeypatch.delenv(name, raising=False)
