@@ -1,4 +1,5 @@
-"""An HTTP server that answers the Messages API with a fixed script, so the real Claude Code can be driven without an account.
+"""An HTTP server that answers the Messages and Responses APIs with a fixed script, so the real Claude Code and Codex can be
+driven without an account.
 
 ``WRITE <path> <word>`` in a prompt makes it call the Write tool; everything else is answered with ``Done.``
 """
@@ -67,9 +68,34 @@ def model_server() -> Iterator[tuple[str, list[dict[str, Any]]]]:
         await event("message_stop")
         return answer
 
+    async def responses(request: web.Request) -> web.StreamResponse:
+        """The same script for Codex, which edits with ``apply_patch`` through its shell tool."""
+        body = await request.json()
+        requests.append(body)
+        said = json.dumps([i for i in body["input"] if i.get("role") == "user"][-1])
+        found = re.search(r"WRITE (\S+?) (\w+)", said)
+        call = f"call_{found[2]}" if found else ""
+        done = any(i.get("type") == "function_call_output" and i.get("call_id") == call for i in body["input"])
+        item: dict[str, Any] = {"type": "message", "role": "assistant", "id": "msg_" + uuid.uuid4().hex,
+                                "content": [{"type": "output_text", "text": "Done."}]}
+        if found and not done:
+            patch = f"*** Begin Patch\n*** Add File: {found[1]}\n+{found[2]}\n*** End Patch\n"
+            item = {"type": "function_call", "id": "fc_" + uuid.uuid4().hex, "call_id": call, "name": "exec_command",
+                    "arguments": json.dumps({"cmd": f"apply_patch <<'EOF'\n{patch}EOF"})}
+        ident = "resp_" + uuid.uuid4().hex
+        answer = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await answer.prepare(request)
+        for data in ({"type": "response.created", "response": {"id": ident}},
+                     {"type": "response.output_item.done", "output_index": 0, "item": item},
+                     {"type": "response.completed", "response": {
+                         "id": ident, "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}}):
+            await answer.write(f"event: {data['type']}\ndata: {json.dumps(data)}\n\n".encode())
+        return answer
+
     loop = asyncio.new_event_loop()
     app = web.Application(client_max_size=50 * 1024 * 1024)
     app.router.add_post("/v1/messages", messages)
+    app.router.add_post("/v1/responses", responses)
     runner = web.AppRunner(app)
     loop.run_until_complete(runner.setup())
     site = web.TCPSite(runner, "127.0.0.1", 0)

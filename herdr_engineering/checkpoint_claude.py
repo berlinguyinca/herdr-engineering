@@ -56,6 +56,16 @@ class History:
     cwd: str | None = None
 
     @property
+    def recorded(self) -> bool:
+        """Whether Claude Code recorded file checkpoints for any message."""
+        return any(t.uuid in self.snapshots for t in self.turns)
+
+    def fork(self, message: str) -> tuple[str | None, tuple[str, ...]]:
+        """The new session's id, and how to open it."""
+        new = fork(self.path, self, message)
+        return new, ("--resume", new) if new else ()
+
+    @property
     def leaf(self) -> str:
         return self.entries[-1]["uuid"] if self.entries else ""
 

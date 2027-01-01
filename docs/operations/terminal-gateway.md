@@ -182,6 +182,9 @@ end within `recheck_seconds`. Stopping the gateway ends every open terminal.
 | `POST /v1/panes/{pane}/answer` | `{screen, keys}` or `{screen, text}`: keys, or a line and Return, for the question the pane shows; 409 if the screen has changed |
 | `POST /v1/files?name=…` | body `application/octet-stream`, up to 25 MB; answers 201 `{path}` |
 | `GET /v1/panes/{pane}/conversation?limit=1..100` | the agent's conversation as text, see below |
+| `GET /v1/panes/{pane}/review` | the checkout's tracked changes; with `checkpoint_restore`, also the messages to restore to, see below |
+| `POST /v1/panes/{pane}/review/restore` | `{checkpoint_id, mode, revision}`: restore to before a message, see below |
+| `POST /v1/panes/{pane}/review/restore/{operation}/undo` | `{}`: put back the files a restore changed |
 | `GET /v1/tunnel/{port}` (WebSocket) | a TCP connection to that port on the loopback of the agents' computer, `control` only |
 | `GET /v1/events` (WebSocket) | sounds and texts agents want played on the device |
 | `POST /v1/workspaces` | `{from_pane, label, agent}` |
@@ -284,6 +287,59 @@ agent's own session record (claude, codex, pi, opencode): what a person wrote an
 calls and results, injected reminders and wrappers, or subagents. Up to 64 KB a message and 1 MB an answer; of a large record
 only the last 16 MB are read. Send `If-None-Match` with the `ETag` to get 304 when nothing changed. A shell, or an agent whose
 record Herdr does not name, gets 409.
+
+## Restore to before a message
+
+Off by default. It needs `"checkpoint_restore": true` and `"review_roots": ["/absolute/checkout", ...]` in the gateway's
+config, a gateway on the computer of the agents (no `ssh_host`), and a device in `control`. The overview then lists
+`restore_v1` beside `session_review_v1`. These are conversation checkpoints; they have nothing to do with backups or
+recovery of production data.
+
+| Agent | Conversation | Files | Per-message diffs |
+|---|---|---|---|
+| Claude Code | yes, by a new session file beside the original (checked with 2.1.358) | yes, from Claude Code's own file checkpoints | of its editing tools |
+| Codex | yes, by `codex app-server` `thread/fork` with `lastTurnId` (checked with 0.177.4) | no: Codex keeps no file backups | of its own edits |
+| pi, opencode, others | no | no | no |
+
+`GET /v1/panes/{pane}/review` adds:
+
+```json
+{"restore": {"available": true, "modes": ["conversation", "conversation_and_files"], "note": "..."},
+ "checkpoints": [{"id": "<message>.<state>", "message": "what was typed", "diff": "diff --git a/x b/x ..."}],
+ "operations": [{"id": "24 hex", "at": 1798760000.0, "mode": "conversation", "status": "done", "undo_available": false}]}
+```
+
+or `{"restore": {"available": false, "reason": "..."}, "operations": [...]}`. `modes` without files comes with
+`files_reason`. At most the newest 200 messages are listed; a diff is cut at 60,000 characters and all of them at 1.2
+million. Checkpoints a `review_records` provider supplied stay when this gateway has none of its own; they cannot be
+restored here.
+
+`POST .../review/restore` takes `{"checkpoint_id", "mode": "conversation"|"conversation_and_files", "revision"}` (the
+app's `project_id`, `milestone_id` and `session_id` are accepted and ignored) with `X-Herdr-Session: <session_key>`. It
+answers 201 `{"operation", "mode", "pane_id", "terminal_id", "tab_id", "workspace_id", "restored_files", "skipped_files"}`.
+The earlier conversation runs in a **new tab** of the same workspace (`claude --resume`, `codex resume`, or a fresh agent
+before the first message), with the agent's default permissions. The original pane, its record and the branch, index and
+stash of the checkout are not changed. The original agent keeps running and does not know that files changed under it:
+do not go on in both.
+
+Refused with 409, and nothing changed: the checkout or conversation moved on since the review (`revision`,
+`checkpoint_id`), another session is in the pane, the agent is not idle, for files another agent works in the checkout,
+or the same restore was already done (the answer names that `operation`). 500 and 502 say whether the files are as before.
+400, 403 (watch-only) and 404 (not enabled) are as elsewhere.
+
+Files: only those Claude Code's editing tools changed since the message; what shell commands changed is neither shown nor
+restored. Never read or written, and named in the diff and in `skipped_files`: files outside the checkout, under `.git`,
+behind a symbolic link, ignored by the repository's ignore rules (a user's global ignore file is not consulted), over 5 MB,
+and names that suggest a secret (`.env*`, keys, `*secret*`, `*credential*`, `.npmrc`, ...), which includes some ordinary
+source files. A missing backup refuses the files mode as a whole. A deleted file that is created again gets default
+permissions. A conversation that was itself restored has no file checkpoints for its earlier messages.
+
+Before writing, the present content of every file concerned is saved, untracked ones too, under
+`session-checkpoints/<owner>/<operation>/saved/` beside the audit log (0700/0600). A write that fails, or an agent that
+does not start, puts the files back (the new tab stays open). `.../undo` puts back the files an operation changed, saving
+the present ones first, so it can be undone in turn; the restored conversation stays. An operation left at `applying`
+(the gateway was stopped half way) offers the same undo. Nothing here is removed automatically. The audit log has
+`session.restore` and `session.restore.undo` with pane, checkpoint or operation and mode, never contents.
 
 ## Know before you type
 

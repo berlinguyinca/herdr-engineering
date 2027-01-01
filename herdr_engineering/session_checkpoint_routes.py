@@ -24,7 +24,7 @@ _DISABLED = {"restore": {"available": False, "reason": "Restore is not enabled o
 class CheckpointRoutes:
     def __init__(self, gateway: Gateway, unanswered: type[Exception]) -> None:
         self.gateway, self.unanswered = gateway, unanswered  # what a Herdr call raises
-        self.checkpoints = Checkpoints(gateway.sessions, gateway.cfg.audit_log.parent / "session-checkpoints")
+        self.checkpoints = Checkpoints(gateway.sessions, gateway.cfg.audit_log.parent / "session-checkpoints", gateway.env)
 
     def add(self, router: web.UrlDispatcher) -> None:
         router.add_post("/v1/panes/{pane}/review/restore", self.restore)
@@ -121,7 +121,7 @@ class CheckpointRoutes:
                 made = await self.gateway._herdr("tab", "create", "--workspace", str(workspace), "--cwd", cwd, "--no-focus")
                 pane = made.get("root_pane") or {}
                 ids = {k: pane.get(k) for k in ("pane_id", "terminal_id", "tab_id", "workspace_id")}
-                return ids, await self.gateway._start_agent("claude", str(ids["pane_id"]), argv)
+                return ids, await self.gateway._start_agent(str(scope.pane["agent"]), str(ids["pane_id"]), argv)
 
             return 201, await self.checkpoints.restore(scope, body["checkpoint_id"], body["mode"], launch)
 

@@ -17,26 +17,30 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import checkpoint_claude as claude
+from . import checkpoint_codex as codex
 from . import checkpoint_files as files
-from .terminal_gateway_sessions import SessionReader, _dict
+from .terminal_gateway_sessions import _SESSION_ID, SessionReader, _dict
 
 log = logging.getLogger(__name__)
 
 MODES = ("conversation", "conversation_and_files")
 _OPERATION = re.compile(r"[0-9a-f]{24}")
+History = claude.History | codex.History
 UNSUPPORTED = {
-    "codex": "Restore is not implemented for Codex on this gateway.",
     "pi": "Restore is not implemented for pi on this gateway.",
     "opencode": "Restore is not implemented for opencode on this gateway.",
 }
-NOTE = ("Restoring opens a new tab with the earlier conversation; this one is kept. Only files Claude Code's editing tools "
-        "changed can be shown or restored, not changes made by shell commands.")
+KEPT = "Restoring opens a new tab with the earlier conversation; this one is kept."
+NOTES = {
+    "claude": f"{KEPT} Only files Claude Code's editing tools changed can be shown or restored, not changes made by shell commands.",
+    "codex": f"{KEPT} The diffs are of Codex's own edits, not of changes made by shell commands. {codex.NO_FILES}",
+}
 #: Opens a new tab in the pane's workspace and starts the agent: (folder, agent arguments) -> (ids of the new pane, problem).
 Launch = Callable[[str, tuple[str, ...]], Awaitable[tuple[dict[str, Any], str | None]]]
 
@@ -59,8 +63,8 @@ class Scope:
 
 
 class Checkpoints:
-    def __init__(self, reader: SessionReader, state: Path) -> None:
-        self.reader, self.state = reader, state
+    def __init__(self, reader: SessionReader, state: Path, env: Mapping[str, str] | None = None) -> None:
+        self.reader, self.state, self.env = reader, state, env  # env: of the programs started here
 
     # -- the journal ---------------------------------------------------------------------------------------------------
     def _folder(self, owner: str) -> Path:
@@ -94,16 +98,22 @@ class Checkpoints:
         return self._folder(scope.owner) / operation / "saved"
 
     # -- reading -------------------------------------------------------------------------------------------------------
-    def _history(self, scope: Scope) -> claude.History:
+    def _history(self, scope: Scope) -> History:
         agent = scope.pane.get("agent")
-        if agent != "claude":
+        if agent not in NOTES:
             raise files.Unrestorable(UNSUPPORTED.get(str(agent), "This agent has no conversation that can be restored."))
         session = _dict(scope.pane.get("agent_session"))
-        value = session.get("value")
-        path = self.reader._file("claude", session.get("kind"), value) if isinstance(value, str) else None
-        if path is None:
-            raise files.Unrestorable("Claude Code's record of this session is not in this user's store.")
-        history = claude.read(path)
+        kind, value = session.get("kind"), session.get("value")
+        history: History
+        if agent == "codex":
+            if kind != "id" or not isinstance(value, str) or not _SESSION_ID.fullmatch(value):
+                raise files.Unrestorable("Herdr does not know this Codex session's id.")
+            history = codex.read(value, self.env)
+        else:
+            path = self.reader._file("claude", kind, value) if isinstance(value, str) else None
+            if path is None:
+                raise files.Unrestorable("Claude Code's record of this session is not in this user's store.")
+            history = claude.read(path)
         if not history.turns:
             raise files.Unrestorable("This session has no messages yet.")
         cwd = Path(history.cwd or "")
@@ -111,7 +121,7 @@ class Checkpoints:
             raise files.Unrestorable("The session was started outside the approved checkout.")
         return history
 
-    def _state(self, scope: Scope, history: claude.History) -> str:
+    def _state(self, scope: Scope, history: History) -> str:
         done = sum(op["session_key"] == scope.key for op in self.operations(scope))
         return hashlib.sha256(json.dumps([history.leaf, done]).encode()).hexdigest()[:16]
 
@@ -128,10 +138,10 @@ class Checkpoints:
         except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
             log.warning("checkpoints could not be read: %s", type(exc).__name__)
             return {"restore": {"available": False, "reason": "The session record could not be read."}, "operations": operations}
-        recorded = any(t.uuid in history.snapshots for t in history.turns)
-        restore: dict[str, Any] = {"available": True, "modes": list(MODES if recorded else MODES[:1]), "note": NOTE}
+        agent, recorded = str(scope.pane["agent"]), history.recorded
+        restore: dict[str, Any] = {"available": True, "modes": list(MODES if recorded else MODES[:1]), "note": NOTES[agent]}
         if not recorded:
-            restore["files_reason"] = "Claude Code recorded no file checkpoints for this session."
+            restore["files_reason"] = codex.NO_FILES if agent == "codex" else "Claude Code recorded no file checkpoints for this session."
         return {"restore": restore, "operations": operations, "checkpoints": [
             {"id": f"{t.uuid}.{state}", "message": t.message.encode()[:4000].decode("utf-8", "ignore"), "diff": diffs[t.uuid]}
             for t in history.turns]}
@@ -156,7 +166,7 @@ class Checkpoints:
         if mode != "conversation":
             self._alone(scope)
 
-        def prepare() -> tuple[claude.History, str, claude.Targets | None]:
+        def prepare() -> tuple[History, str, claude.Targets | None]:
             history = self._history(scope)
             message, _, state = checkpoint.partition(".")
             if state != self._state(scope, history) or not any(t.uuid == message for t in history.turns):
@@ -167,7 +177,7 @@ class Checkpoints:
             history, message, targets = await asyncio.to_thread(prepare)
             operation = await asyncio.to_thread(self._new, scope, mode, checkpoint=checkpoint)
             try:
-                new = await asyncio.to_thread(claude.fork, history.path, history, message)
+                new, argv = await asyncio.to_thread(history.fork, message)
             except (files.Unrestorable, OSError):
                 await asyncio.to_thread(self._record, scope, {**operation, "status": "failed"})
                 raise
@@ -188,7 +198,7 @@ class Checkpoints:
                               operation=operation["id"]) from None
         problem = None
         try:
-            made, problem = await launch(str(history.cwd), ("--resume", new) if new else ())
+            made, problem = await launch(str(history.cwd), argv)
         except Exception as exc:  # noqa: BLE001 - whatever failed, the files must go back
             log.warning("restore could not start the agent: %s", type(exc).__name__)
             made, problem = {}, "no new tab could be opened"
@@ -227,7 +237,10 @@ class Checkpoints:
         def work() -> tuple[str, list[str]]:
             operation = self._new(scope, "undo", undoes=identifier)
             try:
-                changed = files.apply(scope.root, files.saved(self._saved(scope, identifier)), self._saved(scope, operation["id"]))
+                before = files.saved(self._saved(scope, identifier))
+                wrote = found.get("files", before)  # an interrupted one did not say: all of them
+                changed = files.apply(scope.root, {n: v for n, v in before.items() if n in wrote},
+                                      self._saved(scope, operation["id"]))
             except files.ApplyFailed as exc:
                 self._record(scope, {**operation, "status": "rolled_back" if exc.rolled_back else "failed"})
                 raise Refused(500, str(exc), operation=operation["id"]) from None

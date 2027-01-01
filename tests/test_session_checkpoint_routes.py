@@ -148,11 +148,11 @@ def test_a_watching_device_cannot_restore(host, work, tmp_path):  # noqa: F811
 
 
 def test_other_agents_say_why_they_cannot(host, work, tmp_path):  # noqa: F811
-    setup = Setup(tmp_path, work, host[0], agent="codex")
+    setup = Setup(tmp_path, work, host[0], agent="droid")  # Herdr keeps a reported session for it
 
     async def scenario(client):
         view = await setup.review(client)
-        assert view["restore"] == {"available": False, "reason": "Restore is not implemented for Codex on this gateway."}
+        assert view["restore"] == {"available": False, "reason": "This agent has no conversation that can be restored."}
         assert "checkpoints" not in view
 
     drive(setup.gateway(), scenario)
@@ -200,10 +200,11 @@ def test_restore_opens_the_earlier_conversation_and_can_be_undone(host, work, tm
         now = await setup.review(client)
         assert now["checkpoints"][0]["id"] != view["checkpoints"][0]["id"]
         assert now["operations"][0]["undo_available"]
+        (work / "a.txt").write_text("edited later\n")  # the restore did not change it, so undoing must not either
         undo = await client.post(f"/v1/panes/{setup.pane}/review/restore/{body['operation']}/undo", json={},
                                  headers={"X-Herdr-Session": view["session_key"]})
         assert undo.status == 200, await undo.text()
-        assert (work / "b.txt").read_text() == "two\n"
+        assert (work / "b.txt").read_text() == "two\n" and (work / "a.txt").read_text() == "edited later\n"
         missing = await client.post(f"/v1/panes/{setup.pane}/review/restore/{'0' * 24}/undo", json={},
                                     headers={"X-Herdr-Session": view["session_key"]})
         assert missing.status == 404
