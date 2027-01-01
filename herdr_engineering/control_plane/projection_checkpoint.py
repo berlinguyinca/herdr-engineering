@@ -40,6 +40,7 @@ from .stream_policy import CORE_TYPES
 # v6 retires the transient Pi snapshot cache. Raw private history stays private.
 # v7 drops mission state: replay and checkpoints rebuild no mission stores and skip old mission rows.
 # v8 drops the same retired id from delivery, usage, handoff and event records; usage is bucketed by kind alone.
+# NO_STATE_CHANGE: STOP gates new claims at admission. Committed scheduler events replay unchanged.
 PROJECTION_SCHEMA_VERSION = 8
 # NO_STATE_CHANGE: activity and event history pick approved entity types when read. The journal and restored order are unchanged.
 # NO_STATE_CHANGE: handoff nodes show the room of their stored scope label when read. Stored labels and replay are unchanged.
