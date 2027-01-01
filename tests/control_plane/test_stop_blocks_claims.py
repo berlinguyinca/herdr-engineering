@@ -377,3 +377,54 @@ def test_cli_reports_an_unreachable_control_plane_as_unknown(tmp_path):
 def test_a_refusal_crosses_a_process_boundary(error):
     copy = pickle.loads(pickle.dumps(error))
     assert type(copy) is type(error) and str(copy) == str(error)
+
+
+def _break_the_inbox(database, statement="RAISE EXCEPTION 'inbox unavailable'"):
+    """A real trigger that makes every decision inbox insert fail."""
+    _, conn, run = database
+    run(
+        conn.execute(f"""
+        CREATE FUNCTION break_inbox() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN {statement}; RETURN NEW; END $$;
+        CREATE TRIGGER break_inbox BEFORE INSERT ON console_decision
+        FOR EACH ROW EXECUTE FUNCTION break_inbox();
+    """)
+    )
+
+
+def test_stop_engages_without_its_inbox_item_and_a_repeat_makes_it_once(database, tmp_path):
+    _, conn, run = database
+    with control_plane(database) as server:
+        reservation, fix = committed_reservation(server), queued_fix(server)
+        _break_the_inbox(database)
+        engaged = cli(server, tmp_path, "stop")
+        assert engaged.returncode == 0, engaged.stderr
+        assert "Emergency STOP: ENGAGED" in engaged.stdout
+        assert "inbox item could not be made" in engaged.stdout
+        status, body = call(server, STOP_ROUTE, {"stopped": True})
+        assert status == 200 and body["stopped"] is True and body["announced"] is False
+        assert not claim_scheduler(server, reservation)[0]
+        assert not claim_ci(server, fix)[0]
+        nothing_claimed(server, database)
+        assert stop_items(database) == []
+
+        run(conn.execute("DROP TRIGGER break_inbox ON console_decision"))
+        for _ in range(2):  # each repeat bumps the generation; the engagement keeps one item
+            status, body = call(server, STOP_ROUTE, {"stopped": True})
+            assert status == 200 and "announced" not in body
+            assert len(stop_items(database)) == 1
+
+        release = {"stopped": False, "generation": body["generation"]}
+        assert call(server, STOP_ROUTE, release, key=OWNER)[0] == 200
+        assert "announced" not in call(server, STOP_ROUTE, {"stopped": True})[1]
+        assert len(stop_items(database)) == 2
+
+
+def test_a_connection_lost_while_engaging_is_not_reported_as_engaged(database, tmp_path):
+    with control_plane(database) as server:
+        _break_the_inbox(database, "PERFORM pg_terminate_backend(pg_backend_pid())")
+        result = cli(server, tmp_path, "stop")
+        assert result.returncode == 1 and "STOP state unknown" in result.stderr
+        assert "ENGAGED" not in result.stdout
+        status, body = call(server, STOP_ROUTE)
+        assert status == 200 and body["stopped"] is False

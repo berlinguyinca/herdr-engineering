@@ -93,6 +93,11 @@ def run(args) -> int:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return _fail(f"{unknown}: could not use {base}: {exc}")
     print(f"Emergency STOP: {'ENGAGED' if stopped else 'released'} (generation {generation})")
+    if state.get("announced") is False:
+        print(
+            "WARNING: STOP is engaged, but its inbox item could not be made. "
+            "Run `herdr-eng console stop` again to retry."
+        )
     covered, missing = state.get("covered"), state.get("not_covered")
     if not covered or not missing:
         print("Coverage: unknown (this control plane does not report it)")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,8 @@ from .decision_routes import DecisionService, _snapshot
 from .launch_stop import COVERED, NOT_COVERED
 from .project_planning import TENANT
 from .redact import redact_text
+
+log = logging.getLogger(__name__)
 
 # Settlement codes of attempts that lost their approval or their caller. They
 # consume the reservation but say nothing about the health of the target. An
@@ -164,15 +167,35 @@ class WatcherGate:
                 stopped,
                 actor,
             )
-            engaged = stopped and not state["stopped"]
-            if engaged:
-                await self._announce_stop(generation)
-        if engaged:
+            announced, created = await self._try_announce_stop() if stopped else (True, False)
+        if created:
             self._hint("decision_inbox", "pending", "DecisionInboxChanged")
-        return {"generation": generation, "stopped": stopped}
+        result = {"generation": generation, "stopped": stopped}
+        return result if announced else {**result, "announced": False}
 
-    async def _announce_stop(self, generation: int) -> None:
-        """One urgent inbox item per engagement, committed with the switch itself."""
+    async def _try_announce_stop(self) -> tuple[bool, bool]:
+        """(the engagement has its inbox item, this call made it). STOP wins over its notice."""
+        try:
+            async with self.conn.transaction():  # a savepoint: a failure leaves STOP engaged
+                await self.conn.execute("SET LOCAL lock_timeout='2s'")
+                return True, await self._announce_stop()
+        except Exception as exc:
+            # A lost connection also lands here; the outer COMMIT then fails and nothing is reported.
+            log.warning("Emergency STOP inbox item could not be made (%s)", type(exc).__name__)
+            return False, False
+
+    async def _announce_stop(self) -> bool:
+        """Make this engagement's one urgent inbox item, unless it already has it."""
+        # The engagement began at the first STOP after the last release; repeats only add rows.
+        generation = await self.conn.fetchval(
+            """SELECT min(generation) FROM watcher_stop_audit WHERE stopped AND generation >
+            coalesce((SELECT max(generation) FROM watcher_stop_audit WHERE NOT stopped),0)"""
+        )
+        source = f"emergency_stop:{generation}"
+        if await self.conn.fetchval(
+            "SELECT 1 FROM console_decision WHERE tenant_id=$1 AND source_ref=$2", TENANT, source
+        ):
+            return False
         draft = DecisionDraft(
             ItemKind.ESCALATION,
             "Emergency STOP engaged",
@@ -188,9 +211,8 @@ class WatcherGate:
         item = DecisionInbox(replace(default_schedule(), urgency_override_enabled=True)).submit(
             draft, at=await self.conn.fetchval("SELECT clock_timestamp()")
         )
-        await DecisionService._insert(
-            self.conn, f"emergency_stop:{generation}", _snapshot(draft), item
-        )
+        _, created = await DecisionService._insert(self.conn, source, _snapshot(draft), item)
+        return created
 
     async def resume(self, decision_id: str, *, owner: str, generation: int) -> None:
         """Release one reviewed pause without resetting the run or spend ledgers."""

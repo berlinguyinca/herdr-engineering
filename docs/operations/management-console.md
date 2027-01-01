@@ -131,8 +131,10 @@ launches; Pi rollout restarts and fleet-watch self-restarts; terminal gateway
 launches; autospec and AGAR Slurm launches; commands typed by hand.
 
 Each engagement adds one `emergency_stop` escalation to the decision inbox, in
-the same transaction as the switch. Repeating `stop` adds none. Resolving it
-does not release STOP. It is stored as urgent; as with every urgent item,
+the same transaction as the switch. If the item cannot be made, STOP is engaged
+anyway, the route answers `"announced": false` and `console stop` warns;
+repeating `stop` then makes the missing item. An engagement never gets a second
+one. Resolving it does not release STOP. It is stored as urgent; as with every urgent item,
 `decision_schedule.urgency_override_enabled` decides whether it is delivered
 ahead of the digest times.
 
