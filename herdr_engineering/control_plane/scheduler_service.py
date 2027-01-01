@@ -480,6 +480,7 @@ class SchedulerService:
             self.scheduler.restore(rows)
             self.scheduler.restored_request(row.get("request_snapshot"))
             self.scheduler.validate_execution_capacity(row["host_uid"])
+            self.repo.require_launch_allowed()
             row = dict(row, execution_claimed=True,
                        execution_claimed_at=datetime.now(UTC).isoformat())
             self.repo.save_scheduler_reservation(row)

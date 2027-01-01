@@ -45,7 +45,7 @@ in this revision. Unprefixed speech may be sent to a terminal as a message.
 | Inbox batch | Unavailable | Inspect the attention list for individual session questions. |
 | Fleet status | Unavailable | Say **Workbench agent status** for an agent summary. Inspect the Health board separately. |
 | Watcher report | Unavailable | Read the affected service's latest health check and logs. |
-| Emergency STOP | Unavailable | Use the owning service's documented pause controls and verify each target stopped. |
+| Emergency STOP | Unavailable | Run `herdr-eng console stop`, read what it does [not cover](#emergency-stop), and pause those targets separately. |
 | Approve as class | Unavailable | Review the individual request. A single approval creates no standing authority. |
 | Move milestone | Unavailable | Change the target date in the owning tracker and verify the recorded change. |
 
@@ -84,13 +84,59 @@ See [watcher admission and Emergency STOP](watcher-admission.md) for operator ac
 3. Watchers may use only a documented restart, reauthentication or requeue action
    for a configured target within an active class and run cap. They cannot grant
    themselves permission, widen the scope or reset a cap.
-4. Emergency STOP blocks admission and cancels cooperative operations running
-   through the supervisor. Unconnected launchers and detached processes can
-   still run. Pause them separately and confirm that each target stopped.
-   Only the owner may release the gate. A release cannot resume old operations.
+4. [Emergency STOP](#emergency-stop) blocks watcher admission, fabric
+   scheduler execution claims and automatic CI fix dispatch, and cancels
+   cooperative operations running through the watcher supervisor. Other
+   launchers and detached processes can still run. Pause them separately and
+   confirm that each target stopped. Only the owner may release the switch.
 5. Check the morning and evening exception batches for policy proposals,
    out-of-class actions, escalations and spending above a ceiling. Immediate
    notification is limited to enabled security and emergency overrides.
+
+## Emergency STOP
+
+```bash
+herdr-eng console status  --api-key-file ~/.config/herdr-engineering/operator.key
+herdr-eng console stop    --api-key-file ~/.config/herdr-engineering/operator.key
+herdr-eng console release --generation 3 --api-key-file ~/.config/herdr-engineering/owner.key
+```
+
+The commands use the control plane from `host.json`, or `--control-plane URL`.
+The key file must have mode 0600. A host's agent or ingest key cannot read or
+change the switch: `status` needs a viewer or operator key, `stop` an operator
+key, and `release` the key of `watcher_stop_owner` plus the generation that
+`status` showed. A failed command means the state is unknown, not released.
+
+While STOP is engaged, or while the server cannot read it, the server refuses:
+
+- watcher actions;
+- fabric scheduler execution claims (`/api/v1/scheduler/reservations/claim`
+  answers 409 and the reservation stays unclaimed);
+- automatic CI fix dispatch (`/api/v1/ci/fix/claim` returns no request, with the
+  reason, and the request stays queued).
+
+The check is part of the transaction that records the claim. A STOP call does
+not return while a claim is still committing, and no claim succeeds after it
+returns.
+
+**Jobs already claimed are not recalled.** A scheduler execution that holds its
+claim, and a CI fix runner with a claimed request, carry on. Cancel or stop them
+in their own controls. Running sessions are not killed. Release restarts nothing;
+a queued CI fix is handed out at the runner's next poll, and the queue timeout
+still counts the time spent stopped.
+
+**Not covered yet:** collab spawns, helpers, assistant runtimes and summary
+fixes; supervisor `dispatch`, `restart` and `run --apply`; handoff successor
+launches; Pi rollout restarts and fleet-watch self-restarts; terminal gateway
+launches; autospec and AGAR Slurm launches; commands typed by hand.
+
+Each engagement adds one `emergency_stop` escalation to the decision inbox, in
+the same transaction as the switch. If the item cannot be made, STOP is engaged
+anyway, the route answers `"announced": false` and `console stop` warns;
+repeating `stop` then makes the missing item. An engagement never gets a second
+one. Resolving it does not release STOP. It is stored as urgent; as with every urgent item,
+`decision_schedule.urgency_override_enabled` decides whether it is delivered
+ahead of the digest times.
 
 ## Policy class operations
 

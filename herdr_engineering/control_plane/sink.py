@@ -23,6 +23,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from typing import Any
 
+from . import launch_stop
 from .agent_identity import (
     AGENT_IDENTITY_LOCK,
     AgentIdentityConflict,
@@ -351,20 +352,14 @@ class DurableEventSink:
             normalized, _ = _rebuild_events([asdict(stored)])
             return next(iter(normalized.values()))[0]
     @contextmanager
-    def scheduler_admission(self):
-        """Serialize admission across control-plane processes in PostgreSQL."""
+    def _transaction(self):
+        """One transaction on the sink's connection, shared with writes made by this thread inside it."""
         with self._write_lock:
             self._ensure_store()
             conn = self._store._conn
             self._call(conn.execute("BEGIN"))
             try:
-                self._call(conn.execute("SELECT pg_advisory_xact_lock(724965310221)"))
-                rows = self._call(conn.fetch(
-                    f"SELECT DISTINCT ON (entity_id) payload FROM {self._events_table} "
-                    "WHERE entity_type='scheduler_reservation' "
-                    "ORDER BY entity_id, sequence DESC"))
-                yield [json.loads(row["payload"]) if isinstance(row["payload"], str)
-                       else dict(row["payload"]) for row in rows]
+                yield conn
                 self._call(conn.execute("COMMIT"))
             except BaseException as exc:
                 if self._store._conn is conn and not isinstance(exc, TimeoutError):
@@ -372,6 +367,35 @@ class DurableEventSink:
                     with contextlib.suppress(Exception):
                         self._call(conn.execute("ROLLBACK"))
                 raise
+
+    @contextmanager
+    def scheduler_admission(self):
+        """Serialize admission across control-plane processes in PostgreSQL."""
+        with self._transaction() as conn:
+            self._call(conn.execute("SELECT pg_advisory_xact_lock(724965310221)"))
+            rows = self._call(conn.fetch(
+                f"SELECT DISTINCT ON (entity_id) payload FROM {self._events_table} "
+                "WHERE entity_type='scheduler_reservation' "
+                "ORDER BY entity_id, sequence DESC"))
+            yield [json.loads(row["payload"]) if isinstance(row["payload"], str)
+                   else dict(row["payload"]) for row in rows]
+
+    def require_launch_allowed(self) -> None:
+        """Emergency STOP check for a claim; only inside ``scheduler_admission`` or ``launch_claim``."""
+        try:
+            self._call(launch_stop.require_launch_allowed(self._store._conn))
+        except launch_stop.LaunchStopped:
+            raise
+        except Exception as exc:
+            self._note_failure(exc, "Emergency STOP check")
+            raise launch_stop.StopStateUnreadable from exc
+
+    @contextmanager
+    def launch_claim(self):
+        """A transaction that refuses during Emergency STOP and holds STOP off until it commits."""
+        with self._transaction():
+            self.require_launch_allowed()
+            yield
 
     def scheduler_leases(self):
         """Read latest lease state while the caller holds the admission lock."""
