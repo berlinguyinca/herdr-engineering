@@ -22,7 +22,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -36,7 +36,7 @@ from .terminal_gateway_sessions import _session_key
 
 GIT_SECONDS = 20
 HOOK_SECONDS = 600  # a commit or a push, with the repository's hooks
-GH_READ_SECONDS = 8  # the app waits 10 s for a review
+GH_READ_SECONDS = 8  # per call; a review makes two rounds of calls, and the app waits 180 s for it
 GH_WRITE_SECONDS = 60
 MAX_DIFF_BYTES = 1_000_000
 MAX_DIRTY_FILES = 500
@@ -64,10 +64,14 @@ _PROTECTED_NAME = re.compile(r"(?i)^(?:main|master|trunk|develop|production|prod
 _PROTECTING_RULES = {"pull_request", "update", "required_status_checks", "merge_queue", "required_deployments", "workflows"}
 
 _SECRET_NAME = re.compile(
-    r"(?i)^(?:\.env(?!\.(?:example|sample|template|dist)$)(?:\..+)?|.+\.env|.+\.(?:pem|key|p12|p8|pfx|jks|keystore|ppk|kdbx|tfstate)|"
-    r"id_(?:rsa|dsa|ecdsa|ed25519)|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|kubeconfig|"
-    r"(?:credentials|secrets?)(?:\.(?:json|ya?ml|toml|ini|env|txt))?|.*service[-_]?account.*\.json)$"
+    r"(?is)(?:\.env(?!\.(?:example|sample|template|dist)$)(?:\..+)?|.+\.env|.+\.(?:pem|key|p12|p8|pfx|jks|keystore|ppk|kdbx|tfstate)|"
+    r"id_(?:rsa|dsa|ecdsa|ed25519)|\.envrc|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|kubeconfig|"
+    r"(?:credentials|secrets?)(?:\.(?:json|ya?ml|toml|ini|env|txt))?)"
 )
+# In a folder named secrets only data counts: code about secrets lives in such folders too, and examples are meant to be seen.
+_DATA_FILE = re.compile(r"(?is)(?!.*\.(?:example|sample|template|dist)(?:\.|$))"
+                        r"(?:[^.]*|\.?.*\.(?:ya?ml|json|toml|ini|env|txt|conf|cfg|properties|xml|csv|tfvars|enc))")  # fmt: skip
+_SERVICE_ACCOUNT = re.compile(r"(?i)service[-_]?account")  # searched apart, so that the name pattern stays linear
 # A private key is its header with the lines of key material after it, so that another key under the same header is new.
 _SECRET_TEXT = re.compile(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
@@ -75,7 +79,12 @@ _SECRET_TEXT = re.compile(
     r"\bgithub_pat_[A-Za-z0-9_]{50,}|\bsk-ant-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{20,}|\bAIza[0-9A-Za-z_-]{35}\b"
 )
 _SECRET_BYTES = re.compile(_SECRET_TEXT.pattern.encode())
-_LFS = re.compile(rb"\Aversion https://git-lfs\.github\.com/spec/v1\n(?:.*\n)*?oid sha256:([0-9a-f]{64})\n")
+# A pointer as Git LFS writes it, the whole of a small file. Its hook also reads looser ones, so any object id a small
+# file with a version line names is searched too.
+_LFS = re.compile(rb"version https://git-lfs\.github\.com/spec/v1\n(?:ext-[0-9]-\w+ sha256:[0-9a-f]{64}\n)*"
+                  rb"oid sha256:[0-9a-f]{64}\nsize [0-9]+\n")  # fmt: skip
+_LFS_OID = re.compile(rb"oid sha256:([0-9a-f]{64})")
+_LFS_POINTER_BYTES = 1024
 _FILE_MODES = ("100644", "100755", "120000")
 _COMMIT_HEADERS = {b"tree", b"parent", b"author", b"committer", b"encoding", b"gpgsig", b"gpgsig-sha256", b"mergetag"}
 
@@ -90,13 +99,19 @@ _FORBIDS = re.compile(
 _FORBIDS_PLAINLY = re.compile(
     r"(?i)\bno push(?:ing|es)\b(?! notif)|\bpush(?:es|ing)?\b[^,]{0,20}\b(?:is|are) (?:forbidden|not allowed|prohibited|disabled)"
 )
-_OTHER_TARGET = re.compile(
-    r"(?i)^\s*(?:(?:[\w -]{0,40}?\s)??(?:directly )?(?:to|into|onto|on)\s+(?:the\s+|a\s+|an\s+)?[`*'\"]*(?:origin/)?"
+_OTHER_TARGET = re.compile(  # against what follows "push", without its leading blanks
+    r"(?i)(?:(?:[\w -]{0,40}?\s)??(?:directly )?(?:to|into|onto|on)\s+(?:the\s+|a\s+|an\s+)?[`*'\"]*(?:origin/)?"
     r"(?:main|master|trunk|default|protected|production|release|someone|other|another|upstream)"
     r"|(?:with )?[`*]*(?:--force|-f\b)"
     r"|(?:any |the )?[`*'\"]*(?:secret|credential|token|key|password|\.env|large|binar)"
-    r"|(?:without (?:being asked|asking|explicit|approval|permission)|unless (?:asked|the user|you are asked)|until (?:asked|the user)))"
+    r"|-?notif"
+    r"|(?:any |the |a |an )?(?:broken|red|failing|untested|unformatted|unlinted|unreviewed|unfinished|incomplete|"
+    r"half[- ]?(?:done|finished)|dirty|wip|debug|temporary|generated)\b"
+    r"|without\b|(?:before|if|when|while)\s[^.]{0,40}?\b(?:tests?|ci|checks?|build|lint\w*|pipeline)\b"
+    r"|(?:unless (?:asked|the user|you are asked)|until (?:asked|the user)))"
 )
+# A line that does not continue the one before: blank, or the start of a list item or heading.
+_NEW_LINE = re.compile(r"\s*(?:$|(?:[-*#]|\d+\.)(?:\s|$))")
 
 
 class Refused(Exception):
@@ -164,7 +179,7 @@ class _Request:
 
 
 def _printable(text: str, limit: int) -> str:
-    return "".join(c if c.isprintable() or c == "\n" else " " for c in text).strip()[-limit:]
+    return "".join(c if c.isprintable() or c == "\n" else " " for c in _redact(text)).strip()[-limit:]
 
 
 def _redact(text: str) -> str:
@@ -173,6 +188,16 @@ def _redact(text: str) -> str:
 
 def _found(data: bytes) -> Counter[bytes]:
     return Counter(match[0].strip() for match in _SECRET_BYTES.finditer(data))
+
+
+def _secret_path(path: str) -> bool:
+    *folders, name = path.split("/")
+    return bool(
+        _SECRET_NAME.fullmatch(name)
+        or ({"secrets", ".secrets"} & {f.lower() for f in folders} and _DATA_FILE.fullmatch(name))
+        or (name.lower().endswith(".json") and _SERVICE_ACCOUNT.search(name))
+        or {".ssh", ".aws"} & set(folders)
+    )
 
 
 def _entries(raw: str) -> Iterator[tuple[str, str, str, str, str]]:
@@ -217,7 +242,9 @@ def _parse(body: object, session: str) -> _Request:
     for key, limit in (("branch", 255), ("revision", 128), ("commit_message", MAX_COMMIT_MESSAGE),
                        ("title", MAX_TITLE), ("description", MAX_DESCRIPTION)):  # fmt: skip
         value = body.get(key)
-        if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value.encode("utf-8", "replace")) > limit:
+        # A lone surrogate is no text: nothing could write it down.
+        if (not isinstance(value, str) or not value.strip() or "\x00" in value
+                or any("\ud800" <= c <= "\udfff" for c in value) or len(value.encode()) > limit):  # fmt: skip
             raise Refused(f"{key} is missing or too long", 400)
         values.append(value)
     branch, revision, message, title, description = values
@@ -247,7 +274,8 @@ class Publisher:
     def busy(self, panes: list, pane_id: str, cwd: str) -> bool:
         """Whether another agent is at work in the same checkout; its changes would go along."""
         mine = Path(cwd).resolve()
-        root = max((r for r in self.roots if mine.is_relative_to(r)), key=lambda r: len(r.parts), default=None)
+        roots = (r.resolve() for r in self.roots)
+        root = max((r for r in roots if mine.is_relative_to(r)), key=lambda r: len(r.parts), default=None)
         return root is not None and any(
             isinstance(p, dict) and p.get("pane_id") != pane_id and p.get("agent") and p.get("agent_status") == "working"
             and isinstance(p.get("cwd"), str) and Path(p["cwd"]).resolve().is_relative_to(root)
@@ -381,10 +409,12 @@ class Publisher:
             at = end + size + 2
         return found
 
-    def _large_file(self, root: Path, path: str, oid: str) -> bytes:
+    def _large_file(self, root: Path, path: str, oid: str, *, needed: bool) -> bytes | None:
         """The file a Git LFS pointer stands for; its hook uploads it, so it is searched like the rest."""
         common = self._git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
         stored = Path(common, "lfs", "objects", oid[:2], oid[2:4], oid)
+        if not stored.is_file() and not needed:
+            return None
         if not stored.is_file() or stored.stat().st_size > MAX_SCAN_BYTES:
             raise Refused(f"{_redact(path)} is stored with Git LFS and cannot be checked for secrets here")
         return stored.read_bytes()
@@ -393,8 +423,15 @@ class Publisher:
         out = self._git(root, "ls-tree", "-r", "-z", "--full-tree", tree)
         return {path: meta.split()[2] for meta, _, path in (e.partition("\t") for e in out.split("\0") if e)}
 
+    def _published(self, root: Path, base: str, parents: set[str]) -> tuple[set[str], set[str]]:
+        """The content and the paths GitHub has already: of the base, and of what was merged from the default branch."""
+        trees = {base} | {p for p in parents if not self._run(root, "merge-base", "--is-ancestor", p, base).returncode}
+        listings = [self._listing(root, t) for t in trees]
+        return {o for listing in listings for o in listing.values()}, {p for listing in listings for p in listing}
+
     def _content(self, root: Path, base: str, head: str, tree: str) -> _Content:
-        commits = self._git(root, "rev-list", "--reverse", f"{base}..{head}").split()
+        graph = [line.split() for line in self._git(root, "rev-list", "--reverse", "--parents", f"{base}..{head}").splitlines()]
+        commits = [line[0] for line in graph]
         if len(commits) > MAX_COMMITS:
             raise Refused(f"too many commits to review ({len(commits)}); open this pull request yourself")
         raw = ("--no-renames", "--ignore-submodules=none", "--raw", "-z", "--no-abbrev")
@@ -402,7 +439,7 @@ class Publisher:
         history = list(_entries(self._git(root, "log", "--root", "--diff-merges=first-parent", "--no-show-signature", "--format=", *raw,
                                           f"{base}..{head}")))  # fmt: skip
         # What the base has is on GitHub already (the review and the publication confirm that), so it is not pushed.
-        published = set(self._listing(root, base).values())
+        published, public = self._published(root, base, {p for line in graph for p in line[1:]} - set(commits))
         final = self._listing(root, tree)
         added = [e for e in [*net, *history] if e[1] in _FILE_MODES and e[3] not in published]
 
@@ -416,20 +453,23 @@ class Publisher:
         blobs = self._contents(root, sorted(wanted | set(commits)))
 
         secrets: set[str] = set()
-        for _, new_mode, _, _, path in [*net, *history]:
-            named = _SECRET_NAME.match(path.rsplit("/", 1)[-1]) or {".ssh", ".aws"} & set(path.split("/")[:-1])
-            if new_mode != "000000" and (named or _SECRET_TEXT.search(path)):
+        for _, new_mode, _, new, path in [*net, *history]:
+            # A name counts where the branch pushes content under it; a token in a name also where only the name is new.
+            if new_mode != "000000" and ((new not in published and _secret_path(path))
+                                         or (path not in public and _SECRET_TEXT.search(path))):  # fmt: skip
                 secrets.add(path)
         unshown: dict[str, str] = {}
         for old_mode, _, old, new, path in added:
             data = blobs[new]
-            if pointer := _LFS.match(data):
-                data = self._large_file(root, path, pointer[1].decode())
-                unshown[path] = "lfs"
-                if _found(data):
-                    secrets.add(path)
-            elif _found(data) - _found(blobs[old] if old_mode in _FILE_MODES else b""):
+            if _found(data) - _found(blobs[old] if old_mode in _FILE_MODES else b""):
                 secrets.add(path)
+            if len(data) < _LFS_POINTER_BYTES and b"version " in data:
+                needed = _LFS.fullmatch(data) is not None
+                for oid in _LFS_OID.findall(data):
+                    if (stored := self._large_file(root, path, oid.decode(), needed=needed)) is not None:
+                        unshown[path] = "lfs"
+                        if _found(stored):
+                            secrets.add(path)
         paths = tuple(e[4] for e in net)
         for old_mode, new_mode, old, new, path in net:
             sides = [blobs[o] for mode, o in ((old_mode, old), (new_mode, new)) if mode in _FILE_MODES]
@@ -455,17 +495,27 @@ class Publisher:
             secrets=tuple(sorted(secrets)), secret_commits=tuple(secret_commits), messages=tuple(messages),
         )  # fmt: skip
 
+    def _without(self, root: Path, tree: str, paths: Sequence[str]) -> str:
+        """``tree`` without exactly these files. A pathspec would leave out what is under a directory of that name too."""
+        with tempfile.TemporaryDirectory(dir=self.state) as folder:
+            env = self._environment(GIT_INDEX_FILE=str(Path(folder) / "index"))
+            self._git(root, "read-tree", tree, env=env)
+            names = b"".join(os.fsencode(p) + b"\0" for p in paths)
+            if self._run(root, "update-index", "--force-remove", "-z", "--stdin", data=names, env=env).returncode:
+                raise Refused("the changes cannot be shown")
+            return self._git(root, "write-tree", env=env).strip()
+
     def _shown(self, root: Path, base: str, tree: str, content: _Content) -> str:
-        """base..tree as text. ``--text``, so that no attribute hides a file; what has no text is named instead."""
-        binary = [p for p, why in content.unshown.items() if why == "binary" and p not in content.secrets]
-        keys = [p for p, why in content.unshown.items() if why == "key" and p not in content.secrets]
-        left_out = [*content.secrets, *binary, *keys]
-        changes = self._diff(root, "--text", base, tree, "--", ".", *(f":(exclude,literal){p}" for p in left_out))
-        if binary:
-            changes += self._diff(root, base, tree, "--", *(f":(literal){p}" for p in binary))
-        for path in keys:
-            name = _printable(path, 500)
-            changes += f"diff --git a/{name} b/{name}\nContent not shown: the file holds a private key.\n"
+        """base..tree as text. ``--text``, so that no attribute hides a file; what is left out is named instead."""
+        why = {"binary": "it is binary", "key": "the file holds a private key"}
+        left_out = {p: why[kind] for p, kind in content.unshown.items() if kind in why}
+        left_out.update({p: "it looks like a secret" for p in content.secrets if p in content.paths})
+        if left_out:
+            base, tree = (self._without(root, t, list(left_out)) for t in (base, tree))
+        changes = self._diff(root, "--text", base, tree)
+        for path, reason in left_out.items():
+            name = " ".join(_printable(path, 500).split("\n"))  # no line of a name can pass for one of the diff
+            changes += f"diff --git a/{name} b/{name}\nContent not shown: {reason}.\n"
         if len(changes) > MAX_DIFF_BYTES:
             raise Refused("the changes are too large to review")
         return _redact(changes)
@@ -520,8 +570,10 @@ class Publisher:
         for name in [PIPELINE_FILE, ".claude/CLAUDE.md", ".agents/AGENTS.md", *names]:
             texts = []
             local = snap.root / name
-            if local.is_file():
-                texts.append(local.read_bytes()[:400_000].decode(errors="replace"))
+            # A link out of the checkout is not followed: a refusal would quote a file that is none of its business.
+            if local.is_file() and local.resolve().is_relative_to(snap.root):
+                with local.open("rb") as stream:
+                    texts.append(stream.read(400_000).decode(errors="replace"))
             if (there := self._run(snap.root, "show", f"{base_ref}:{name}")).returncode == 0:
                 texts.append(there.stdout[:400_000].decode(errors="replace"))
             for text in texts:
@@ -608,8 +660,9 @@ class Publisher:
                 return False  # not on GitHub yet; the rules below still apply to its name
             raise
 
-    def _remote_checks(self, snap: Snapshot) -> list[dict]:
-        """Ask origin and GitHub. Whatever cannot be answered refuses. Returns the branch's pull requests."""
+    def _remote_checks(self, snap: Snapshot, found: list[dict] | None = None) -> list[dict]:
+        """Ask origin and GitHub. Whatever cannot be answered refuses. Returns the branch's pull requests, and puts them
+        in ``found`` also where it refuses."""
         if not shutil.which(self.gh[0], path=self._environment().get("PATH")):
             raise Refused("GitHub cannot be asked: the gh command is not installed where the gateway runs")
         branch_path = quote(snap.branch, safe="/")
@@ -623,6 +676,8 @@ class Publisher:
                 based_f = pool.submit(self._on_default, snap)
                 repo, protected, rules, pulls, tip = (f.result() for f in (repo_f, protected_f, rules_f, pulls_f, tip_f))
                 based = based_f.result()
+            if found is not None:
+                found.extend(pulls)
             if repo.get("fork") is not False:
                 raise Refused("origin is a fork; open this pull request yourself")
             if repo.get("archived") or repo.get("disabled") or (repo.get("permissions") or {}).get("push") is not True:
@@ -771,7 +826,7 @@ class Publisher:
         reason, pulls = "", []
         try:
             self._local_checks(snap)
-            pulls = self._remote_checks(snap)
+            self._remote_checks(snap, pulls)
             self._open_pull(pulls, snap.default)
             if busy:
                 raise Refused("another agent is working in this checkout; its changes would be published with yours", 409)
@@ -819,32 +874,56 @@ class Publisher:
                 raise Refused("the checkout changed since this review; look at it again", 409)
             if asked.branch != snap.branch:
                 raise Refused("the checkout is on another branch than the reviewed one", 409)
-            self._local_checks(snap)
-            if busy:
-                raise Refused("another agent is working in this checkout; wait until it is done", 409)
-            key = f"{session}:{asked.revision}"
-            if pull := self._open_pull(self._remote_checks(snap), snap.default):
-                self._edits(root, key, asked, pull)  # refuses before anything is committed
-            record = {"fingerprint": asked.fingerprint, "session": session, "branch": snap.branch, "revision": asked.revision,
-                      "head": snap.head, "tree": snap.tree, "target": snap.target, "stage": "started", "commit": None,
-                      "message": self._cleaned(root, asked.message)}  # fmt: skip
-            if unfinished:
-                record.update(head=unfinished["head"], commit=unfinished.get("commit"))
-            self._save(root, records, asked.request_id, record)
+            pushed = bool(unfinished and unfinished.get("pushed"))
+            try:
+                self._local_checks(snap)
+                if busy:
+                    raise Refused("another agent is working in this checkout; wait until it is done", 409)
+                key = f"{session}:{asked.revision}"
+                self._github_allows(snap, key, asked)  # refuses before anything is committed
+                record = {"fingerprint": asked.fingerprint, "session": session, "branch": snap.branch,
+                          "revision": asked.revision, "head": snap.head, "tree": snap.tree, "target": snap.target,
+                          "stage": "started", "commit": None, "pushed": pushed,
+                          "message": self._cleaned(root, asked.message),
+                          "staged": hashlib.sha256(self._staged(root)).hexdigest()}  # fmt: skip
+                if unfinished:
+                    record.update({k: unfinished.get(k) for k in ("head", "commit", "staged")})
+                self._save(root, records, asked.request_id, record)
 
-            commit = self._commit(snap, asked, records, record)
-            record.update(stage="committed", commit=commit)
-            self._save(root, records, asked.request_id, record)
+                commit = self._commit(snap, asked, records, record)
+                record.update(stage="committed", commit=commit)
+                self._save(root, records, asked.request_id, record)
 
-            self._push(snap, commit)
-            record.update(stage="pushed")
-            self._save(root, records, asked.request_id, record)
+                try:  # again: the commit hooks may have run for minutes, and GitHub may say something else by now
+                    self._github_allows(replace(snap, head=commit), key, asked)
+                except Refused as exc:
+                    said = exc.reason if pushed else f"committed locally, but not pushed: {exc.reason}"
+                    raise Refused(said, exc.status) from exc
+                self._push(snap, commit)
+                pushed = True
+                record.update(stage="pushed", pushed=True)
+                self._save(root, records, asked.request_id, record)
 
-            number, url = self._draft(snap, asked, key)
-            done = {"status": "draft", "number": number, "url": url, "branch": snap.branch, "commit": commit,
-                    "request_id": asked.request_id}  # fmt: skip
-            self._save(root, records, asked.request_id, {**record, "stage": "done", "result": done})
+                number, url = self._draft(snap, asked, key)
+                done = {"status": "draft", "number": number, "url": url, "branch": snap.branch, "commit": commit,
+                        "request_id": asked.request_id}  # fmt: skip
+                self._save(root, records, asked.request_id, {**record, "stage": "done", "result": done})
+            except (Refused, OSError) as exc:
+                if not pushed:
+                    raise
+                said, status = (exc.reason, exc.status) if isinstance(exc, Refused) else ("the checkout could not be read", 502)
+                raise Refused(f"The branch was pushed. {said}", status) from exc
             return 201, {**done, "repeated": False}
+
+    def _github_allows(self, snap: Snapshot, key: str, asked: _Request) -> None:
+        if pull := self._open_pull(self._remote_checks(snap), snap.default):
+            self._edits(snap.root, key, asked, pull)
+
+    def _still_there(self, snap: Snapshot) -> None:
+        here = (self._ok(snap.root, "symbolic-ref", "-q", "HEAD"), self._ok(snap.root, "rev-parse", "HEAD"))
+        if here != (f"refs/heads/{snap.branch}", snap.head):
+            raise Refused("the checkout moved to another branch or commit while it was being checked; nothing was "
+                          "committed", 409)  # fmt: skip
 
     def _staged(self, root: Path) -> bytes:
         """What the real index holds, which a mere ``git status`` elsewhere does not change."""
@@ -876,12 +955,19 @@ class Publisher:
 
     def _commit(self, snap: Snapshot, asked: _Request, records: dict[str, dict], record: dict) -> str:
         """Commit with an index of its own, so that a commit that fails or is refused leaves nothing to put back."""
-        if self._git(snap.root, "rev-parse", "HEAD^{tree}").strip() == snap.tree:
-            return snap.head  # nothing left to commit
+        self._still_there(snap)
         before = self._staged(snap.root)
+        if self._git(snap.root, "rev-parse", "HEAD^{tree}").strip() == snap.tree:
+            # Nothing left to commit. A gateway stopped between the commit and the index leaves the index as it was.
+            if snap.head != record["head"] and hashlib.sha256(before).hexdigest() == record.get("staged"):
+                with self._index_copy(snap.root) as (copy, env):
+                    if self._add_all(snap.root, env) == snap.tree:
+                        self._adopt_index(snap.root, copy, before)
+            return snap.head
         with self._index_copy(snap.root) as (copy, env):
             if self._add_all(snap.root, env) != snap.tree:
                 raise Refused("the checkout changed while it was being committed; look at it again", 409)
+            self._still_there(snap)  # last thing before git writes to whatever HEAD is
             try:
                 done = self._run(snap.root, "commit", "-q", "--cleanup=whitespace", "-F", "-", data=asked.message.encode(),
                                  seconds=HOOK_SECONDS, env=env)  # fmt: skip
@@ -907,14 +993,25 @@ class Publisher:
 
     def _push(self, snap: Snapshot, commit: str) -> None:
         """Exactly this commit to the branch of the same name. Never forced, and the hooks run."""
-        done = self._run(snap.root, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "origin",
-                         f"{commit}:refs/heads/{snap.branch}", seconds=HOOK_SECONDS)  # fmt: skip
+        try:
+            done = self._run(snap.root, "push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "origin",
+                             f"{commit}:refs/heads/{snap.branch}", seconds=HOOK_SECONDS)  # fmt: skip
+        except Refused:
+            done = None  # ran out of time: origin may have taken it all the same
+        try:
+            tip = self._remote_tip(snap)
+        except Refused:
+            tip = None
+        if tip == commit:
+            return
+        if done is None:
+            unknown = "origin could not be read, so it may have been pushed" if tip is None else "origin does not have it"
+            raise Refused(f"committed locally, but the push did not finish and {unknown}. Send the request again to continue", 502)
         if done.returncode:
             said = _printable(done.stderr.decode(errors="replace"), 400)
             said = re.sub(r"(?:https?|ssh)://\S+|\S+@\S+:\S+", "<remote>", said)
             raise Refused(f"committed locally, but the push failed: {said}. Send the request again to continue", 502)
-        if self._remote_tip(snap) != commit:
-            raise Refused("committed, but origin does not show the pushed commit. Send the request again to continue", 502)
+        raise Refused("The branch was pushed, but origin does not show the pushed commit. Send the request again to continue", 502)
 
     def _draft(self, snap: Snapshot, asked: _Request, key: str) -> tuple[int, str]:
         """Open the draft, or bring the branch's open draft up to what was confirmed."""
@@ -930,11 +1027,11 @@ class Publisher:
                     "POST", f"repos/{snap.slug}/pulls", {**text, "head": snap.branch, "base": snap.default, "draft": True}
                 )
             if made.get("draft") is not True:
-                raise Refused("pushed, but GitHub did not answer with a draft pull request; look at GitHub", 502)
+                raise Refused("GitHub did not answer with a draft pull request; look at GitHub", 502)
             return int(made["number"]), str(made.get("html_url") or "")
         except (GhError, subprocess.TimeoutExpired, OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
             said = _printable(str(exc), 200)
-            raise Refused(f"pushed, but the draft pull request was not made: {said}. Send the request again to continue", 502) from exc
+            raise Refused(f"the draft pull request was not made: {said}. Send the request again to continue", 502) from exc
 
 
 async def handle(gateway: Any, request: web.Request) -> web.Response:
@@ -965,6 +1062,8 @@ async def handle(gateway: Any, request: web.Request) -> web.Response:
             if not key or not cwd or request.headers.get("X-Herdr-Session") != key:
                 raise Refused("the agent session changed; nothing was published", 409)
             busy = publisher.busy(panes, pane, cwd)
+            if gateway._changes.locked():  # a restore, among others, holds it
+                raise Refused("another change is being made on this computer; nothing was published. Try again", 409)
             ids = ("project_id", "milestone_id", "session_id")
             if any(k in body for k in ids):
 
@@ -984,7 +1083,7 @@ async def handle(gateway: Any, request: web.Request) -> web.Response:
         except OSError:
             return 502, {"error": "the checkout could not be read or written"}
 
-    facts = {"pane": pane, **{k: str(body.get(k))[:255] for k in ("branch", "revision", "request_id") if body.get(k)}}
+    facts = {"pane": pane, **{k: str(body.get(k))[:255].encode("utf-8", "replace").decode() for k in ("branch", "revision", "request_id") if body.get(k)}}
     return await gateway._recorded(request, "session.publish", facts, work)
 
 
@@ -998,7 +1097,7 @@ def _size(path: Path) -> int:
 def _pipeline(text: str) -> None:
     try:
         mode = parse_pipeline_config(text).mode
-    except PipelineConfigError:
+    except (PipelineConfigError, RecursionError):
         raise Refused(f"{PIPELINE_FILE} cannot be read, so how this repository publishes is not known") from None
     if mode is Mode.ON:
         raise Refused(f"{PIPELINE_FILE} is at mode on: this repository publishes through `herdr-eng ship` only. "
@@ -1006,17 +1105,21 @@ def _pipeline(text: str) -> None:
 
 
 def _written_rules(name: str, text: str) -> None:
-    joined = re.sub(r"\n(?!\s*(?:[-*#]|\d+\.)\s|\s*\n)", " ", text)  # a sentence may be wrapped over lines
-    for sentence in re.split(r"\n|;|(?<=[.!?])\s+", joined):
-        quoted = _printable(sentence, 160).strip("-*# ")
+    first, *rest = text.split("\n")  # a sentence may be wrapped over lines
+    joined = first + "".join(("\n" if _NEW_LINE.match(line) else " ") + line for line in rest)
+    for sentence in filter(None, re.split(r"\n|;|(?<=[.!?])\s+", joined)):
         if re.search(r"(?i)herdr-eng ship|merge-it", sentence) and "pipeline.yaml" not in sentence:
-            raise Refused(f"{name} asks for another way to publish: “{quoted}”")
+            raise Refused(f"{name} asks for another way to publish: “{_quoted(sentence)}”")
         forbidding = _FORBIDS_PLAINLY.search(sentence) is not None
         for match in _FORBIDS.finditer(sentence):
             other = "force" in (match.group("gap") or "").lower()  # "never force-push": nothing here forces
-            forbidding = forbidding or not (other or _OTHER_TARGET.match(match.group("rest")))
+            forbidding = forbidding or not (other or _OTHER_TARGET.match(match.group("rest").lstrip()))
         if forbidding:
-            raise Refused(f"{name} forbids publishing: “{quoted}”")
+            raise Refused(f"{name} forbids publishing: “{_quoted(sentence)}”")
+
+
+def _quoted(sentence: str) -> str:
+    return _printable(sentence, 160).strip("-*# ")
 
 
 def _unavailable(result: dict, reason: str) -> dict:
