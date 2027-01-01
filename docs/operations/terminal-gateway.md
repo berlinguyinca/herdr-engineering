@@ -386,7 +386,8 @@ restored here.
 
 `POST .../review/restore` takes `{"checkpoint_id", "mode": "conversation"|"conversation_and_files", "revision"}` (the
 app's `project_id`, `milestone_id` and `session_id` are accepted and ignored) with `X-Herdr-Session: <session_key>`. It
-answers 201 `{"operation", "mode", "pane_id", "terminal_id", "tab_id", "workspace_id", "restored_files", "skipped_files"}`.
+answers 201 `{"operation", "mode", "pane_id", "terminal_id", "tab_id", "workspace_id", "restored_files", "skipped_files",
+"overwritten_edits"}`, plus `warning` when the restore happened but its journal entry could not be written afterwards.
 The earlier conversation runs in a **new tab** of the same workspace (`claude --resume`, `codex resume`, or a fresh agent
 before the first message), with the agent's default permissions. The original pane, its record and the branch, index and
 stash of the checkout are not changed. The original agent keeps running and does not know that files changed under it:
@@ -394,22 +395,50 @@ do not go on in both.
 
 Refused with 409, and nothing changed: the checkout or conversation moved on since the review (`revision`,
 `checkpoint_id`), another session is in the pane, the agent is not idle, for files another agent works in the checkout,
-or the same restore was already done (the answer names that `operation`). 500 and 502 say whether the files are as before.
-400, 403 (watch-only) and 404 (not enabled) are as elsewhere.
+the same restore was already done (the answer names that `operation`), or an undo cannot read its saved copies. 500 and
+502 say whether the files are as before; once anything may have been written they name the `operation`, and
+`files_left` lists what was not put back. 400, 403 (watch-only, or a request with an `Origin` header, even a listed one:
+no web page restores or undoes) and 404 (not enabled) are as elsewhere.
 
-Files: only those Claude Code's editing tools changed since the message; what shell commands changed is neither shown nor
-restored. Never read or written, and named in the diff and in `skipped_files`: files outside the checkout, under `.git`,
-behind a symbolic link, ignored by the repository's ignore rules (a user's global ignore file is not consulted), over 5 MB,
-and names that suggest a secret (`.env*`, keys, `*secret*`, `*credential*`, `.npmrc`, ...), which includes some ordinary
-source files. A missing backup refuses the files mode as a whole. A deleted file that is created again gets default
-permissions. A conversation that was itself restored has no file checkpoints for its earlier messages.
+### Which files a restore changes
+
+Only files that Claude's editing tools (`Edit`, `Write`, `NotebookEdit`, here or in a subagent) changed since the chosen
+message, as the session record shows by the tool calls and `file-history-delta` entries. Claude Code's per-message
+snapshots alone do not count: they list every file it ever tracked, and a file's backup version also moves when a person
+or a shell command changed it. A failed or refused call does not count. Skipped and named in `skipped_files`, with the
+reason: a file with an interrupted call (or one of a subagent still running), one Claude Code kept no checkpoint of
+from before the message (it keeps none for subagents' edits, so such a file is restorable only if the main agent had
+tracked it before that message), and what is listed under "never read or written" below.
+
+A file is put back as a whole. **Where a person or a command also changed such a file since the message, restoring
+overwrites that too.** Where the record can show this (the file does not hold what Claude's last edit left, or did not
+hold what the previous one left when the next began), the message's `diff` starts with a `# <name>: also changed outside
+Claude's editing tools ...` line and the answer lists the name in `overwritten_edits`. Without such a line it can still
+have happened: a large file's contents are not always in the record. An edit made in the instant between this check and
+the write is saved like any other but not named.
+
+Never read or written, and named in the diff and in `skipped_files`: files outside the checkout, under `.git`, behind a
+symbolic link, ignored by the repository's ignore rules (a user's global ignore file is not consulted), over 5 MB, and
+names that suggest a secret (`.env*`, keys, `*secret*`, `*credential*`, `.npmrc`, ...), which includes some ordinary
+source files. What shell commands changed is neither shown nor restored. A missing backup refuses the files mode as a
+whole. A deleted file that is created again gets default permissions. A rewritten file is a new one to the file system:
+it keeps its permissions, but not hard links or extended attributes. A conversation that was itself restored has no file
+checkpoints for its earlier messages.
+
+### Saved copies, failures and undo
 
 Before writing, the present content of every file concerned is saved, untracked ones too, under
-`session-checkpoints/<owner>/<operation>/saved/` beside the audit log (0700/0600). A write that fails, or an agent that
-does not start, puts the files back (the new tab stays open). `.../undo` puts back the files an operation changed, saving
-the present ones first, so it can be undone in turn; the restored conversation stays. An operation left at `applying`
-(the gateway was stopped half way) offers the same undo. Nothing here is removed automatically. The audit log has
-`session.restore` and `session.restore.undo` with pane, checkpoint or operation and mode, never contents.
+`session-checkpoints/<owner>/<operation>/saved/` beside the audit log (0700/0600). What happens **by itself never
+overwrites someone else's work**: when a write fails or the agent does not start, only the files the restore changed are
+put back, and only where they still hold what it wrote; others are left and named (`files_left`), and the undo stays
+offered. The new tab stays open; an agent reported as not started may still come up in it late, so look before using it.
+
+`.../undo` is a person's request and **does overwrite** what was changed since, in the files the operation changed: it
+saves the present content first, names those files in `overwritten_edits`, and undoing the undo brings them back. It
+answers `{"operation", "undone", "restored_files", "skipped_files", "overwritten_edits"}` (and `warning` as above); the
+restored conversation stays. An operation left at `applying` (the gateway was stopped half way) offers the same undo.
+Nothing here is removed automatically. The audit log has `session.restore` and `session.restore.undo` with pane,
+checkpoint or operation and mode, never contents.
 
 ## Know before you type
 
