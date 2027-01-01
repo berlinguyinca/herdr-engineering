@@ -113,6 +113,20 @@ def test_a_missing_cli_is_reported_not_raised(tmp_path: Path) -> None:
     assert report["status"] == "error" and "herdr-handoff" in report["reason"]
 
 
+def test_the_child_finds_herdr_when_a_systemd_unit_gives_no_user_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A systemd user unit has no ~/.local/bin on PATH. herdr-handoff starts `herdr` by name, so without it every run
+    ended in "needs a running herdr server (FileNotFoundError)"."""
+    bin_dir = tmp_path / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    herdr = bin_dir / "herdr"
+    herdr.write_text("#!/bin/sh\n")
+    herdr.chmod(0o755)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    assert shutil.which("herdr", path=handoff_reap._child_env(tmp_path)["PATH"]) == str(herdr)
+    monkeypatch.delenv("PATH")
+    assert shutil.which("sh", path=handoff_reap._child_env(tmp_path)["PATH"])      # an unset PATH keeps the system default
+
+
 @pytest.mark.skipif(HANDOFF is None, reason="herdr-handoff is not installed")
 def test_enabled_run_applies_reap_against_the_shared_store_only(isolated_herdr: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The real CLI, with HOME moved: it must read <home>/.local/share/herdr-handoff/store and ignore a
