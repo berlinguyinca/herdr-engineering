@@ -395,7 +395,7 @@ What each agent offers for going back to an earlier message (checked December 20
   an earlier message. No command line option does. Its JSONL tree is documented. Not implemented.
 - opencode 1.18.23: `--fork` copies a whole session; its server API documents a fork at a message. Not implemented.
 
-`GET /v1/panes/{pane}/review` adds:
+Where restore is configured, `GET /v1/panes/{pane}/review` adds (else none of these keys):
 
 ```json
 {"restore": {"available": true, "modes": ["conversation", "conversation_and_files"], "note": "..."},
@@ -418,8 +418,10 @@ stash of the checkout are not changed. The original agent keeps running and does
 do not go on in both.
 
 Refused with 409, and nothing changed: the checkout or conversation moved on since the review (`revision`,
-`checkpoint_id`), another session is in the pane, the agent is not idle, for files another agent works in the checkout,
-the same restore was already done (the answer names that `operation`), or an undo cannot read its saved copies. 500 and
+`checkpoint_id`; for files also when a file the restore would write, tracked or not, no longer holds what it held at the
+review, which `checkpoint_id` covers because `revision` may not), another session is in the pane, the agent is not idle, for files another agent works in the checkout,
+the same restore was already done (the answer names that `operation`), or an undo cannot read its saved copies or can put
+none of its files back. 500 and
 502 say whether the files are as before; once anything may have been written they name the `operation`, and
 `files_left` lists what was not put back. 400, 403 (watch-only, or a request with an `Origin` header, even a listed one:
 no web page restores or undoes) and 404 (not enabled) are as elsewhere.
@@ -430,9 +432,10 @@ Only files that Claude's editing tools (`Edit`, `Write`, `NotebookEdit`, here or
 message, as the session record shows by the tool calls and `file-history-delta` entries. Claude Code's per-message
 snapshots alone do not count: they list every file it ever tracked, and a file's backup version also moves when a person
 or a shell command changed it. A failed or refused call does not count. Skipped and named in `skipped_files`, with the
-reason: a file with an interrupted call (or one of a subagent still running), one Claude Code kept no checkpoint of
-from before the message (it keeps none for subagents' edits, so such a file is restorable only if the main agent had
-tracked it before that message), and what is listed under "never read or written" below.
+reason: a file with an interrupted call (or one of a subagent still running), one Claude Code kept no checkpoint of from
+before the message or whose backup record is not understood (it keeps none for subagents' edits, so such a file is
+restorable only if the main agent had tracked it before that message), and what is listed under "never read or written"
+below.
 
 A file is put back as a whole. **Where a person or a command also changed such a file since the message, restoring
 overwrites that too.** Where the record can show this (the file does not hold what Claude's last edit left, or did not
@@ -442,12 +445,13 @@ have happened: a large file's contents are not always in the record. An edit mad
 the write is saved like any other but not named.
 
 Never read or written, and named in the diff and in `skipped_files`: files outside the checkout, under `.git`, behind a
-symbolic link, ignored by the repository's ignore rules (a user's global ignore file is not consulted), over 5 MB, and
-names that suggest a secret (`.env*`, keys, `*secret*`, `*credential*`, `.npmrc`, ...), which includes some ordinary
-source files. What shell commands changed is neither shown nor restored. A missing backup refuses the files mode as a
-whole. A deleted file that is created again gets default permissions. A rewritten file is a new one to the file system:
-it keeps its permissions, but not hard links or extended attributes. A conversation that was itself restored has no file
-checkpoints for its earlier messages.
+symbolic link, in a submodule or another repository inside the checkout, unreadable, ignored by the repository's ignore
+rules (a user's global ignore file is not consulted), over 5 MB, names that suggest a secret (`.env*`, keys, `*secret*`,
+`*credential*`, `.npmrc`, ...), which includes some ordinary source files, and everything under a folder named `.ssh`,
+`.aws` (as publication does), `secrets` or `.secrets`. A path git cannot judge is skipped alone. What shell commands
+changed is neither shown nor restored. A missing backup refuses the files mode as a whole. A deleted file that is created
+again gets default permissions. A rewritten file is a new one to the file system: it keeps its permissions, but not hard
+links or extended attributes. A conversation that was itself restored has no file checkpoints for its earlier messages.
 
 ### Saved copies, failures and undo
 
@@ -460,7 +464,7 @@ offered. The new tab stays open; an agent reported as not started may still come
 `.../undo` is a person's request and **does overwrite** what was changed since, in the files the operation changed: it
 saves the present content first, names those files in `overwritten_edits`, and undoing the undo brings them back. It
 answers `{"operation", "undone", "restored_files", "skipped_files", "overwritten_edits"}` (and `warning` as above); the
-restored conversation stays. An operation left at `applying` (the gateway was stopped half way) offers the same undo.
+restored conversation stays. An undo that skipped a file stays offered. An operation left at `applying` (the gateway was stopped half way) offers the same undo.
 Nothing here is removed automatically. The audit log has `session.restore` and `session.restore.undo` with pane,
 checkpoint or operation and mode, never contents.
 
