@@ -219,3 +219,28 @@ def test_publish_roots_must_be_approved_checkouts(tmp_path):
     ):
         with pytest.raises(GatewayConfigError):
             parse_config(bad, state_dir=tmp_path)
+
+
+def test_failed_push_releases_receipt_but_repeated_uuid_cannot_push(desk):
+    desk.edit()
+    desk.hook("pre-push", "echo attempt >> .git/push-attempts\nexit 1\n")
+    identifier = str(uuid4())
+    headers = {"X-Herdr-Session": KEY}
+    body = {}
+
+    async def publish(client):
+        review = await (await client.get(REVIEW)).json()
+        body.update(payload(review, request_id=identifier))
+        response = await client.post(PUBLISH, json=body, headers=headers)
+        assert response.status == 502
+
+    async def recover(client):
+        response = await client.get(f"{REVIEW}/outcomes/{identifier}", headers=headers)
+        assert (await response.json())["state"] == "unknown"
+        assert (await client.post(PUBLISH, json=body, headers=headers)).status == 409
+
+    drive(desk.gateway(), publish)
+    head = git(desk.repo, "rev-parse", "HEAD")
+    drive(desk.gateway(), recover)
+    assert git(desk.repo, "rev-parse", "HEAD") == head and not desk.remote()
+    assert (desk.repo / ".git/push-attempts").read_text().splitlines() == ["attempt"]

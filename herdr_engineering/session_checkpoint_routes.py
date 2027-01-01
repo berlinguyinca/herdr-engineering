@@ -97,6 +97,16 @@ class CheckpointRoutes:
     async def tracked(self, scope: Scope, action: str, request_id: str | None, body: dict, work):
         if request_id is None:  # Older clients have no durable receipt.
             return await work()
+        # A disconnected caller must not release the process lock while the worker
+        # thread is still committing or pushing. Drain it under the gateway change lock.
+        task = asyncio.create_task(self._tracked(scope, action, request_id, body, work))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.shield(task)
+            raise
+
+    async def _tracked(self, scope: Scope, action: str, request_id: str, body: dict, work):
         try:
             receipt = self._receipt(scope, request_id)
             prior = await asyncio.to_thread(receipt.begin, action, body)
@@ -109,16 +119,19 @@ class CheckpointRoutes:
         except OSError:
             return 503, {"error": "Could not reserve the request. Nothing was changed."}
         try:
-            status, result = await work()
-        except Refused as exc:
-            status, result = exc.status, exc.body
-        except PublicationRefused as exc:
-            status, result = exc.status, {"error": exc.reason}
-        try:
-            await asyncio.to_thread(receipt.finish, status, result)
-        except (OSError, ValueError, Conflict):
-            return 503, {"error": "Outcome not recorded. Check the checkout before continuing."}
-        return status, result
+            try:
+                status, result = await work()
+            except Refused as exc:
+                status, result = exc.status, exc.body
+            except PublicationRefused as exc:
+                status, result = exc.status, {"error": exc.reason}
+            try:
+                await asyncio.to_thread(receipt.finish, status, result)
+            except (OSError, ValueError, Conflict):
+                return 503, {"error": "Outcome not recorded. Check the checkout before continuing."}
+            return status, result
+        finally:
+            receipt.close()
 
     async def _validate_review(self, scope: Scope, body: dict[str, str]) -> None:
         """Check both the reviewed checkout revision and any supplied management identity."""

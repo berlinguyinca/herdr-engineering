@@ -434,6 +434,15 @@ between validation and replacement. The review explains this in `files_reason`. 
 keeps earlier journal records and saved files intact for manual reconciliation. It also refuses
 a changed checkout, a different conversation, an active agent or a repeated restore.
 
+A separate Git worktree alone cannot isolate the restored agent. In a disposable
+checkout with Claude Code 2.1.358, the CLI resumed in a second worktree but its
+transcript retained the source working directory and original absolute filenames.
+The agent ran as the same user with write access to the original checkout. Both trees
+shared Git metadata. The new worktree also omitted local edits and untracked files.
+Enabling file restore requires a verified private snapshot, a provider that can resume
+against its new paths, and an enforced write boundary protecting the source checkout
+and Git metadata. The existing worktree launcher provides no such boundary.
+
 ## Recovering an interrupted review action
 
 A gateway advertising `review_outcomes_v1` accepts a fresh UUID in the `request_id` field
@@ -447,8 +456,10 @@ The response echoes `request_id` and `session_key`. A known receipt includes `ac
 
 - `completed` includes the original successful response in `result`.
 - `refused` includes an `error`. Inspect the checkout for any local changes before another attempt.
-- `pending` means the gateway reserved the request and may have performed work. Recheck later.
-- `unknown` means no receipt is available in this owner, checkout, pane and session.
+- `pending` means a worker holds the exclusive receipt lock. Recheck later.
+- `unknown` means no receipt exists in this scope or no active worker holds an
+  unfinished receipt. The latter includes a stopped gateway or ambiguous server error.
+  Check local and remote state manually. A previously reserved UUID remains blocked.
 
 Never infer that an unknown or pending operation is safe to repeat. Inspect the checkout,
 gateway journal and remote if an interruption leaves a receipt unresolved. A pending UUID
