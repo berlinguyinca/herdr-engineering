@@ -301,6 +301,19 @@ recovery of production data.
 | Codex | yes, by `codex app-server` `thread/fork` with `lastTurnId` (checked with 0.177.4) | no: Codex keeps no file backups | of its own edits |
 | pi, opencode, others | no | no | no |
 
+What each agent offers for going back to an earlier message (checked December 2026):
+
+- Claude Code 2.1.358: `--fork-session` copies a whole conversation. `--resume-session-at <message id>` is not in
+  `--help` and is ignored without `--print`; `--rewind-files` restores files only, also only with `--print`. In the TUI
+  there is `/rewind`. Anthropic's Agent SDK has `fork_session(up_to_message_id=...)`, which the gateway's transform
+  follows. The [session docs](https://code.claude.com/docs/en/sessions) call the record format internal and changing
+  between versions: run the two `-m integration` tests `tests/test_session_checkpoint_*_e2e.py` after an agent update.
+- Codex 0.177.4: `codex fork` and `codex resume` take no message; `codex app-server` has `thread/fork` with
+  `lastTurnId`, and `thread/revert`, which rewrites the thread and is not used here.
+- pi 1.10.0: `--fork` copies a whole session; `/fork` in the TUI and the RPC command `fork` (`entryId`) start one from
+  an earlier message. No command line option does. Its JSONL tree is documented. Not implemented.
+- opencode 1.18.23: `--fork` copies a whole session; its server API documents a fork at a message. Not implemented.
+
 `GET /v1/panes/{pane}/review` adds:
 
 ```json
