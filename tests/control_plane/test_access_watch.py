@@ -124,3 +124,9 @@ def test_a_configured_listener_off_loopback_is_read(s):
     status, body = s.get("/api/v1/access")
     assert status == 200 and [r["user_id"] for r in body["waiting"]] == ["bob"]
     assert server.access_watch_tick(now=s.clock.t) == 1
+
+
+def test_a_malformed_configured_listener_is_a_clean_502(s):
+    s.env.server.collab_operator_url = "collab-public"        # no scheme
+    assert s.get("/api/v1/access")[0] == 502
+    assert s.env.server.access_watch_tick(now=s.clock.t) == 0

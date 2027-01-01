@@ -37,7 +37,7 @@ class AgentsError(RuntimeError):
         self.status = status             # the HTTP status the listener answered, when it answered
 
 
-def _check_url(base):
+def _check_url(base, *, loopback_only=True):
     """http(s) only; plain http only to loopback, because the renew answer carries the new credential."""
     try:
         u = urlparse(base)
@@ -46,7 +46,7 @@ def _check_url(base):
         raise AgentsError(f"--operator-url must be an http(s) URL, got {base!r}") from None
     if u.scheme not in ("http", "https") or not host:
         raise AgentsError(f"--operator-url must be an http(s) URL, got {base!r}")
-    if u.scheme == "http" and host not in LOOPBACK:
+    if loopback_only and u.scheme == "http" and host not in LOOPBACK:
         raise AgentsError("--operator-url: plain http is only allowed to loopback (the answer carries a credential); use https")
 
 
@@ -54,6 +54,7 @@ def configured_call(base, method, path, timeout=15.0, body=None):
     """The dashboard's own calls to the listener it was started with (``--collab-operator-url``). That address is
     deployment configuration, a private one on the same host in the shipped compose files, and the dashboard already
     proxies /api/v1/collab to it over http, so the CLI's loopback rule for a typed ``--operator-url`` does not apply."""
+    _check_url(base, loopback_only=False)
     return _request(base, method, path, timeout, body)
 
 
