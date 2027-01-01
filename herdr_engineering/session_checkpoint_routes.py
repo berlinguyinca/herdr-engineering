@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import subprocess
 from pathlib import Path
@@ -11,6 +12,7 @@ from aiohttp import web
 
 from .native_reports import review_changes
 from .session_checkpoints import MODES, Checkpoints, Refused, Scope
+from .session_publication import Refused as PublicationRefused
 from .terminal_gateway_sessions import _session_key
 
 if TYPE_CHECKING:
@@ -88,7 +90,12 @@ class CheckpointRoutes:
                 scope = await self._scope(request)
                 if request.headers.get("X-Herdr-Session") != scope.key:
                     raise Refused(409, "The agent session changed. Nothing was changed.")
-                return await work(scope)
+                publisher = gateway.publication
+                checkout = await asyncio.to_thread(publisher.checkout, Path(scope.pane["cwd"])) if gateway.cfg.publish_roots else None
+                with publisher.alone(checkout) if checkout else contextlib.nullcontext():
+                    return await work(scope)
+            except PublicationRefused as exc:
+                return exc.status, {"error": f"{exc.reason[:1].upper()}{exc.reason[1:]}. Nothing was changed."}
             except Refused as exc:
                 return exc.status, exc.body
             except (ValueError, OSError, subprocess.SubprocessError):

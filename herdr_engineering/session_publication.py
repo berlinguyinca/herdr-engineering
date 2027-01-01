@@ -321,6 +321,13 @@ class Publisher:
             raise Refused("publication is not enabled for this checkout (terminal_gateway.publish_roots)", 404)
         return root
 
+    def checkout(self, cwd: Path) -> Path | None:
+        """The checkout of ``cwd`` when it may be published."""
+        try:
+            return self._root(cwd)
+        except Refused:
+            return None
+
     # -- the snapshot --------------------------------------------------------------------------------------------------
     def _status(self, root: Path) -> tuple[dict[str, str], list[str], bool]:
         """How every changed path stands, the submodules with their own changes, and whether a conflict is open."""
@@ -738,13 +745,14 @@ class Publisher:
             raise Refused("the publication cannot be recorded, so it is not done", 503) from exc
 
     @contextlib.contextmanager
-    def _only_one(self, root: Path) -> Iterator[None]:
+    def alone(self, root: Path) -> Iterator[None]:
+        """Nothing else publishes or restores this checkout meanwhile."""
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         with open(self._file(root).with_suffix(".lock"), "w") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise Refused("this checkout is being published right now; look again in a moment", 409) from None
+                raise Refused("this checkout is being published or restored right now; look again in a moment", 409) from None
             yield
 
     def _seen(self, root: Path) -> dict[str, dict]:
@@ -860,7 +868,7 @@ class Publisher:
     def publish(self, cwd: Path, session: str, body: object, *, busy: bool = False) -> tuple[int, dict[str, Any]]:
         asked = _parse(body, session)
         root = self._root(cwd)
-        with self._only_one(root):
+        with self.alone(root):
             records = self._records(root)
             known = records.get(asked.request_id)
             if known:

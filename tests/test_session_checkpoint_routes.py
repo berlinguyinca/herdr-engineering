@@ -242,6 +242,32 @@ def test_restore_works_where_the_checkout_may_be_published_too(host, work, tmp_p
     drive(setup.gateway(publish_roots=(work,)), scenario)
 
 
+def test_nothing_is_restored_or_undone_while_the_checkout_is_published(host, work, tmp_path):  # noqa: F811
+    herdr, binaries = host
+    program(binaries, f"exec {herdr.program}")
+    setup = Setup(tmp_path, work, herdr)
+    gateway = setup.gateway(publish_roots=(work,))
+
+    async def scenario(client):
+        async def undo(view, operation):
+            return await client.post(f"/v1/panes/{setup.pane}/review/restore/{operation}/undo", json={},
+                                     headers={"X-Herdr-Session": view["session_key"]})
+
+        view = await setup.review(client)
+        with gateway.publication.alone(work):  # as a publication holds it
+            refused = await setup.restore(client, view, setup.second, "conversation_and_files")
+            assert refused.status == 409 and "Nothing was changed" in (await refused.json())["error"]
+        assert (work / "b.txt").read_text() == "two\n" and len(setup.records()) == 1
+        made = await setup.restore(client, view, setup.second, "conversation_and_files")
+        assert made.status == 201, await made.text()
+        operation = (await made.json())["operation"]
+        with gateway.publication.alone(work):
+            assert (await undo(view, operation)).status == 409 and not (work / "b.txt").exists()
+        assert (await undo(view, operation)).status == 200 and (work / "b.txt").exists()
+
+    drive(gateway, scenario)
+
+
 def failing_launch(setup_gateway, scenario) -> None:
     from herdr_engineering import terminal_gateway
     previous, terminal_gateway.AGENT_SECONDS = terminal_gateway.AGENT_SECONDS, 5

@@ -366,7 +366,7 @@ checkout stays as the attempt left it, and sending the request again continues: 
   unusually can be missed or refuse wrongly. A rule about how to push ("never push without running the tests", "do not push
   broken code", "never send push notifications") does not refuse. A symlink that leads out of the checkout is not read;
 - an open pull request of the branch that is ready for review, set to auto-merge or into another branch than the default;
-- another agent `working` in the same checkout;
+- another agent `working` in the same checkout, or a publication, restore or undo of it under way (they exclude each other);
 - nothing that differs from the default branch.
 
 The secret check is a filter for the usual mistakes, not a scanner. It does not see a secret that is encoded (base64,

@@ -473,7 +473,7 @@ def test_a_secret_in_an_oddly_named_file_is_not_shown(world):
 def test_one_publication_of_a_checkout_at_a_time(world):
     world.edit()
     body = world.body()
-    with world.publisher._only_one(world.repo):
+    with world.publisher.alone(world.repo):
         status, answer = world.publish(body)
     assert status == 409 and world.remote() == ""
 
