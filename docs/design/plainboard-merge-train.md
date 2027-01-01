@@ -14,7 +14,7 @@ Read on 2026-12-31. PlainBoard at commit [`c32ddb84`](https://github.com/hthoene
 
 - herdr-engineering: `herdr-eng ship` does one local Opus review, then GitHub auto-merges when required checks pass (`docs/operations/unified-pipeline.md`).
 - `.herdr/pipeline.yaml` lists `risky_globs`. The CI re-review that read them was removed (same document).
-- autospec has a head-bound review quorum with a configurable count (`crates/autospec-core/src/autonomous/review_quorum.rs`, `docs/runbooks/REVIEW_QUORUM.md`, read at `origin/main` `3c2dc091`). Both the autospec repository file and the operator file on the machine I read say `review_quorum: {required: false}`.
+- autospec has a head-bound review quorum with a configurable count (`crates/autospec-core/src/autonomous/review_quorum.rs`, `docs/runbooks/REVIEW_QUORUM.md`, read at `origin/main` `3c2dc091`). It is opt-in: the autospec repository file says `review_quorum: {required: false}`.
 - The judge gate, protected class and shadow mode are still open work: [autospec#5021](https://github.com/berlinguyinca/autospec/issues/5021). A search of autospec `origin/main` for "protected class" found nothing.
 - The rule itself is in [pi-engineering#810](https://github.com/berlinguyinca/pi-engineering/issues/810). It names components (proof gate, judge, grill, pool manager, identity bridge), not paths.
 
