@@ -219,6 +219,13 @@ removed after a week, when the next one is stored. An agent that asks before it 
 `features` in the overview lists what this gateway can do beyond the first version: `answer`, `conversation`, `events`,
 `files`, `message`, `text`, `tunnel`. `typing_requests_v1` says that this gateway can keep an approval.
 
+For control clients, `keyboard_fresh_v1` advertises independent verification after a keyboard grant.
+Send `GET /v1/overview` with `X-Herdr-Fresh: keyboard`. The gateway starts a new snapshot even if
+an earlier overview is still in flight and echoes the header on success. Overview responses use
+`Cache-Control: no-store`. Check the echoed header and the pane, terminal and session identities
+before releasing any queued input. A watch-only client receives HTTP 403 for this header.
+Ordinary overview reads can still share one snapshot.
+
 `fabric` in the overview is `{domain, aliases}`, or null. It comes from `fabric` in the configuration of the computer the
 agents run on ([fabric names](fabric-public-names.md)): `domain` is `acme_domain`, else `url_base` if that is a name;
 `aliases` are `url_aliases` and the private CA's domains. A client opens a link to an alias host under `domain` with the same

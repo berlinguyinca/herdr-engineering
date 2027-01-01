@@ -975,21 +975,33 @@ class Gateway:
         }
 
     async def _overview(self, request: web.Request) -> web.Response:
-        if self._reading is None or self._reading.done():
-            self._reading = asyncio.create_task(self.read_overview())
+        fresh = request.headers.getall("X-Herdr-Fresh", [])
+        headers = {"Cache-Control": "no-store"}
+        if fresh and request["level"] != "control":
+            raise web.HTTPForbidden(headers=headers)
+        if fresh and fresh != ["keyboard"]:
+            raise web.HTTPBadRequest(headers=headers)
         try:
-            found = await asyncio.shield(
-                self._reading
-            )  # one caller leaving must not cancel the others' reading
+            if fresh:
+                # A keyboard grant must be verified against a snapshot begun after this
+                # request. Neither consume nor replace another caller's in-flight read.
+                found = await self.read_overview()
+                headers["X-Herdr-Fresh"] = "keyboard"
+            else:
+                if self._reading is None or self._reading.done():
+                    self._reading = asyncio.create_task(self.read_overview())
+                found = await asyncio.shield(self._reading)
         except HerdrError:
-            return web.json_response({"error": "herdr did not answer on this host"}, status=502)
+            return web.json_response(
+                {"error": "herdr did not answer on this host"}, status=502, headers=headers
+            )
         features = [*FEATURES, *self.layout_features(request["level"])]
         far = found.get("host_metrics") is True  # an older far end does not know how
         found = {k: v for k, v in found.items() if k != "host_metrics"}
         if far or not self.cfg.ssh_host:
             features.append("host_metrics_v1")
         if request["level"] == "control":
-            features.append("scoped_answer_v1")
+            features.extend(("scoped_answer_v1", "keyboard_fresh_v1"))
         if self.remember is not None:
             features.append("typing_requests_v1")
         if self.can_delegate(request["level"]):
@@ -1015,7 +1027,9 @@ class Gateway:
                     features.append("schedules_v1")
                 if "accounts" in report:
                     features.append("usage_v1")
-        return web.json_response({**found, "access": request["level"], "features": features})
+        return web.json_response(
+            {**found, "access": request["level"], "features": features}, headers=headers
+        )
 
     # -- this computer -------------------------------------------------------------------------------------------------
     def _sample_host(self) -> dict[str, Any]:

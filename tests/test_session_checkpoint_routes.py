@@ -430,3 +430,64 @@ def test_review_capabilities_are_independent(host, work, tmp_path):  # noqa: F81
 
     gateway = setup.gateway(review_roots=(), checkpoint_restore=False)
     drive(gateway, none)
+
+
+def test_keyboard_verification_cannot_join_an_earlier_snapshot(host, work, tmp_path):  # noqa: F811
+    import asyncio
+    from uuid import uuid4
+
+    setup = Setup(tmp_path, work, host[0])
+    gateway = setup.gateway()
+    headers = {"X-Herdr-Fresh": "keyboard"}
+
+    async def scenario(client):
+        def key(body):
+            return next(p["session_key"] for p in body["panes"] if p["pane_id"] == setup.pane)
+
+        # Hold the real session reader after Herdr has returned the original snapshot.
+        # Its replacement has no transcript, so it needs no session cache lock.
+        gateway.sessions._lock.acquire()
+        old = asyncio.create_task(client.get("/v1/overview"))
+        try:
+            async with asyncio.timeout(8):
+                while ("claude", SID) not in gateway.sessions._paths:
+                    await asyncio.sleep(0.01)
+            await asyncio.to_thread(
+                setup.herdr._herdr,
+                "pane",
+                "report-agent-session",
+                setup.pane,
+                "--source",
+                "herdr:claude",
+                "--agent",
+                "claude",
+                "--agent-session-id",
+                str(uuid4()),
+                "--session-start-source",
+                "clear",
+            )
+            live = next(
+                pane
+                for pane in (await gateway._snapshot())["panes"]
+                if pane["pane_id"] == setup.pane
+            )
+            assert live["agent_session"]["value"] != SID
+            fresh = await asyncio.wait_for(client.get("/v1/overview", headers=headers), timeout=12)
+            assert not old.done()
+        finally:
+            gateway.sessions._lock.release()
+            original = await (await old).json()
+        assert fresh.status == 200
+        assert fresh.headers["Cache-Control"] == "no-store"
+        assert fresh.headers["X-Herdr-Fresh"] == "keyboard"
+        assert "keyboard_fresh_v1" in original["features"]
+        assert key(original) != key(await fresh.json())
+        assert (await client.get("/v1/overview", headers={"X-Herdr-Fresh": "other"})).status == 400
+
+    async def observe(client):
+        ordinary = await (await client.get("/v1/overview")).json()
+        assert "keyboard_fresh_v1" not in ordinary["features"]
+        assert (await client.get("/v1/overview", headers=headers)).status == 403
+
+    drive(gateway, scenario)
+    drive(setup.gateway(), observe, source="127.0.0.3")
