@@ -2649,7 +2649,15 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             return self.path.startswith("/api/v1/federation/") or self.path.split("?")[0] == "/api/v1/federation"
 
         def do_GET(self):
-            return self._timed_request(self._do_GET)
+            return self._handle_request(self._do_GET)
+
+        def _handle_request(self, dispatch):
+            def authorized_dispatch():
+                if self._refused_stop_reader():
+                    return None
+                return dispatch()
+
+            return self._timed_request(authorized_dispatch)
 
         def _timed_request(self, dispatch):
             self._request_id = secrets.token_hex(8)
@@ -2657,8 +2665,6 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             self._response_status = 500
             self._request_cause = None
             try:
-                if self._refused_stop_reader():
-                    return None
                 return dispatch()
             except TombstoneUnavailable as exc:
                 self._request_cause = type(exc).__name__
@@ -2755,7 +2761,7 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             return self._serve_static()
 
         def do_POST(self):
-            return self._timed_request(self._do_POST)
+            return self._handle_request(self._do_POST)
 
         def _do_POST(self):
             if fabric:
@@ -2835,20 +2841,20 @@ def _make_handler(server, public=False, operator=False, fabric=False):
             # _api_post branches do not gate on self.command, so routing an
             # arbitrary PATCH/DELETE there could trigger an unintended mutation
             # (e.g. DELETE /api/v1/handoffs must not create a handoff).
-            return self._timed_request(self._mutate_verb)
+            return self._handle_request(self._mutate_verb)
 
         def do_DELETE(self):
-            return self._timed_request(self._mutate_verb)
+            return self._handle_request(self._mutate_verb)
 
         def do_PUT(self):
             # PUT exists only for assistant-apps (client credentials, blocked calendars); everything else keeps its flat
             # 501, decided before any listener-specific handler (operator/public/federation/collab) sees the request.
             if public and server.member_web is not None and self.path.startswith("/api/member/"):
-                return self._timed_request(self._public)      # the member run upload (only on the member host)
+                return self._handle_request(self._public)      # the member run upload (only on the member host)
             if operator or public or fabric or not self.path.startswith(("/api/v1/assistant-apps/",)):
                 self.close_connection = True  # the unread body would otherwise be parsed as the next request
-                return self._timed_request(lambda: self._send_json(501, {"error": "not implemented"}))
-            return self._timed_request(self._mutate_verb)
+                return self._handle_request(lambda: self._send_json(501, {"error": "not implemented"}))
+            return self._handle_request(self._mutate_verb)
 
         _ASSISTANT_MUTABLE_RESOURCES = {"assistants", "assistant-runs",
                                         "assistant-approvals", "assistant-memory",
