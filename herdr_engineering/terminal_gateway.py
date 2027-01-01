@@ -72,6 +72,7 @@ from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
 from .native_review_records import enrich
 from .project_layout import Layout
+from .session_checkpoint_routes import CheckpointRoutes
 from .session_publication import Publisher
 from .session_publication import handle as handle_publication
 from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
@@ -129,7 +130,7 @@ HOST_PRIME_SECONDS = 1.0  # between those two
 HOST_FAR_TIMEOUT = 20.0  # over SSH: a login, and always both readings
 _PANE_FIELDS = ("pane_id", "terminal_id", "tab_id", "workspace_id", "agent", "agent_status", "label", "cwd", "focused")
 _KEYS = {"users", "control_nodes", "bind", "port", "hosts", "origins", "tls_cert", "tls_key", "audit_log", "max_streams",
-         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "native_handover", "review_records", "review_roots", "publish_roots", "worktree_roots", "launch_profiles"}
+         "recheck_seconds", "herdr_bin", "herdr_session", "tailscaled_socket", "ssh_host", "ssh_python", "native_report", "native_handover", "review_records", "review_roots", "publish_roots", "checkpoint_restore", "worktree_roots", "launch_profiles"}
 
 
 def _close_message(reason: str) -> bytes:
@@ -165,6 +166,7 @@ class GatewayConfig:
     native_report: Path | None = None
     native_handover: bool = False
     review_records: Path | None = None
+    checkpoint_restore: bool = False  # restore conversations (and files) to before a message
     review_roots: tuple[Path, ...] = ()
     publish_roots: tuple[Path, ...] = ()
 
@@ -240,10 +242,14 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     native_handover = raw.get("native_handover", False)
     if type(native_handover) is not bool or (native_handover and text["ssh_host"]):
         raise GatewayConfigError("native_handover must be a boolean and requires a local gateway")
+    checkpoint_restore = raw.get("checkpoint_restore", False)
+    if type(checkpoint_restore) is not bool or (checkpoint_restore and not roots):
+        raise GatewayConfigError("checkpoint_restore must be a boolean and needs review_roots")
     if text["ssh_host"] and (roots or report or launch_profiles or worktrees):
         raise GatewayConfigError("native reports and checkout review require a local gateway")
     return GatewayConfig(
         review_records=Path(records) if records else None, publish_roots=tuple(map(Path, publish)),
+        checkpoint_restore=checkpoint_restore,
         native_handover=native_handover, launch_profiles=launch_profiles, worktree_roots=tuple(map(Path, worktrees)),
         native_report=Path(report) if report else None, review_roots=tuple(map(Path, roots)),
         users=users, control_nodes=nodes, bind=str(bind), port=_number(raw, "port", DEFAULT_PORT, 1024, 65535),
@@ -420,6 +426,7 @@ class Gateway:
         self.whois = self.whois or self.cfg.lookup
         self.audit = Audit(self.cfg.audit_log, **({"ssh_host": self.cfg.ssh_host} if self.cfg.ssh_host else {}))
         self.sessions = SessionReader(Path((self.env or os.environ).get("HOME") or Path.home()))
+        self.checkpoints = CheckpointRoutes(self, HerdrError)
         self._reading: asyncio.Task[dict[str, list]] | None = None  # the overview being read, shared by whoever asks now
         self._sampler: HostSampler | None = None
         self._host: tuple[float, dict[str, Any]] | None = None  # the last reading of this computer, and when
@@ -454,6 +461,7 @@ class Gateway:
         app.router.add_get("/v1/usage", self._report)
         app.router.add_get("/v1/panes/{pane}/review", self._review)
         app.router.add_post("/v1/panes/{pane}/review/publish", partial(handle_publication, self))
+        self.checkpoints.add(app.router)
         app.router.add_get("/v1/panes/{pane}/text", self._text)
         app.router.add_post("/v1/panes/{pane}/message", self._message)
         app.router.add_post("/v1/panes/{pane}/answer", self._answer)
@@ -712,6 +720,7 @@ class Gateway:
             if self.cfg.review_roots:
                 features.append("session_review_v1")
                 features.extend(self.publication.features())
+                features.extend(self.checkpoints.features())
             if self.cfg.native_report:
                 report = await asyncio.to_thread(read_report, self.cfg.native_report, request["ident"].user)
                 if "schedules" in report:
@@ -943,6 +952,7 @@ class Gateway:
                                                  busy=before[5])
             else:
                 result = await asyncio.to_thread(annotate, result)
+            result = await self.checkpoints.view(request, root, result)
             if before[:5] != (await scope())[:5]:
                 raise web.HTTPConflict()
         except (ValueError, OSError, HerdrError, subprocess.SubprocessError):
