@@ -1,9 +1,11 @@
 # Watcher admission and cancellation
 
-**Scope.** This gate controls only callers of `WatcherGate`. There is no
+**Scope.** This gate admits only callers of `WatcherGate`. There is no
 automatic remediation, provider reauthentication, scheduler submission, or
-fleet-wide process termination in this change. Unconnected launchers are
-outside its control. Clients must display this as watcher admission only.
+fleet-wide process termination. The STOP switch also refuses the fabric
+scheduler's execution claim and the automatic CI fix dispatch. Other launchers
+are outside its control, so clients must not display it as fleet-wide. See
+[Emergency STOP](management-console.md#emergency-stop).
 
 Migration 0070 stores the switch, generation, transition receipts, attempt
 records, and unresolved escalations. It installs no active policies. All
