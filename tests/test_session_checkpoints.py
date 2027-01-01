@@ -37,6 +37,7 @@ class Recorder:
         self.n = 0
         self.last: str | None = None
         self.turn: str | None = None
+        self.tracked: set[str] = set()
 
     def add(self, record: dict) -> None:
         with self.path.open("a") as out:
@@ -54,6 +55,7 @@ class Recorder:
         self.turn = self.entry("user", text)
         self.add({"type": "file-history-snapshot", "messageId": self.turn, "isSnapshotUpdate": False,
                   "snapshot": {"messageId": self.turn, "trackedFileBackups": {n: self.backup(n) for n in tracked}}})
+        self.tracked.update(tracked)
         return self.turn
 
     def backup(self, name: str) -> dict:
@@ -65,13 +67,38 @@ class Recorder:
         (self.backups / made).write_bytes(source.read_bytes())
         return {"backupFileName": made, "version": 1}
 
-    def edit(self, name: str, content: str) -> None:
-        """An editor tool: back the file up for this turn, then write it."""
-        said = self.entry("assistant", [{"type": "tool_use", "id": "t", "name": "Write", "input": {}}])
-        self.add({"type": "file-history-delta", "messageId": said, "snapshotMessageId": self.turn, "trackingPath": name,
-                  "backup": self.backup(name)})
-        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(content)
+    def edit(self, name: str, content: str, *, failed: bool = False, answered: bool = True) -> None:
+        """An editor tool: its call, the backup of a file not tracked yet, the write and the result."""
+        target = self.root / name
+        original = target.read_text() if target.is_file() else None
+        self.n += 1
+        call = f"toolu_{self.n}"
+        said = self.entry("assistant", [{"type": "tool_use", "id": call, "name": "Write",
+                                         "input": {"file_path": str(target), "content": content}}])
+        if name not in self.tracked:  # Claude Code writes a delta only for a file it does not track yet
+            self.tracked.add(name)
+            self.add({"type": "file-history-delta", "messageId": said, "snapshotMessageId": self.turn, "trackingPath": name,
+                      "backup": self.backup(name)})
+        if not failed and answered:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        if answered:
+            self.entry("user", [{"type": "tool_result", "tool_use_id": call, "content": "done", "is_error": failed}],
+                       toolUseResult="Error" if failed else {"type": "update", "filePath": str(target), "content": content,
+                                                            "originalFile": original})
+
+    def delegate(self, name: str, content: str) -> None:
+        """An edit by a subagent: recorded in its own file, and Claude Code keeps no checkpoint for it."""
+        folder = self.path.with_suffix("") / "subagents"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = self.root / name
+        records = [
+            {"type": "assistant", "isSidechain": True, "timestamp": "2026-12-01T10:00:01.000Z", "message": {"content": [
+                {"type": "tool_use", "id": "sub_1", "name": "Write", "input": {"file_path": str(target), "content": content}}]}},
+            {"type": "user", "isSidechain": True, "timestamp": "2026-12-01T10:00:02.000Z",
+             "message": {"content": [{"type": "tool_result", "tool_use_id": "sub_1", "content": "done"}]}}]
+        (folder / "agent-1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+        target.write_text(content)
 
     def answer(self, text: str = "Done.") -> str:
         return self.entry("assistant", [{"type": "text", "text": text}])
@@ -119,7 +146,7 @@ def test_the_state_before_a_message_is_what_the_files_were_then(recorded):
     history = claude.read(made.path)
     assert history.targets(made.root, second).files == {"a.txt": b"one\n", "b.txt": None}
     assert history.targets(made.root, first).files == {"a.txt": b"original\n", "b.txt": None}
-    assert history.targets(made.root, third).files == {"a.txt": b"one\n", "b.txt": b"two\n"}  # unchanged ones are skipped on apply
+    assert history.targets(made.root, third).files == {"a.txt": b"one\n"}  # b.txt was not edited from there on
 
 
 def test_fork_keeps_only_what_was_before_the_message_and_leaves_the_original(recorded):
@@ -131,7 +158,7 @@ def test_fork_keeps_only_what_was_before_the_message_and_leaves_the_original(rec
     assert stat.S_IMODE(copy.stat().st_mode) == 0o600
     records = [json.loads(line) for line in copy.read_text().splitlines()]
     entries = [r for r in records if "parentUuid" in r]
-    assert [r["type"] for r in entries] == ["user", "assistant", "assistant"]
+    assert [r["type"] for r in entries] == ["user", "assistant", "user", "assistant"]  # the third is the tool's result
     assert entries[0]["message"]["content"] == "change a" and "add b" not in copy.read_text()
     assert all(r["sessionId"] == new for r in records)
     assert entries[0]["parentUuid"] is None and [r["parentUuid"] for r in entries[1:]] == [r["uuid"] for r in entries[:-1]]
@@ -224,3 +251,58 @@ def test_a_symlinked_folder_is_never_written_through(tmp_path, work):
     for bad in ("../x", "/etc/x", ".git/config", ""):
         with pytest.raises((files.ApplyFailed, files.Unrestorable)):
             files.apply(work, {bad: b"x"}, tmp_path / f"s{len(bad)}")
+
+
+def test_a_file_only_carried_in_later_snapshots_is_left_to_the_person(recorded):
+    made, _, second, third = recorded
+    (made.root / "b.txt").write_text("two\nmy hand edit\n")  # Claude edited b.txt before the third message only
+    history = claude.read(made.path)
+    assert history.targets(made.root, third).files == {"a.txt": b"one\n"}
+    assert "b.txt" not in history.changes(made.root)[third]
+
+
+def test_an_edit_in_the_last_turn_is_restorable_without_a_later_snapshot(tmp_path, work):
+    made = Recorder(tmp_path, work)
+    first = made.ask("change a")
+    made.edit("a.txt", "one\n")
+    made.answer()
+    second = made.ask("again", **{"a.txt": True})
+    made.edit("a.txt", "two\n")  # already tracked: only the tool use says so
+    found = claude.read(made.path).targets(work, second)
+    assert found.files == {"a.txt": b"one\n"} and found.overwritten == []
+    assert claude.read(made.path).targets(work, first).files == {"a.txt": b"original\n"}
+
+
+@pytest.mark.parametrize("when", ["after the last edit", "between two edits"])
+def test_a_persons_edit_under_claudes_is_announced(tmp_path, work, when):
+    made = Recorder(tmp_path, work)
+    first = made.ask("change a")
+    made.edit("a.txt", "one\n")
+    if when == "between two edits":
+        (work / "a.txt").write_text("one\nmine\n")
+        made.edit("a.txt", "one\nmine\ntwo\n")
+    else:
+        (work / "a.txt").write_text("one\nmine\n")
+    history = claude.read(made.path)
+    assert history.targets(work, first).overwritten == ["a.txt"]
+    assert "# a.txt: also changed outside Claude's editing tools" in history.changes(work)[first]
+
+
+def test_failed_interrupted_and_subagent_edits(tmp_path, work):
+    made = Recorder(tmp_path, work)
+    first = made.ask("try")
+    made.edit("a.txt", "never\n", failed=True)
+    made.edit("cut.txt", "never\n", answered=False)
+    made.delegate("helper.txt", "by a subagent\n")
+    (work / "a.txt").write_text("mine\n")
+    found = claude.read(made.path).targets(work, first)
+    assert found.files == {} and set(found.skipped) == {"cut.txt", "helper.txt"}
+    assert "interrupted" in found.skipped["cut.txt"] and "subagent" in found.skipped["helper.txt"]
+
+
+def test_putting_back_leaves_what_someone_else_wrote(work):
+    (work / "a.txt").write_text("written\n")
+    (work / "b.txt").write_text("someone else\n")
+    before = {"a.txt": (b"before\n", 0o644), "b.txt": (b"before\n", 0o644)}
+    assert files.put_back(work, before, {"a.txt": b"written\n", "b.txt": b"written\n"}) == ["b.txt"]
+    assert (work / "a.txt").read_text() == "before\n" and (work / "b.txt").read_text() == "someone else\n"

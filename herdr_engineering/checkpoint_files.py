@@ -27,9 +27,14 @@ class Unrestorable(Exception):
 
 
 class ApplyFailed(Exception):
-    def __init__(self, reason: str, rolled_back: bool = True) -> None:
+    def __init__(self, reason: str, left: list[str] | None = None) -> None:
         super().__init__(reason)
-        self.rolled_back = rolled_back
+        self.left = left or []  # files that could not be, or must not be, put back
+        self.rolled_back = not self.left
+
+
+def digest(content: bytes | None) -> str | None:
+    return None if content is None else hashlib.sha256(content).hexdigest()
 
 
 def git_env() -> dict[str, str]:
@@ -170,11 +175,36 @@ def saved(folder: Path) -> dict[str, tuple[bytes, int] | None]:
     return {row["path"]: None if row["blob"] is None else ((folder / row["blob"]).read_bytes(), row["mode"]) for row in listed}
 
 
+def put_back(root: Path, before: dict[str, tuple[bytes, int] | None], wrote: dict[str, bytes | None]) -> list[str]:
+    """Return each file of ``wrote`` to ``before``, but only where it still holds what was written there.
+
+    What someone else wrote there since is never overwritten. Returns the names that therefore, or because of a failure, were
+    left as they are.
+    """
+    left = []
+    for name, written in reversed(wrote.items()):
+        earlier = before[name]
+        content = earlier[0] if earlier else None
+        try:
+            found = read(root, name)
+            present = found[0] if found else None
+            if present == content:
+                continue
+            if present != written:
+                left.append(name)
+                continue
+            mode = found[1] if found else earlier[1] if earlier else None
+            _write(root, name, content, mode if content is not None else None)
+        except (OSError, Unrestorable):
+            left.append(name)
+    return sorted(left)
+
+
 def apply(root: Path, targets: dict[str, bytes | tuple[bytes, int] | None], folder: Path) -> list[str]:
     """Make each file of ``targets`` what it says (None: absent) and return those that changed.
 
     The present state of all of them is saved in ``folder`` first. A file that changes meanwhile, or any failure, puts the
-    ones already written back.
+    ones already written back (``put_back``).
     """
     wanted: dict[str, tuple[bytes, int | None] | None] = {
         name: (value, None) if isinstance(value, bytes) else value for name, value in targets.items()}
@@ -207,13 +237,6 @@ def apply(root: Path, targets: dict[str, bytes | tuple[bytes, int] | None], fold
             else:
                 _write(root, name, value[0], present[1] if present else value[1])
     except (OSError, Unrestorable) as exc:
-        left = []
-        for name in reversed(done):
-            present = before[name]
-            try:
-                if read(root, name) != present:
-                    _write(root, name, present[0] if present else None, present[1] if present else None)
-            except (OSError, Unrestorable):
-                left.append(name)
-        raise ApplyFailed("The files could not be written.", rolled_back=not left) from exc
+        written = {name: None if (value := wanted[name]) is None else value[0] for name in done}
+        raise ApplyFailed("The files could not be written.", put_back(root, before, written)) from exc
     return changed
