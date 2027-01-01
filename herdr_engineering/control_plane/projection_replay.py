@@ -118,15 +118,15 @@ async def _stored_snapshot(conn, *, tables=False):
                                       'FROM inspector_snapshots WHERE id = 1')
             if row is None:
                 return None
-            from .inspector_snapshot import matches_basis, table_count
+            from .inspector_snapshot import live_inspector_count, matches_basis, table_count
             if not matches_basis(row, tables):
                 return None
             watermark = int(row['watermark'])
             if tables:
                 return dict(row) if await table_count(conn, watermark) == int(row['event_count']) else None
-            covered = await conn.fetchval(f'SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1', watermark)
+            covered = await live_inspector_count(conn, watermark)
             archived = await archived_inspector_count(conn, watermark)
-            if int(covered) + archived != int(row['event_count']):
+            if covered + archived != int(row['event_count']):
                 log.warning('inspector snapshot ignored: the log below its watermark is not the one it consumed')
                 return None
             return dict(row)

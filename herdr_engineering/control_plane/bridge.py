@@ -361,7 +361,7 @@ class PostgresSource(DurableSource):
                                           "FROM inspector_snapshots WHERE id = 1")
                 if row is None:
                     return None, None
-                from .inspector_snapshot import matches_basis, table_count
+                from .inspector_snapshot import live_inspector_count, matches_basis, table_count
                 row = dict(row)
                 if not matches_basis(row, self._inspector_tables):
                     return None, None
@@ -372,16 +372,14 @@ class PostgresSource(DurableSource):
                         return None, None
                     row["skipped_upto"] = watermark
                     return row, watermark
-                covered = await conn.fetchval(
-                    f"SELECT count(*) FROM {self._events_table} WHERE entity_type = 'inspector' AND entity_id IS NOT NULL "
-                    "AND entity_id <> '' AND sequence <= $1", int(row["watermark"]))
-                row["covered_count"] = int(covered)
+                covered = await live_inspector_count(conn, int(row["watermark"]), self._events_table)
+                row["covered_count"] = covered
                 archived = 0
                 if self._events_table == "fabric_events":
                     from .inspector_snapshot import archived_inspector_count
                     archived = await archived_inspector_count(conn, int(row["watermark"]))
                 row["archived_count"] = archived      # rows the archive job moved out; the snapshot consumed them
-                if int(covered) + archived != int(row["event_count"]):
+                if covered + archived != int(row["event_count"]):
                     return row, None
                 row["skipped_upto"] = int(row["watermark"])
                 return row, int(row["watermark"])

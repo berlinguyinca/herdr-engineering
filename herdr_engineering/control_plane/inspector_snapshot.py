@@ -281,6 +281,33 @@ def parse_inspector_snapshots(raw) -> dict:
     return {"enabled": enabled, "interval_seconds": float(interval)}
 
 
+# How far below the watermark a row that has not settled yet can sit. The sequence is the millisecond clock at ingest, so
+# the two differ by milliseconds; an hour is far beyond any clock step and still a small slice of the log.
+_UNSETTLED_SPAN_MS = 3_600_000
+
+
+def live_count_sql(table: str = _LIVE, *, settled_before: str | None = None) -> str:
+    """Inspector rows of ``table`` with an entity id at or below the watermark ``$1``, only those ingested before
+    ``settled_before`` (a SQL expression) when given.
+
+    Filtering on ``entity_id`` and ``ingest_timestamp`` directly reads every row of the log, which outgrew the worker's
+    statement timeout. So everything is counted from the sequence index alone and the rare rows to leave out are
+    subtracted: blank ids come from the stream index, unsettled rows from the newest slice. An unsettled row older than
+    that slice is counted. The snapshot has passed it and will never consume it, so the mismatch that forces a rebuild
+    only comes before the row settles instead of after."""
+    rows = f"SELECT count(*) FROM {table} WHERE entity_type = 'inspector' AND sequence <= $1"
+    sql = f"SELECT ({rows}) - ({rows} AND entity_id IS NULL) - ({rows} AND entity_id = '')"
+    if settled_before is not None:
+        sql += (f" - ({rows} AND sequence > $1 - {_UNSETTLED_SPAN_MS} AND entity_id IS NOT NULL AND entity_id <> ''"
+                f" AND ingest_timestamp >= {settled_before})")
+    return sql
+
+
+async def live_inspector_count(conn, watermark: int, table: str = _LIVE) -> int:
+    """Live inspector rows at or below ``watermark``, settled or not: what a boot compares with the snapshot's count."""
+    return int(await conn.fetchval(live_count_sql(table), int(watermark)))
+
+
 async def archived_inspector_count(conn, watermark: int, *, distinct: bool = False) -> int:
     """Inspector rows moved out of ``fabric_events`` into the archive at or below ``watermark``. The snapshot consumed them,
     so they count toward its ``event_count``; 0 when the archive table does not exist. ``distinct`` leaves out the rows that
@@ -386,7 +413,7 @@ class SnapshotWriter:
             self.last_outcome = await self._advance(conn)
             log.info("inspector snapshot %s", self.last_outcome)
         except Exception as exc:        # never take the worker down; the boot falls back to a full replay
-            log.exception("inspector snapshot failed: %s", exc)
+            log.exception("inspector snapshot failed: %s", str(exc) or type(exc).__name__)   # a TimeoutError has no text
             self._shadow, self._cursor = None, None
             self.last_outcome = f"failed: {type(exc).__name__}"
         return self.last_outcome
@@ -465,11 +492,10 @@ class SnapshotWriter:
                 f"SELECT count(*) FROM {TABLE_SOURCE} WHERE sequence <= $1 AND ingest_timestamp < {bound}",
                 watermark, self.settle if cutoff is None else cutoff))
         if cutoff is None:
-            live = await conn.fetchval(f"SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1 "
-                                       "AND ingest_timestamp < now() - make_interval(secs => $2)", watermark, self.settle)
+            live = await conn.fetchval(live_count_sql(settled_before="now() - make_interval(secs => $2)"),
+                                       watermark, self.settle)
         else:
-            live = await conn.fetchval(f"SELECT count(*) FROM fabric_events WHERE {_VALID} AND sequence <= $1 "
-                                       "AND ingest_timestamp < $2", watermark, cutoff)
+            live = await conn.fetchval(live_count_sql(settled_before="$2"), watermark, cutoff)
         return int(live) + await archived_inspector_count(conn, watermark, distinct=distinct)
 
     async def _replay_in_order(self, conn, shadow: InspectorStore) -> tuple[int, object]:
