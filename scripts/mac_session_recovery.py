@@ -129,7 +129,8 @@ def identity(pid: int, started: int, cwd: Path, *, home: Path = HOME) -> str | N
         or not all(isinstance(v, str) and Path(v).is_absolute() for v in record)
         or not cwd.is_absolute()
         or not cwd.is_dir()
-        or Path(record[0]).resolve() != cwd
+        or not Path(record[0]).is_dir()
+        or Path(record[0]).resolve(strict=True) != cwd
     ):
         return None
     rollout = record[1]

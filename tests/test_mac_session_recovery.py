@@ -89,6 +89,9 @@ def test_unindexed_conversation_blocks_repair(tmp_path):
                 state.execute("UPDATE threads SET cwd=?", (bad,))
                 state.commit()
                 assert identity(42, 100, Path.cwd(), home=tmp_path) is None
+            state.execute("UPDATE threads SET cwd=?", (str(tmp_path / "missing" / ".."),))
+            state.commit()
+            assert identity(42, 100, tmp_path, home=tmp_path) is None
             state.execute("UPDATE threads SET cwd=?", (str(tmp_path),))
         path.write_text("[]")
         assert identity(42, 100, tmp_path, home=tmp_path) is None
