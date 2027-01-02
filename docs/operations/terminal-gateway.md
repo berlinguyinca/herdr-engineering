@@ -370,11 +370,16 @@ the gateway also refuses restore while publishing.
 `X-Herdr-Session`, plus optionally `request_id` (a UUID), `confirmed: true` and the review's
 project ids. It answers 201 `{status: "draft", number, url, branch, commit, request_id, repeated}`. The revision covers
 the branch, the commit, every file's content, the base and the repository; anything that changed answers 409. Without
-`request_id` the content of the request is its id. The same id again answers 200 with the first result and does nothing;
-the same id with other content is refused.
+`request_id` the content of the request is its id. With a UUID, an identical completed request answers 200
+with the stored result, even after the commit changes the project record's revision. This requires current control,
+the original owner, checkout, pane and session, and the same request body. Reusing the UUID for changed content is refused.
 
-**If it stops half way** (a failed push or pull request), the review keeps showing the same revision and changes while the
-checkout stays as the attempt left it. Check the receipt before taking any further action.
+**If publication stops partway**, check the receipt first. Wait for an active request. If the outcome is
+unknown, inspect the local branch, remote tip and existing draft before deciding whether anything remains
+to do. Never automatically repeat a write. To continue an unfinished publication, reopen review in the
+original pane and confirm a new request with a fresh UUID. The earlier UUID remains reserved. Only the
+original owner in that pane can continue. If the session moved and the original pane is unavailable,
+reconcile the branch and draft manually.
 
 **Refused**, with the reason in the answer, in `publication.reason` and in the suggested description:
 
@@ -469,9 +474,44 @@ checkout with Claude Code 2.1.358, the CLI resumed in a second worktree but its
 transcript retained the source working directory and original absolute filenames.
 The agent ran as the same user with write access to the original checkout. Both trees
 shared Git metadata. The new worktree also omitted local edits and untracked files.
-Enabling file restore requires a verified private snapshot, a provider that can resume
+Resuming an agent inside a restored checkout would require a provider that can resume
 against its new paths, and an enforced write boundary protecting the source checkout
 and Git metadata. The existing worktree launcher provides no such boundary.
+
+### Recover historical files separately
+
+Set `terminal_gateway.checkpoint_file_snapshots: true` together with `checkpoint_restore: true`.
+Both default to off. Keep the audit directory outside every reviewed checkout. The gateway
+advertises `file_snapshot_v1` to control clients. Claude Code checkpoints with recoverable
+file backups include a `snapshot` preview. Its `files` array names files with historical
+content, `absent` lists paths that did not exist before the turn, and `skipped_files`
+maps excluded paths to reasons. A review with at least one preview offers `file_snapshot`
+in `restore.modes`. Codex remains conversation only.
+
+After confirmation, send the same restore request with `mode` set to `file_snapshot`,
+`confirmed` set to true and a new UUID in `request_id`. The checkpoint ID binds the
+preview and backup contents. Changes to the reviewed checkout or that preview invalidate
+the request. The gateway starts no agent and opens no tab. It writes only the selected
+historical files into a new private directory beside the gateway journal on the host.
+The original checkout stays untouched. No Git metadata or unrelated files are copied.
+A snapshot can cover at most 256 paths and 30 MB of content. Individual files are limited
+to 5 MiB. The gateway excludes ignored, linked and sensitive paths and checks known
+secret patterns. Treat exported files as private, since these checks cannot identify every secret.
+
+The 201 response includes `operation`, `mode`, `snapshot_path`, `restored_files`,
+`absent_files`, `skipped_files` and an empty `overwritten_edits` list. Subsequent reviews
+include the path and `undo_available` for intact snapshots. To archive one, send
+`POST .../review/restore/{operation}/undo` with JSON `{}`, `X-Herdr-Session` and
+a fresh UUID in `X-Herdr-Request-ID`. Edited snapshots are refused. Undo moves the
+private folder into the operation's `archive/files` directory. The response gives the
+new host path in `snapshot_path`. The operation remains visible as `archived`. Its
+files are still available for manual recovery. No request deletes an archive.
+
+An interrupted undo can resume with an empty, private archive directory owned by the
+service user. If the move finished before the journal update, review recognizes the
+archive by its original manifest and never moves it again. A changed archive or an
+occupied destination prevents another move. The host filesystem must support atomic
+no-replace renames (Linux or macOS).
 
 ## Recovering an interrupted review action
 
@@ -505,3 +545,7 @@ Request text is represented by a digest and is excluded from the lookup response
 
 The audit log is `~/.local/share/herdr-engineering/state/terminal-gateway.jsonl` (0600). It never contains what was
 typed, or labels. It is not rotated yet.
+
+### Incomplete historical snapshots
+
+If storage runs out or another file operation fails, the failed operation can retain partial private files. The owner can find their folder under **Earlier restores of this checkout**. Treat that folder as incomplete. It cannot be archived by the app. Inspect the failed operation and reclaim its partial files on the host before another attempt. No files in the active checkout are changed.

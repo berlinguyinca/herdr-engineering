@@ -1,0 +1,31 @@
+[run]
+branch = True
+patch = subprocess
+include =
+    */herdr_engineering/answer_target.py
+    */herdr_engineering/checkpoint_claude.py
+    */herdr_engineering/checkpoint_codex.py
+    */herdr_engineering/checkpoint_files.py
+    */herdr_engineering/device_outbox.py
+    */herdr_engineering/historical_snapshots.py
+    */herdr_engineering/native_handover.py
+    */herdr_engineering/native_launch.py
+    */herdr_engineering/native_reports.py
+    */herdr_engineering/native_review_records.py
+    */herdr_engineering/project_layout.py
+    */herdr_engineering/review_outcomes.py
+    */herdr_engineering/session_checkpoint_routes.py
+    */herdr_engineering/session_checkpoints.py
+    */herdr_engineering/session_publication.py
+    */herdr_engineering/terminal_gateway.py
+    */herdr_engineering/terminal_gateway_cli.py
+    */herdr_engineering/terminal_gateway_conversation.py
+    */herdr_engineering/terminal_gateway_events.py
+    */herdr_engineering/terminal_gateway_host.py
+    */herdr_engineering/terminal_gateway_identity.py
+    */herdr_engineering/terminal_gateway_install.py
+    */herdr_engineering/terminal_gateway_relay.py
+    */herdr_engineering/terminal_gateway_sessions.py
+    */herdr_engineering/terminal_gateway_setup.py
+    */herdr_engineering/terminal_gateway_tunnel.py
+    */herdr_engineering/terminal_gateway_typing.py

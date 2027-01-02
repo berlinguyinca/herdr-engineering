@@ -2,8 +2,8 @@
 # Per-module coverage gates, ported from the retired GitHub Actions workflows (agent-communications, build-metrics, cargo-host,
 # scratch-retention). Run by scripts/ci/unit-gates.sh in shard 1 (the required ci/woodpecker/pr/unit-gates context), inside its venv:
 #   bash scripts/ci/module-gates.sh
-# Each gate runs its module's tests under that module's own .coveragerc-* and then holds every file to 80% statements, branches and
-# functions with scripts/ci/check-cargo-coverage.py. Thresholds are unchanged from the workflows. Linux only: the macOS legs (APFS
+# Each gate uses its module-specific .coveragerc-*. The terminal gateway measures 80% statements, branches and functions
+# across 27 files together. Other modules apply the 80% targets per file with scripts/ci/check-cargo-coverage.py. Thresholds are unchanged from the workflows. Linux only: the macOS legs (APFS
 # volume, tests/test_scratch_swift_macos.py) are dropped, there is no macOS runner.
 # Gates that need a real Rust toolchain are skipped LOUDLY on a local host with none, and FAIL in CI unless HERDR_ALLOW_NO_CARGO=1
 # (scripts/ci/require-cargo.sh); the rest always run.
@@ -70,6 +70,17 @@ fi
 # env needs at least one assignment when herdr_env is empty; PATH is a harmless one.
 env PATH="$PATH" "${herdr_env[@]}" bash -c "$(declare -f cov); cov communications .coveragerc-communications -m 'not e2e' \
   tests/test_communications.py tests/control_plane/test_communications.py tests/control_plane/test_communications_postgres.py"
+
+# The gateway is one package across local, SSH and provider adapters. Use all 27 modules
+# as the denominator and include subprocesses (outbox, relay and CLI workers).
+echo "== module gate: native terminal gateway =="
+COVERAGE_FILE="$PWD/.superpowers/.coverage-terminal-gateway" python3 -m pytest -q -n 3 \
+  tests/test_terminal_gateway*.py tests/test_native_{handover,reports,review_records}.py \
+  tests/test_project_layout.py tests/test_session_checkpoint*.py tests/test_session_publication.py \
+  tests/test_review_outcomes.py tests/test_historical_snapshots.py tests/test_publication_push_receipt.py \
+  --cov --cov-config="$PWD/.coveragerc-terminal-gateway" \
+  --cov-report=json:.superpowers/terminal-gateway-coverage.json
+python3 scripts/ci/check-terminal-gateway-coverage.py .superpowers/terminal-gateway-coverage.json
 
 # build-metrics, Linux leg: coverage is measured the way the workflow did, with `coverage run`, so subprocess patching applies.
 echo "== module gate: build-metrics =="
