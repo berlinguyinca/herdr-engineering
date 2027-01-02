@@ -267,7 +267,6 @@ def test_checkpoint_restore_over_old_rows_equals_a_full_replay(durable):  # noqa
             "'2026-01-01'::timestamptz + make_interval(mins => $7::int), '2026-01-01'::timestamptz + make_interval(mins => $7::int))",
             f"old-{n}", n, event_type, kind, identity, json.dumps({**payload, "mission_id": "pi:a"}), n)
 
-    run(conn.execute("INSERT INTO missions(mission_id,title) VALUES ('pi:a','old')"))
     run(put(conn, "svc", 0, "service", "svc-one", "ServiceRegistered",
             {"service_name": "App", "host_id": "h", "port": 80, "status": "healthy"}, minute=0))
     run(old(1, "token_usage", "u1", "token_usage.recorded", {"request_id": "u1", "input_tokens": 3}))

@@ -1,9 +1,6 @@
 -- Drop the retired tables missions, mission_events and mission_stage_runs. Their rows are lost; other tables keep theirs.
 --
--- The Migrator does not apply files in this folder. Releases from before #1355 read `missions` at every start, and a
--- deployment applies migrations while the previous release still runs. So wait until a release with #1355 is live and
--- is also the one a rollback would return to. Then move this file to ../migrations/ under the next free number.
--- See docs/operations/drop-retired-tables.md.
+-- Requires a running release (and rollback target) containing #1355. See docs/operations/drop-retired-tables.md.
 --
 -- No CASCADE: a reference that is not listed here stops the drop, and the Migrator rolls everything back.
 

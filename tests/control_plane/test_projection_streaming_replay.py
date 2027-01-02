@@ -131,7 +131,7 @@ def reference_replay(conn, run):
     async def read():
         async with ProjectionStore(conn).snapshot() as point:
             structured = {name: [dict(r) for r in await conn.fetch(f"SELECT * FROM {name}")]
-                          for name in ("missions", "sessions", "services", "hosts")}
+                          for name in ("sessions", "services", "hosts")}
             raw = await _rows(conn, "SELECT * FROM fabric_events ORDER BY (projection_position IS NOT NULL),"
                                     "projection_position NULLS FIRST,ingest_timestamp,sequence,event_id")
             return structured, raw, {**point, "raw_rows": len(raw), "public_rows": sum(feed_visible(r) for r in raw)}
