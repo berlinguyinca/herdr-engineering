@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import re
+import select
 import stat
+import subprocess
+import time
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -21,6 +25,41 @@ def _label(value: object) -> str:
     ):
         raise ValueError
     return value.strip()
+
+
+def _schedule(row: dict, project: str) -> dict:
+    spec = row["trigger_spec"]
+    if not isinstance(spec, dict):
+        raise ValueError
+    if row["trigger_type"] == "interval":
+        amount = spec.get("amount", 1)
+        unit = spec.get("every", "minutes")
+        if type(amount) is not int or amount <= 0 or unit not in ("minutes", "hours", "days"):
+            raise ValueError
+        schedule = f"Every {amount} {unit}"
+    elif row["trigger_type"] == "daily":
+        days = spec.get("days") or []
+        clock = spec.get("time", "09:00")
+        if not isinstance(days, list) or any(
+            day not in ("mon", "tue", "wed", "thu", "fri", "sat", "sun") for day in days
+        ):
+            raise ValueError
+        datetime.strptime(clock, "%H:%M")
+        schedule = (", ".join(days) or "Daily") + " " + clock
+    else:
+        raise ValueError
+    if type(row["enabled"]) is not bool:
+        raise ValueError
+    upcoming = row.get("next_at")
+    return {
+        "id": _label(row["routine_id"]),
+        "project": _label(project),
+        "name": _label(row["name"]),
+        "schedule": schedule,
+        "timezone": _label(row["timezone"]),
+        "enabled": row["enabled"],
+        "next_at": datetime.fromisoformat(upcoming).isoformat() if upcoming else None,
+    }
 
 
 def _account(row: dict) -> dict:
@@ -71,7 +110,7 @@ def _account(row: dict) -> dict:
 
 
 def read_report(path: Path | None, user: str) -> dict:
-    """Read a bounded owner-only export. Invalid account data is withheld."""
+    """Read a bounded owner-only export. Invalid sections fail closed independently."""
     if path is None:
         return {}
     try:
@@ -89,9 +128,92 @@ def read_report(path: Path | None, user: str) -> dict:
         return {}
     result = {}
     try:
+        projects = data["projects"]
+        routines = data["routines"]
+        if isinstance(projects, dict) and isinstance(routines, list) and len(routines) <= 500:
+            rows = [
+                _schedule(r, projects[r["routine_id"]])
+                for r in routines
+                if r["routine_id"] in projects
+            ]
+            if len({r["id"] for r in rows}) == len(rows):
+                result["schedules"] = rows
+    except (ValueError, KeyError, TypeError, OverflowError):
+        pass
+    try:
         accounts = data["accounts"]
         if isinstance(accounts, list) and len(accounts) <= 128:
             result["accounts"] = [_account(a) for a in accounts]
     except (ValueError, KeyError, TypeError, OverflowError):
         pass
     return result
+
+
+def review_changes(cwd: Path, roots: tuple[Path, ...], session: str) -> dict:
+    """Only inspect an explicitly trusted checkout. No client-supplied paths or Git arguments."""
+    if not session or not cwd.is_absolute():
+        raise ValueError
+    path = cwd.resolve(strict=True)
+    root = max(
+        (r for r in roots if path.is_relative_to(r) and r == r.resolve(strict=True)),
+        key=lambda r: len(r.parts),
+        default=None,
+    )
+    if root is None:
+        raise ValueError
+
+    def git(*args: str) -> bytes:
+        env = {
+            "PATH": os.defpath,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_NO_LAZY_FETCH": "1",
+        }
+        with subprocess.Popen(
+            ["git", "-c", "core.fsmonitor=false", *args],
+            cwd=path,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as process:
+            try:
+                assert process.stdout is not None
+                deadline = time.monotonic() + 5
+                data = bytearray()
+                while len(data) <= 1_000_000:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                        raise ValueError
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if not chunk:
+                        if process.wait(timeout=max(0, deadline - time.monotonic())):
+                            raise ValueError
+                        return bytes(data)
+                    data.extend(chunk)
+                raise ValueError
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+    if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))) != root:
+        raise ValueError
+    branch = git("branch", "--show-current").decode().strip()
+    head = git("rev-parse", "HEAD")
+    patch = git(
+        "diff",
+        "--no-color",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--ignore-submodules=all",
+        "HEAD",
+        "--",
+    )
+    return {
+        "branch": branch or None,
+        "changes": patch.decode(errors="replace"),
+        "session_key": session,
+        "revision": hashlib.sha256(head + patch).hexdigest(),
+    }
