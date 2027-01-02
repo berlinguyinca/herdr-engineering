@@ -23,9 +23,11 @@ RESULTS = {
 
 
 def _key(agent: str, sid: Any) -> str | None:
-    if not isinstance(sid, str) or not sid or len(sid) > 256:
+    if not isinstance(sid, str) or not sid or len(sid) > 4096:
         return None
-    return _session_key({"agent": agent, "agent_session": {"kind": "id", "value": sid}})
+    return _session_key(
+        {"agent": agent, "agent_session": {"kind": "path" if agent == "pi" else "id", "value": sid}}
+    )
 
 
 def history(path: Path) -> list[dict[str, Any]]:
@@ -90,6 +92,10 @@ def _read(path: Path, inode: int, mtime: int, size: int) -> list[dict[str, Any]]
             continue
         row["status"] = RESULTS[kind]
         row["duration"] = at - row["started"]
-        if kind == "handoff.succeeded":
+        if kind == "handoff.succeeded" or (
+            kind == "handoff.stuck"
+            and str(event.get("reason")).split(":")[0].split(";")[0]
+            == "source_not_closed_successor_live"
+        ):
             row["destination"] = _key(agent, event.get("successor_session_id"))
     return sorted(chains.values(), key=lambda row: row["started"])[-LIMIT:]

@@ -88,3 +88,35 @@ def test_late_successor_identification_preserves_first_duration(tmp_path: Path):
     [row] = history(path)
     assert row["duration"] == 3
     assert row["destination"]
+
+
+def test_pi_paths_match_current_overview_and_kept_successor(tmp_path: Path):
+    from herdr_engineering.terminal_gateway_sessions import _session_key
+
+    path = tmp_path / "events.jsonl"
+    rows = [
+        {
+            "chain_id": "one",
+            "event": "handoff.triggered",
+            "at": "2026-10-01T04:00:00Z",
+            "harness": "pi",
+            "session_id": "/a.jsonl",
+        },
+        {
+            "chain_id": "one",
+            "event": "handoff.stuck",
+            "at": "2026-10-01T04:00:01Z",
+            "harness": "pi",
+            "reason": "source_not_closed_successor_live",
+            "successor_session_id": "/b.jsonl",
+        },
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows))
+    [item] = history(path)
+    assert item["source"] == _session_key(
+        {"agent": "pi", "agent_session": {"kind": "path", "value": "/a.jsonl"}}
+    )
+    assert item["destination"] == _session_key(
+        {"agent": "pi", "agent_session": {"kind": "path", "value": "/b.jsonl"}}
+    )
+    assert item["status"] == "stuck"
