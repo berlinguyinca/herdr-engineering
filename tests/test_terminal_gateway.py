@@ -598,12 +598,13 @@ def test_a_far_end_that_does_not_measure_is_an_error(tmp_path):
 @pytest.fixture
 def managed():
     """A server whose new shells find only our own programs: a real harness on this machine must never be started."""
-    with isolated_herdr("terminal-gateway-manage") as h:
+    with isolated_herdr("terminal-gateway-manage", use_program_path=True) as h:
         def snapshot() -> dict:
             out = subprocess.run(["herdr", "api", "snapshot"], env=h.env, cwd=h.root, capture_output=True, text=True,
                                  timeout=20, check=True).stdout
             return json.loads(out)["result"]["snapshot"]
         programs = h.program.parent
+        (programs / "python3").symlink_to(sys.executable)
         (programs / "opencode").write_text("#!/bin/sh\nexit 1\n")  # a harness that does not come up
         (programs / "opencode").chmod(0o755)
         for name in (".zshrc", ".profile", ".bashrc"):  # read after the system's own PATH setup, which puts its folders first
@@ -1056,7 +1057,9 @@ def test_a_slow_client_holds_herdr_back_instead_of_filling_memory(tmp_path):
                                f"    open({str(count)!r}, 'w').write(str(n))\n")
 
     async def scenario(client):
-        ws = await client.ws_connect("/v1/panes/w1:p1/terminal", max_msg_size=0)
+        # Supply the viewport. The frame producer is an unbounded terminal stream,
+        # not a finite pane-list command for the preliminary size probe.
+        ws = await client.ws_connect("/v1/panes/w1:p1/terminal?cols=80&rows=24", max_msg_size=0)
         ws._response.connection.transport.pause_reading()
         last, quiet = -1, 0
         while quiet < 10:  # one second without a byte accepted

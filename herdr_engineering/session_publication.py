@@ -3,7 +3,8 @@
 What is committed is everything ``git add -A`` would take: staged, unstaged and untracked files that are not ignored.
 The review shows exactly that, together with the commits the branch already has over the default branch, and the
 request is bound to it by its revision. Nothing here merges, arms auto-merge, forces a push, skips a hook, or touches
-the default or a protected branch. A request that stopped half way is continued by sending it again.
+the default or a protected branch. After an interruption, check the receipt and remote before reviewing and
+confirming a new request with a fresh UUID.
 """
 
 from __future__ import annotations
@@ -32,7 +33,6 @@ from aiohttp import web
 from .native_review_records import enrich
 from .ship.ghapi import GhApi, GhError
 from .ship.pipeline_config import PIPELINE_FILE, Mode, PipelineConfigError, parse_pipeline_config
-from .terminal_gateway_sessions import _session_key
 
 GIT_SECONDS = 20
 HOOK_SECONDS = 600  # a commit or a push, with the repository's hooks
@@ -48,6 +48,10 @@ MAX_TITLE = 256
 MAX_DESCRIPTION = 60_000
 MAX_KEPT_REQUESTS = 50
 MAX_BODY_BYTES = 128 * 1024
+_RECOVERY = (
+    "Check the receipt, local branch, remote and draft first. "
+    "To continue, review again and confirm with a new request ID."
+)
 _PANE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,63}")
 
 _FIELDS = {
@@ -1185,7 +1189,11 @@ class Publisher:
             snap = self.snapshot(root)
             unfinished = self._unfinished(snap, session, records)
             if unfinished and unfinished.get("principal") != principal:
-                raise Refused("an earlier publication needs reconciliation by its owner", 409)
+                raise Refused(
+                    "An earlier publication needs its owner in the original pane. "
+                    "If that pane is unavailable, reconcile the branch and draft manually.",
+                    409,
+                )
             if asked.revision != (unfinished["revision"] if unfinished else snap.revision):
                 raise Refused("the checkout changed since this review; look at it again", 409)
             if asked.branch != snap.branch:
@@ -1372,7 +1380,7 @@ class Publisher:
             if tip != commit:
                 raise Refused(
                     "The branch was pushed, but origin does not show the pushed commit. "
-                    "Send the request again to continue",
+                    + _RECOVERY,
                     502,
                 )
             return
@@ -1381,19 +1389,19 @@ class Publisher:
             self._save(snap.root, records, request_id, record)
             raise Refused(
                 "Committed locally. Origin could not be read, so it may have been pushed. "
-                "Send the request again to continue",
+                + _RECOVERY,
                 502,
             )
         if done is None:
             raise Refused(
                 "committed locally, but the push did not finish and origin does not have it. "
-                "Send the request again to continue",
+                + _RECOVERY,
                 502,
             )
         said = _printable(done.stderr.decode(errors="replace"), 400)
         said = re.sub(r"(?:https?|ssh)://\S+|\S+@\S+:\S+", "<remote>", said)
         raise Refused(
-            f"committed locally, but the push failed: {said}. Send the request again to continue",
+            f"committed locally, but the push failed: {said}. {_RECOVERY}",
             502,
         )
 
@@ -1415,9 +1423,7 @@ class Publisher:
                     {**text, "head": snap.branch, "base": snap.default, "draft": True},
                 )
             if made.get("draft") is not True:
-                raise Refused(
-                    "GitHub did not answer with a draft pull request; look at GitHub", 502
-                )
+                raise Refused("GitHub did not confirm a draft pull request. " + _RECOVERY, 502)
             return int(made["number"]), str(made.get("html_url") or "")
         except (
             GhError,
@@ -1430,7 +1436,7 @@ class Publisher:
         ) as exc:
             said = _printable(str(exc), 200)
             raise Refused(
-                f"the draft pull request was not made: {said}. Send the request again to continue",
+                f"the draft pull request could not be confirmed: {said}. {_RECOVERY}",
                 502,
             ) from exc
 
@@ -1465,51 +1471,60 @@ async def handle(gateway: Any, request: web.Request) -> web.Response:
     async def work() -> tuple[int, dict[str, Any]]:
         publisher: Publisher = gateway.publication
         try:
-            panes = (await gateway._snapshot()).get("panes", [])
-            current = next(
-                (p for p in panes if isinstance(p, dict) and p.get("pane_id") == pane), {}
-            )
-            key, cwd = _session_key(current), current.get("cwd")
-            if not key or not cwd or request.headers.get("X-Herdr-Session") != key:
+            scope = await gateway.checkpoints._scope(request)
+            key, cwd = scope.key, Path(scope.pane["cwd"])
+            if not scope.owner or request.headers.get("X-Herdr-Session") != key:
                 raise Refused("the agent session changed; nothing was published", 409)
-            busy = publisher.busy(panes, pane, cwd)
-            if gateway._changes.locked():  # a restore, among others, holds it
+            if await asyncio.to_thread(publisher.checkout, cwd) != scope.root:
+                raise Refused("publication is not enabled for this checkout", 404)
+            if gateway._changes.locked():
                 raise Refused(
                     "another change is being made on this computer; nothing was published. Try again",
                     409,
                 )
-            ids = ("project_id", "milestone_id", "session_id")
-            if any(k in body for k in ids):
 
-                def current_review() -> dict:
-                    root = publisher.snapshot(Path(cwd)).root
-                    return publisher.review(Path(cwd), key, {"session_key": key},
-                                            lambda r: enrich(r, gateway.cfg.review_records, request["ident"].user, root))  # fmt: skip
+            async def submit() -> tuple[int, dict[str, Any]]:
+                # Only a new write needs the current project record. A completed request
+                # already binds the exact original body (including all project IDs) and scope.
+                ids = ("project_id", "milestone_id", "session_id")
+                if any(k in body for k in ids):
 
-                fresh = await asyncio.to_thread(current_review)
-                if any(body.get(k) != fresh.get(k) for k in ids):
-                    raise Refused(
-                        "the project of this session changed; look at the review again", 409
-                    )
-            scope = await gateway.checkpoints._scope(request)
-            if scope.key != key or scope.pane["cwd"] != cwd or not scope.owner:
-                raise Refused("the agent session changed; nothing was published", 409)
-            if gateway._changes.locked():
-                raise Refused("another change is in progress", 409)
+                    def current_review() -> dict:
+                        return publisher.review(
+                            cwd,
+                            key,
+                            {"session_key": key},
+                            lambda r: enrich(
+                                r, gateway.cfg.review_records, scope.owner, scope.root
+                            ),
+                        )
+
+                    fresh = await asyncio.to_thread(current_review)
+                    if any(body.get(k) != fresh.get(k) for k in ids):
+                        raise Refused(
+                            "the project of this session changed; look at the review again", 409
+                        )
+                # Project checks may have waited on GitHub. Rebind the pane before committing.
+                current = await gateway.checkpoints._scope(request)
+                if (
+                    current.key != key
+                    or current.root != scope.root
+                    or current.owner != scope.owner
+                    or current.pane["cwd"] != scope.pane["cwd"]
+                ):
+                    raise Refused("the agent session changed; nothing was published", 409)
+                return await asyncio.to_thread(
+                    publisher.publish,
+                    cwd,
+                    key,
+                    body,
+                    busy=scope.others_working or current.others_working,
+                    actor=(scope.owner, pane),
+                )
+
             async with gateway._changes:
                 return await gateway.checkpoints.tracked(
-                    scope,
-                    "publish",
-                    body.get("request_id"),
-                    body,
-                    lambda: asyncio.to_thread(
-                        publisher.publish,
-                        Path(cwd),
-                        key,
-                        body,
-                        busy=busy,
-                        actor=(scope.owner, pane),
-                    ),
+                    scope, "publish", body.get("request_id"), body, submit
                 )
         except Refused as exc:
             return exc.status, {"error": exc.reason}

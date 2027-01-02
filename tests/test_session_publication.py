@@ -302,6 +302,7 @@ def test_a_pull_request_that_fails_is_continued_with_the_app_seeing_the_same_rev
     first = world.review()
     status, answer = world.publish(world.body(first))
     assert status == 502 and "pushed" in answer["error"] and world.remote() != ""
+    assert "new request ID" in answer["error"] and "Send the request again" not in answer["error"]
     world.gh_state(fail_create=False)
     retry = world.review()
     assert (retry["revision"], retry["changes"]) == (first["revision"], first["changes"])
@@ -1317,3 +1318,18 @@ def test_commit_hook_cannot_replace_confirmed_commit_message(world):
     status, answer = world.publish()
     assert status == 409 and "not pushed" in answer["error"]
     assert world.remote() == ""
+
+
+def test_unfinished_publication_stays_bound_to_the_original_pane(world):
+    world.edit()
+    world.hook("pre-push", "exit 1\n")
+    body = world.body(request_id="first-request")
+    assert world.publish(body, actor=("owner", "pane-a"))[0] == 502
+    head = git(world.repo, "rev-parse", "HEAD")
+    (world.repo / ".git/hooks/pre-push").unlink()
+    for who in (("owner", "pane-b"), ("other", "pane-a")):
+        status, answer = world.publish({**body, "request_id": "new-request"}, actor=who)
+        assert status == 409 and "original pane" in answer["error"]
+        assert world.remote() == "" and not world.writes()
+    assert world.publish({**body, "request_id": "new-request"}, actor=("owner", "pane-a"))[0] == 201
+    assert git(world.repo, "rev-parse", "HEAD") == world.remote() == head
