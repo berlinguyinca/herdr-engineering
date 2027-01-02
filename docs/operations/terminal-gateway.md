@@ -505,3 +505,9 @@ Request text is represented by a digest and is excluded from the lookup response
 
 The audit log is `~/.local/share/herdr-engineering/state/terminal-gateway.jsonl` (0600). It never contains what was
 typed, or labels. It is not rotated yet.
+
+### Native workspace inspection
+
+A local gateway can enable read-only workspace inspection for its authorized control clients. List trusted canonical checkout paths in `terminal_gateway.workspace_roots`, each also present in `review_roots`. The default is empty. Enabling this shares tracked working copies, recent commit subjects and private cached summary reports associated with current panes with **all control clients of this gateway**. Only opt in when each of those clients may read the entire project and its session reports. Name-based credential exclusions cannot detect sensitive content in arbitrary files.
+
+When the overview advertises `workspace_inspect_v1`, request `GET /v1/panes/{pane}/workspace` with the current opaque session key in `X-Herdr-Session`. Pass an optional relative `path` from the response to read a text preview. The first 2,000 indexed names are considered. A preview must be a regular, singly linked UTF-8 file owned by the gateway user, at most 256 KiB. Reports require an ID-backed session and a local cached Markdown report. Missing summaries never trigger inference. A changed identity requires a fresh overview.
