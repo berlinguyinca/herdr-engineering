@@ -17,7 +17,16 @@ class AnswerTarget:
         required = {"workspace", "tab", "pane", "terminal"}
         if (
             not isinstance(fields, dict)
-            or set(fields) not in (required, required | {"agent", "session"})
+            or set(fields)
+            not in (required, required | {"agent", "session"}, required | {"agent", "startup"})
+            or (
+                "startup" in fields
+                and (
+                    fields.get("agent") != "codex"
+                    or not isinstance(fields["startup"], str)
+                    or not fields["startup"].startswith("/")
+                )
+            )
             or fields["pane"] != pane
             or not all(
                 isinstance(value, str) and 0 < len(value) <= 256 and value.isprintable()
@@ -37,4 +46,31 @@ class AnswerTarget:
                 or current.get("terminal_id") == self.fields["terminal"]
             )
         ]
-        return len(candidates) == 1 and matching(self.fields, candidates[0])
+        if len(candidates) != 1:
+            return False
+        current = candidates[0]
+        if "startup" not in self.fields:
+            return matching(self.fields, current)
+        return (
+            current.get("agent") == "codex"
+            and not current.get("agent_session")
+            and current.get("cwd") == self.fields["startup"]
+            and all(
+                current.get(k + "_id") == self.fields[k]
+                for k in ("workspace", "tab", "pane", "terminal")
+            )
+        )
+
+    def permits(self, screen: list[str], keys: list[str] | None, text: str | None) -> bool:
+        if "startup" not in self.fields:
+            return True
+        lines = [row.strip() for row in screen]
+        return (
+            text is None
+            and keys in (["up"], ["down"], ["esc"], ["enter"], ["up", "enter"], ["down", "enter"])
+            and "Folder access" in lines
+            and self.fields["startup"] in lines
+            and any(line.startswith("Trust this folder?") for line in lines)
+            and any(line.lstrip("›❯ ") == "1. Trust and continue" for line in lines)
+            and any(line.lower().startswith("enter to confirm") for line in lines)
+        )

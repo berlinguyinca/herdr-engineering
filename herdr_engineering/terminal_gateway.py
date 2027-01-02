@@ -1050,7 +1050,7 @@ class Gateway:
         if far or not self.cfg.ssh_host:
             features.append("host_metrics_v1")
         if request["level"] == "control":
-            features.extend(("scoped_answer_v1", "keyboard_fresh_v1"))
+            features.extend(("scoped_answer_v1", "keyboard_fresh_v1", "startup_answer_v1"))
         if self.remember is not None:
             features.append("typing_requests_v1")
         if self.can_delegate(request["level"]):
@@ -1638,6 +1638,8 @@ class Gateway:
                 else None
             )
             screen, keys, text = answer_request(body)
+            if target is not None and not target.permits(screen, keys, text):
+                raise ValueError("unsupported startup prompt or input")
         except (ValueError, RecursionError) as exc:
             return web.json_response(
                 {"error": str(exc) if type(exc) is ValueError else "the body is not JSON"},
