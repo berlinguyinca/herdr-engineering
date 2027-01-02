@@ -80,3 +80,12 @@ def test_replaced_file_cannot_alias_private_content(tmp_path: Path) -> None:
     target.hardlink_to(private)
     with pytest.raises(ValueError):
         inspect_workspace(repo, "notes.txt")
+
+
+def test_only_staged_files_and_empty_preview(tmp_path: Path) -> None:
+    run(tmp_path, "init", "-q")
+    (tmp_path / "__init__.py").touch()
+    run(tmp_path, "add", ".")
+    result = inspect_workspace(tmp_path, "__init__.py")
+    assert result["text"] == ""
+    assert result["commits"] == []

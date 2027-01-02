@@ -1346,6 +1346,12 @@ class Gateway:
                 raise web.HTTPConflict()
             result["session_key"] = before[0]
             return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except HerdrError:
+            return web.json_response(
+                {"error": "herdr did not answer on this host"},
+                status=502,
+                headers={"Cache-Control": "no-store"},
+            )
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             raise web.HTTPNotFound() from None
 

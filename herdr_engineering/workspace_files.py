@@ -43,13 +43,22 @@ def inspect_workspace(root: Path, name: str = "") -> dict[str, Any]:
     listing = _git(root, "ls-files", "-z", "--cached")
     if len(listing) > 8_000_000:
         raise ValueError("checkout index too large")
-    entries = list(dict.fromkeys(n for n in listing.decode().split("\0") if n))
+    entries = list(
+        dict.fromkeys(n for n in listing.decode(errors="surrogateescape").split("\0") if n)
+    )
     names = [n for n in entries[:MAX_NAMES] if n.isprintable() and len(n) <= 512]
     refused = files.refused(root, names)
     allowed = [n for n in names if n not in refused]
-    log = _git(root, "log", "-40", "--no-show-signature", "--format=%H%x00%s").decode(
-        errors="replace"
-    )
+    try:
+        _git(root, "rev-parse", "--verify", "--quiet", "HEAD")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        log = ""
+    else:
+        log = _git(root, "log", "-40", "--no-show-signature", "--format=%H%x00%s").decode(
+            errors="replace"
+        )
     commits = []
     for row in log.splitlines():
         sha, sep, subject = row.partition("\0")
@@ -64,7 +73,7 @@ def inspect_workspace(root: Path, name: str = "") -> dict[str, Any]:
         if name not in allowed:
             raise ValueError("unavailable file")
         data = _single_file(root, name)
-        if not data or b"\0" in data:
+        if data is None or b"\0" in data:
             raise ValueError("unavailable preview")
         response.update(text=data.decode(), path=name, version=files.digest(data))
     return response
