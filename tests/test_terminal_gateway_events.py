@@ -241,3 +241,23 @@ def test_an_unknown_message_ends_the_connection(tmp_path):
                     pass
             assert ws.close_code == 1008, text
     drive(Gateway(config(tmp_path), whois=lambda ip: IPAD, env=env_for(tmp_path)), scenario)
+
+
+@requires_http
+def test_lost_listener_reports_unknown_without_overwriting_completed_replies():
+    from aiohttp.web import WebSocketResponse
+
+    from herdr_engineering.terminal_gateway_events import _Device
+
+    async def disconnect():
+        receiver = _Device(WebSocketResponse(), "tablet", "local", 1)
+        lost = asyncio.get_running_loop().create_future()
+        played = asyncio.get_running_loop().create_future()
+        played.set_result({"ok": True})
+        receiver.waiting.update({"a": lost, "b": played})
+        receiver.disconnect()
+        receiver.disconnect()
+        assert await asyncio.wait_for(lost, 1) == {"ok": False, "error": "device disconnected before confirming playback"}
+        assert await played == {"ok": True}
+
+    asyncio.run(disconnect())

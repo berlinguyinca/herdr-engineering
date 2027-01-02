@@ -58,6 +58,7 @@ import time
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,9 @@ from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
 from .native_review_records import enrich
 from .project_layout import Layout
+from .session_checkpoint_routes import CheckpointRoutes
+from .session_publication import Publisher
+from .session_publication import handle as handle_publication
 from .terminal_gateway_conversation import DEFAULT_MESSAGES, MAX_MESSAGES, of_pane
 from .terminal_gateway_events import Events
 from .terminal_gateway_host import new_sampler, read_host
@@ -201,6 +205,8 @@ _KEYS = {
     "native_handover",
     "review_records",
     "review_roots",
+    "publish_roots",
+    "checkpoint_restore",
     "worktree_roots",
     "launch_profiles",
 }
@@ -239,7 +245,9 @@ class GatewayConfig:
     native_report: Path | None = None
     native_handover: bool = False
     review_records: Path | None = None
+    checkpoint_restore: bool = False  # restore conversations to before a message
     review_roots: tuple[Path, ...] = ()
+    publish_roots: tuple[Path, ...] = ()
 
     def lookup(self, ip: str) -> Identity | None:
         return tailscale_source(self.tailscaled_socket).lookup(ip)
@@ -259,6 +267,23 @@ def _number(raw: Mapping[str, Any], key: str, default: int, low: int, high: int)
             f"terminal_gateway.{key} must be a whole number from {low} to {high}"
         )
     return value
+
+
+def _checkout_roots(raw: Mapping[str, Any], key: str) -> list[str]:
+    roots = raw.get(key, [])
+    message = f"{key} must list canonical absolute checkout paths without symlinks"
+    try:
+        valid = isinstance(roots, list) and all(
+            isinstance(root, str)
+            and Path(root).is_absolute()
+            and Path(root).resolve() == Path(root)
+            for root in roots
+        )
+    except (OSError, RuntimeError, ValueError):
+        valid = False
+    if not valid:
+        raise GatewayConfigError(message)
+    return roots
 
 
 def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
@@ -314,13 +339,13 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         raise GatewayConfigError("terminal_gateway.ssh_host must be a host name, or user@host")
     if text["ssh_python"] and not text["ssh_host"]:
         raise GatewayConfigError("terminal_gateway.ssh_python needs ssh_host")
-    report, roots = raw.get("native_report"), raw.get("review_roots", [])
-    if not isinstance(roots, list) or not all(
-        isinstance(r, str) and Path(r).is_absolute() for r in roots
-    ):
-        raise GatewayConfigError("review_roots must list absolute checkout paths")
+    report = raw.get("native_report")
+    roots = _checkout_roots(raw, "review_roots")
     if report is not None and not (isinstance(report, str) and Path(report).is_absolute()):
         raise GatewayConfigError("native_report must be an absolute path")
+    publish = raw.get("publish_roots", [])
+    if not isinstance(publish, list) or any(r not in roots for r in publish):
+        raise GatewayConfigError("publish_roots must list checkouts that are in review_roots")
     records = raw.get("review_records")
     if records is not None and (
         not roots
@@ -331,11 +356,7 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         raise GatewayConfigError(
             "review_records must be an absolute path outside the approved checkouts"
         )
-    worktrees = raw.get("worktree_roots", [])
-    if not isinstance(worktrees, list) or not all(
-        isinstance(r, str) and Path(r).is_absolute() for r in worktrees
-    ):
-        raise GatewayConfigError("worktree_roots must list absolute checkout paths")
+    worktrees = _checkout_roots(raw, "worktree_roots")
     try:
         launch_profiles = profiles(raw.get("launch_profiles", {}))
     except ValueError:
@@ -343,10 +364,15 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     native_handover = raw.get("native_handover", False)
     if type(native_handover) is not bool or (native_handover and text["ssh_host"]):
         raise GatewayConfigError("native_handover must be a boolean and requires a local gateway")
+    checkpoint_restore = raw.get("checkpoint_restore", False)
+    if type(checkpoint_restore) is not bool or (checkpoint_restore and not roots):
+        raise GatewayConfigError("checkpoint_restore must be a boolean and needs review_roots")
     if text["ssh_host"] and (roots or report or launch_profiles or worktrees):
         raise GatewayConfigError("native reports and checkout review require a local gateway")
     return GatewayConfig(
         review_records=Path(records) if records else None,
+        publish_roots=tuple(map(Path, publish)),
+        checkpoint_restore=checkpoint_restore,
         native_handover=native_handover,
         launch_profiles=launch_profiles,
         worktree_roots=tuple(map(Path, worktrees)),
@@ -597,6 +623,7 @@ class Gateway:
             self.cfg.audit_log, **({"ssh_host": self.cfg.ssh_host} if self.cfg.ssh_host else {})
         )
         self.sessions = SessionReader(Path((self.env or os.environ).get("HOME") or Path.home()))
+        self.checkpoints = CheckpointRoutes(self, HerdrError)
         self._reading: asyncio.Task[dict[str, list]] | None = (
             None  # the overview being read, shared by whoever asks now
         )
@@ -617,6 +644,9 @@ class Gateway:
         self.events = Events(self)
         self.jobs = Jobs()
         self.requests = TypingRequests()
+        self.publication = Publisher(
+            self.cfg.publish_roots, self.cfg.audit_log.parent / "publications", env=self.env
+        )
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self._guard], client_max_size=MAX_INPUT_BYTES)
@@ -637,6 +667,8 @@ class Gateway:
         app.router.add_get("/v1/schedules", self._report)
         app.router.add_get("/v1/usage", self._report)
         app.router.add_get("/v1/panes/{pane}/review", self._review)
+        app.router.add_post("/v1/panes/{pane}/review/publish", partial(handle_publication, self))
+        self.checkpoints.add(app.router)
         app.router.add_get("/v1/panes/{pane}/text", self._text)
         app.router.add_post("/v1/panes/{pane}/message", self._message)
         app.router.add_post("/v1/panes/{pane}/answer", self._answer)
@@ -953,21 +985,33 @@ class Gateway:
         }
 
     async def _overview(self, request: web.Request) -> web.Response:
-        if self._reading is None or self._reading.done():
-            self._reading = asyncio.create_task(self.read_overview())
+        fresh = request.headers.getall("X-Herdr-Fresh", [])
+        headers = {"Cache-Control": "no-store"}
+        if fresh and request["level"] != "control":
+            raise web.HTTPForbidden(headers=headers)
+        if fresh and fresh != ["keyboard"]:
+            raise web.HTTPBadRequest(headers=headers)
         try:
-            found = await asyncio.shield(
-                self._reading
-            )  # one caller leaving must not cancel the others' reading
+            if fresh:
+                # A keyboard grant must be verified against a snapshot begun after this
+                # request. Neither consume nor replace another caller's in-flight read.
+                found = await self.read_overview()
+                headers["X-Herdr-Fresh"] = "keyboard"
+            else:
+                if self._reading is None or self._reading.done():
+                    self._reading = asyncio.create_task(self.read_overview())
+                found = await asyncio.shield(self._reading)
         except HerdrError:
-            return web.json_response({"error": "herdr did not answer on this host"}, status=502)
+            return web.json_response(
+                {"error": "herdr did not answer on this host"}, status=502, headers=headers
+            )
         features = [*FEATURES, *self.layout_features(request["level"])]
         far = found.get("host_metrics") is True  # an older far end does not know how
         found = {k: v for k, v in found.items() if k != "host_metrics"}
         if far or not self.cfg.ssh_host:
             features.append("host_metrics_v1")
         if request["level"] == "control":
-            features.append("scoped_answer_v1")
+            features.extend(("scoped_answer_v1", "keyboard_fresh_v1"))
         if self.remember is not None:
             features.append("typing_requests_v1")
         if self.can_delegate(request["level"]):
@@ -982,7 +1026,9 @@ class Gateway:
                 }:
                     features.append("worktree_v1:" + pane["pane_id"])
             if self.cfg.review_roots:
-                features.append("session_review_v1")
+                features.extend(("session_review_v1", "review_outcomes_v1"))
+                features.extend(self.publication.features())
+                features.extend(self.checkpoints.features())
             if self.cfg.native_report:
                 report = await asyncio.to_thread(
                     read_report, self.cfg.native_report, request["ident"].user
@@ -991,7 +1037,9 @@ class Gateway:
                     features.append("schedules_v1")
                 if "accounts" in report:
                     features.append("usage_v1")
-        return web.json_response({**found, "access": request["level"], "features": features})
+        return web.json_response(
+            {**found, "access": request["level"], "features": features}, headers=headers
+        )
 
     # -- this computer -------------------------------------------------------------------------------------------------
     def _sample_host(self) -> dict[str, Any]:
@@ -1202,27 +1250,28 @@ class Gateway:
             pane = job.destination.fields["pane"]
 
             async def dispatch() -> tuple[int, dict[str, Any]]:
-                async with self._changes:
-                    current = await snapshot()
-                    if self.jobs.find(owner, identifier) is not job:
-                        raise DestinationChanged
-                    job.begin(action["prompt"], current.get("panes", []))
-                    try:
-                        await self._herdr("agent", "prompt", pane, action["prompt"])
-                    except HerdrError as exc:
-                        job.finish(
-                            "rejected"
-                            if exc.code in ("agent_blocked", "pane_not_found", "agent_not_found")
-                            else "unknown"
-                        )
-                    else:
-                        job.finish("submitted")
-                    finally:
-                        if job.status == "sending":
-                            job.finish("unknown")
-                    return 200, job.response()
+                current = await snapshot()
+                if self.jobs.find(owner, identifier) is not job:
+                    raise DestinationChanged
+                job.begin(action["prompt"], current.get("panes", []))
+                try:
+                    await self._herdr("agent", "prompt", pane, action["prompt"])
+                except HerdrError as exc:
+                    job.finish(
+                        "rejected"
+                        if exc.code in ("agent_blocked", "pane_not_found", "agent_not_found")
+                        else "unknown"
+                    )
+                else:
+                    job.finish("submitted")
+                finally:
+                    if job.status == "sending":
+                        job.finish("unknown")
+                return 200, job.response()
 
-            reply = await self._recorded(request, "agent.handover", {"pane": pane}, dispatch)
+            reply = await self._serialized_change(
+                request, lambda: self._recorded(request, "agent.handover", {"pane": pane}, dispatch)
+            )
             reply.headers.update(headers)
             return reply
         except DestinationChanged:
@@ -1257,12 +1306,14 @@ class Gateway:
             key = _session_key(current)
             if not key or not current.get("cwd"):
                 raise web.HTTPConflict()
+            busy = self.publication.busy(panes, current.get("pane_id"), current["cwd"])
             return (
                 key,
                 current["cwd"],
                 current.get("terminal_id"),
                 current.get("workspace_id"),
                 current.get("tab_id"),
+                busy,
             )
 
         try:
@@ -1274,10 +1325,22 @@ class Gateway:
                 (r for r in self.cfg.review_roots if Path(before[1]).resolve().is_relative_to(r)),
                 key=lambda r: len(r.parts),
             )
-            result = await asyncio.to_thread(
-                enrich, result, self.cfg.review_records, request["ident"].user, root
+            annotate = partial(
+                enrich, path=self.cfg.review_records, owner=request["ident"].user, root=root
             )
-            if before != await scope():
+            if self.cfg.publish_roots:
+                result = await asyncio.to_thread(
+                    self.publication.review,
+                    Path(before[1]),
+                    before[0],
+                    result,
+                    annotate,
+                    busy=before[5],
+                )
+            else:
+                result = await asyncio.to_thread(annotate, result)
+            result = await self.checkpoints.view(request, root, result)
+            if before[:5] != (await scope())[:5]:
                 raise web.HTTPConflict()
         except (ValueError, OSError, HerdrError, subprocess.SubprocessError):
             return web.json_response(
@@ -1567,6 +1630,24 @@ class Gateway:
         return await self._recorded(request, "file.save", {"file_bytes": len(data)}, work)
 
     # -- changes -------------------------------------------------------------------------------------------------------
+    async def _serialized_change(
+        self, request: web.Request, work: Callable[[], Awaitable[web.Response]]
+    ) -> web.Response:
+        """Check the same principal under the lock, using this listener's own authentication."""
+        original = request["ident"]
+
+        async def authorized(current: web.Request) -> web.Response:
+            if current["level"] != "control" or current["ident"] != original:
+                return web.json_response(
+                    {"error": "Control access changed. Nothing was sent."}, status=403
+                )
+            return await work()
+
+        async with self._changes:
+            response = await self._guard(request, authorized)
+            assert isinstance(response, web.Response)
+            return response
+
     def _change(self, action: str) -> Callable[[web.Request], Awaitable[web.Response]]:
         async def handler(request: web.Request) -> web.Response:
             if request["level"] != "control":  # before anything about the request is looked at
@@ -1603,8 +1684,9 @@ class Gateway:
                 return web.json_response({"error": "too many changes are waiting"}, status=503)
             self._queued += 1
             try:
-                async with self._changes:
-                    return await self._apply(request, action, values)
+                return await self._serialized_change(
+                    request, lambda: self._apply(request, action, values)
+                )
             finally:
                 self._queued -= 1
 

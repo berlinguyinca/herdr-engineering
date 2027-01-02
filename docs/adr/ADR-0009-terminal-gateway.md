@@ -21,13 +21,16 @@ Measured on the pinned Herdr 0.9.1:
 ## Decision
 
 1. Each host may run `herdr-eng terminal-gateway serve`, a small process that translates those two Herdr commands to a
-   WebSocket. It is off until configured and is not started by any installer.
+   WebSocket. It is off by default. An explicit terminal-gateway install or setup configures and starts its user service.
 2. This narrows an earlier rule. "The server must never spawn a terminal itself" still holds for the control plane. The
    gateway puts live input to panes on the tailnet and, for devices that may type, also creates and closes workspaces,
    tabs and panes and starts one of four named agents in a new one (amended 2026-12-26, so that the app can arrange
    panes as Herdr does). Such a device can already run anything in a pane, so this adds no authority. The client sends
-   ids, a label and choices from fixed lists, never a path or a command; nothing it does moves the focus; a change is
-   recorded before Herdr is asked, and without a record there is no change.
+   IDs, a label and fixed choices. For `POST /v1/launch` the client also echoes the source pane's working directory.
+   The gateway verifies that directory against the live pane. Only the operator configures agent arguments and
+   approved worktree roots. An explicit new-worktree launch creates a feature branch and sibling directory with
+   gateway-generated names. The original focus stays put. The gateway records each change before asking Herdr
+   and refuses the change if the audit record cannot be written.
 3. Access is the caller's tailnet identity, denied by default: a listed login may watch; typing also needs that
    login's device on a second list. There are no tokens to store on a phone. Open streams are re-checked, so revoking a
    device ends them.
