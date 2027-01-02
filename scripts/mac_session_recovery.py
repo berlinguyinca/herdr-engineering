@@ -98,29 +98,38 @@ def start_time(pid: int) -> int:
     return int(started.timestamp())
 
 
-def identity(pid: int, started: int, cwd: Path) -> str | None:
-    root = HOME / ".codex"
+def identity(pid: int, started: int, cwd: Path, *, home: Path = HOME) -> str | None:
+    root = home / ".codex"
     logs, state = root / "logs_2.sqlite", root / "state_5.sqlite"
     with sqlite3.connect(logs.as_uri() + "?mode=ro", uri=True, timeout=1) as db:
         db.execute("ATTACH DATABASE ? AS records", (state.as_uri() + "?mode=ro",))
         rows = db.execute(
-            """SELECT DISTINCT l.process_uuid, t.id, t.cwd, t.rollout_path
-               FROM logs l JOIN records.threads t ON t.id = l.thread_id
-               WHERE l.process_uuid LIKE ? AND l.ts >= ? AND t.archived = 0
-               AND t.source IN ('cli','vscode') LIMIT 2""",
+            """SELECT DISTINCT process_uuid, thread_id FROM logs
+               WHERE process_uuid LIKE ? AND ts >= ? AND thread_id IS NOT NULL LIMIT 2""",
             (f"pid:{pid}:%", started),
         ).fetchall()
-    if len(rows) != 1:
+        thread = unique_thread([row[1] for row in rows])
+        if len(rows) != 1 or not thread:
+            return None
+        record = db.execute(
+            """SELECT cwd, rollout_path FROM records.threads WHERE id = ?
+               AND archived = 0 AND source IN ('cli','vscode')""",
+            (thread,),
+        ).fetchone()
+    if not record or Path(record[0]).resolve() != cwd:
         return None
-    _, thread, folder, rollout = rows[0]
-    if Path(folder).resolve() != cwd or not unique_thread([thread]):
-        return None
+    rollout = record[1]
     path = Path(rollout).resolve(strict=True)
     if not path.is_relative_to((root / "sessions").resolve()) or not path.is_file():
         return None
     with path.open("rb") as stream:
         first = json.loads(stream.readline(1024 * 1024))
-    if first.get("type") == "session_meta" and first["payload"]["id"] == thread:
+    if (
+        isinstance(first, dict)
+        and first.get("type") == "session_meta"
+        and isinstance(first.get("payload"), dict)
+        and first["payload"].get("id") == thread
+    ):
         return thread
     return None
 

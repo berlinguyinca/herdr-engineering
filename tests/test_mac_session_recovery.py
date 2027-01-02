@@ -53,3 +53,35 @@ def test_installed_jobs_are_pinned_to_private_home(tmp_path):
         installed = Path(plistlib.loads(path.read_bytes())["ProgramArguments"][2])
         assert installed.is_relative_to(tmp_path)
         assert installed.read_bytes() == script.read_bytes()
+
+
+def test_unindexed_conversation_blocks_repair(tmp_path):
+    import json
+    import sqlite3
+
+    from scripts.mac_session_recovery import identity
+
+    root = tmp_path / ".codex"
+    (root / "sessions").mkdir(parents=True)
+    primary, unknown = str(uuid4()), str(uuid4())
+    path = root / "sessions/primary.jsonl"
+    path.write_text(json.dumps({"type": "session_meta", "payload": {"id": primary}}))
+    with sqlite3.connect(root / "state_5.sqlite") as state:
+        state.execute(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, rollout_path TEXT, archived INT, source TEXT)"
+        )
+        state.execute(
+            "INSERT INTO threads VALUES(?,?,?,0,'cli')", (primary, str(tmp_path), str(path))
+        )
+    with sqlite3.connect(root / "logs_2.sqlite") as logs:
+        logs.execute("CREATE TABLE logs(process_uuid TEXT,thread_id TEXT, ts INTEGER)")
+        logs.execute("INSERT INTO logs VALUES('pid:42:first',?,100)", (primary,))
+        logs.commit()
+        assert identity(42, 100, tmp_path, home=tmp_path) == primary
+        logs.execute("INSERT INTO logs VALUES('pid:42:first',?,101)", (unknown,))
+        logs.commit()
+        assert identity(42, 100, tmp_path, home=tmp_path) is None
+        logs.execute("DELETE FROM logs WHERE thread_id=?", (unknown,))
+        logs.commit()
+        path.write_text("[]")
+        assert identity(42, 100, tmp_path, home=tmp_path) is None
