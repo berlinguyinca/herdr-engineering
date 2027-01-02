@@ -78,9 +78,13 @@ def api(*args: str) -> dict:
     return json.loads(command(str(HERDR), "--session", "default", *args))["result"]
 
 
-def binding(pane_id: str) -> tuple[str, int, int, Path] | None:
+def binding(pane_id: str, expected: str | None = None) -> tuple[str, int, int, Path] | None:
     pane = api("pane", "get", pane_id)["pane"]
-    if not candidate(pane.get("agent"), pane.get("agent_session")):
+    if expected is not None:
+        ref = pane.get("agent_session") or {}
+        if pane.get("agent") != "codex" or ref.get("kind") != "id" or ref.get("value") != expected:
+            return None
+    elif not candidate(pane.get("agent"), pane.get("agent_session")):
         return None
     rows = api("pane", "process-info", "--pane", pane_id)["process_info"]["foreground_processes"]
     if len(rows) != 1 or rows[0]["name"] != "codex":
@@ -139,7 +143,12 @@ def repair(pane_id: str, check: bool) -> bool:
     if not before:
         return False
     thread = identity(*before[1:])
-    if not thread or binding(pane_id) != before or identity(*before[1:]) != thread:
+    if (
+        not thread
+        or binding(pane_id) != before
+        or identity(*before[1:]) != thread
+        or binding(pane_id) != before
+    ):
         return False
     if check:
         return True
@@ -160,11 +169,7 @@ def repair(pane_id: str, check: bool) -> bool:
         "--agent-session-id",
         thread,
     )
-    after = api("pane", "get", pane_id)["pane"]
-    ref = after.get("agent_session") or {}
-    return (
-        after["terminal_id"] == before[0] and ref.get("kind") == "id" and ref.get("value") == thread
-    )
+    return binding(pane_id, expected=thread) == before
 
 
 def should_start(action: str, running: bool, layout: Path) -> bool:
