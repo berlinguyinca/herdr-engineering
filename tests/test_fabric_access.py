@@ -72,8 +72,9 @@ def test_garbage_peers_denied(peer):
     assert not policy({}).decide(peer)[0]
 
 
-def test_local_api_client_parses_whois(tmp_path):
-    sock = str(tmp_path / "ts.sock")
+def test_local_api_client_parses_whois(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # Unix socket names have a short platform limit.
+    sock = "ts.sock"
 
     class H(socketserver.StreamRequestHandler):
         def handle(self):
@@ -95,7 +96,7 @@ def test_local_api_client_parses_whois(tmp_path):
         assert ident == Identity(None, ("tag:dev",), "ci-box.tail.ts.net")
         assert w.lookup("100.64.0.9") is None
         with pytest.raises(OSError):
-            TailscaleWhois([str(tmp_path / "missing.sock")]).lookup("100.64.0.5")
+            TailscaleWhois(["missing.sock"]).lookup("100.64.0.5")
     finally:
         srv.shutdown(); srv.server_close(); os.unlink(sock) if os.path.exists(sock) else None
 

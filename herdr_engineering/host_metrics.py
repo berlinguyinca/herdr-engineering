@@ -210,20 +210,23 @@ def _pct(used: float, total: float) -> float:
 
 def _parse_size(s: str) -> int:
     m = re.match(r"([\d.]+)([KMGT]?)", s)
+    if m is None:
+        raise ValueError("invalid size")
     mult = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}[m.group(2)]
     return int(float(m.group(1)) * mult)
 
 
 class HostSampler:
     def __init__(self, agent_lookup: Callable[[int], str | None] = lambda pid: None,
-                 agent_binaries=DEFAULT_AGENT_BINARIES) -> None:
+                 agent_binaries=DEFAULT_AGENT_BINARIES, *, use_sudo: bool = True) -> None:
         self._agent_lookup = agent_lookup
         self._agent_binaries = tuple(agent_binaries)
+        self._use_sudo = use_sudo  # for the GPU's use on a Mac; off where a remote request starts the reading
         self._prev_cpu: tuple[int, int] | None = None
         self._prev_net: tuple[float, int, int] | None = None
         self._probe_lock = threading.Lock()
         self._stuck: dict[str, threading.Thread] = {}
-        self._probe_deadline = 0.0
+        self._probe_deadline: float | None = 0.0
 
     # -- I/O seams (patched in tests) ------------------------------------
     def _read(self, path: str) -> str:
@@ -259,6 +262,17 @@ class HostSampler:
             for g in out["gpus"]:  # unified memory: report system RAM use
                 g["vram_used_b"], g["vram_total_b"] = out["mem_used_b"], out["mem_total_b"]
         return out
+
+    def prime(self) -> None:
+        """Only the first of the two readings CPU and network rates need, so that the next ``sample()`` has them.
+
+        macOS takes its CPU figure from ``top`` in one go; only the network needs a reading before."""
+        steps = [self._mac_net] if platform.system() == "Darwin" else [self._linux_cpu, self._linux_net]
+        for step in steps:
+            try:
+                step()
+            except Exception:  # noqa: BLE001 - as in sample(): the field is then omitted
+                pass
 
     # -- shared ----------------------------------------------------------
     def _cpu_delta(self, cur: tuple[int, int]) -> dict:
@@ -327,8 +341,11 @@ class HostSampler:
         if total <= 0:
             return None
         used = total - st.f_bfree * st.f_frsize
+        # A read-only image is as full as it was built: listed, it would look critical for
+        # good. "/" stays, as macOS seals the volume that stands for the main disk.
+        ro = path != "/" and bool(getattr(st, "f_flag", 0) & os.ST_RDONLY)
         return {"path": path, "pct": _pct(used, total), "used_b": used, "total_b": total,
-                "_dev": (self._st_dev(path), total)}
+                "_dev": (self._st_dev(path), total), "_ro": ro}
 
     def _st_dev(self, path: str):
         try:
@@ -352,7 +369,7 @@ class HostSampler:
         return {"disk": u["pct"]} if u else {}
 
     def _cap_mounts(self, mounts: list[dict]) -> dict:
-        mounts = [{k: v for k, v in m.items() if k != "_dev"}
+        mounts = [{k: v for k, v in m.items() if not k.startswith("_")}
                   for m in sorted(mounts, key=lambda m: m["path"])[:MAX_MOUNTS]]
         return {"mounts": mounts} if mounts else {}
 
@@ -368,7 +385,7 @@ class HostSampler:
         if platform.system() == "Darwin":
             txt = self._try(["system_profiler", "SPDisplaysDataType", "-json"])
             gpus = parse_apple_gpu(txt) if txt else []
-            if gpus and self._try(["sudo", "-n", "true"]) is not None:
+            if gpus and self._use_sudo and self._try(["sudo", "-n", "true"]) is not None:
                 pm = self._try(["sudo", "-n", "powermetrics", "--samplers", "gpu_power",
                                 "-n", "1", "-i", "200"])
                 m = re.search(r"GPU (?:HW )?active residency:\s+([\d.]+)%", pm or "")
@@ -453,7 +470,7 @@ class HostSampler:
                 u = self._usage(path)
             except OSError:
                 continue
-            if u:
+            if u and not u["_ro"]:
                 mounts.append(u)
         return self._cap_mounts(self._dedupe(mounts))
 
@@ -481,7 +498,10 @@ class HostSampler:
     def _mac_mem(self) -> dict:
         total = int(self._run(["sysctl", "-n", "hw.memsize"]).strip())
         vm = self._run(["vm_stat"])
-        ps = int(re.search(r"page size of (\d+) bytes", vm).group(1))
+        page_size = re.search(r"page size of (\d+) bytes", vm)
+        if page_size is None:
+            raise ValueError("missing page size")
+        ps = int(page_size.group(1))
 
         def pages(label: str) -> int:
             m = re.search(rf"{label}:\s+(\d+)", vm)
@@ -528,13 +548,20 @@ class HostSampler:
             if len(f) < 6 or not f[0].startswith("/dev/"):
                 continue
             path = " ".join(f[8:]) if len(f) >= 9 else f[-1]
+            # Apple's own helper volumes; of them only Data holds what the user stores.
+            if path == "/Volumes/Recovery" or (path.startswith("/System/Volumes/")
+                                               and path != "/System/Volumes/Data"):
+                continue
             try:
                 u = self._usage(path)
             except OSError:
                 continue
-            if u and not path.startswith(("/System/Volumes/VM", "/System/Volumes/Preboot",
-                                          "/System/Volumes/Update")):
+            if u and not u["_ro"]:
                 mounts.append(u)
+        # In one APFS container "/" and Data report the same size and use: "/" stands for both.
+        root = next((m["total_b"] for m in mounts if m["path"] == "/"), None)
+        mounts = [m for m in mounts
+                  if m["path"] != "/System/Volumes/Data" or m["total_b"] != root]
         return self._cap_mounts(self._dedupe(mounts))
 
 
@@ -630,9 +657,9 @@ def read_updates() -> dict:
                        env={**os.environ, "LC_ALL": "C"})
             if out is not None:
                 res = parse_apt_simulate(out)
-        elif platform.system() == "Darwin" and _find_brew():
+        elif platform.system() == "Darwin" and (brew := _find_brew()):
             res = _updates("brew")
-            out = _run([_find_brew(), "outdated", "--json=v2"], timeout=_PKG_TIMEOUT)
+            out = _run([brew, "outdated", "--json=v2"], timeout=_PKG_TIMEOUT)
             if out is not None:
                 res = parse_brew_outdated(out)
     except Exception:  # noqa: BLE001 - unparsable output means unknown
@@ -683,7 +710,7 @@ def _pi_extensions() -> dict:
     """name -> version. A directory extension reports its package.json version;
     a single-file extension (e.g. build-gate.ts) has no manifest, so ``None``.
     At most ``MAX_PI_EXTENSIONS`` entries; names and versions are truncated."""
-    out = {}
+    out: dict[str,str|None] = {}
     try:
         entries = sorted(Path(_PI_EXT_DIR).iterdir())[:MAX_PI_EXTENSIONS]
     except OSError:
@@ -726,6 +753,7 @@ def _autospec_version() -> str | None:
 def read_versions() -> dict:
     """Versions of the fleet tooling; ``None`` when a tool is absent. "autospec" is a commit id, not a
     version number (see _autospec_version)."""
+    herdr_eng: str | None
     try:
         from .version import __version__ as herdr_eng
     except Exception:  # noqa: BLE001

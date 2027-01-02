@@ -1,7 +1,10 @@
 """Host metrics core sampler tests."""
 import os
 import platform
+import time
 from pathlib import Path
+
+import pytest
 
 from herdr_engineering import host_metrics
 from herdr_engineering.host_metrics import HostSampler, parse_meminfo, parse_proc_stat
@@ -177,3 +180,58 @@ def test_net_rate_and_counter_reset(monkeypatch):
     clock[0], state["rx"], state["tx"] = 104.0, 10, 10
     out = s.sample()
     assert "net_rx_bps" not in out and "net_tx_bps" not in out
+
+
+def test_after_priming_the_first_real_sample_has_the_rates():
+    """Real readings of this computer: ``prime`` takes what CPU and network rates are computed from."""
+    s = HostSampler()
+    s.prime()
+    time.sleep(1.0)
+    out = s.sample()
+    assert {"cpu", "net_rx_bps", "net_tx_bps"} <= set(out)
+
+
+
+def test_real_mounts_leave_out_read_only_images_and_apple_helper_volumes():
+    """The real mounts of this computer. A read-only image is full by construction and would always look critical."""
+    paths = [m["path"] for m in HostSampler().sample().get("mounts", [])]
+    assert all(p == "/" or not os.statvfs(p).f_flag & os.ST_RDONLY for p in paths), paths
+    if platform.system() == "Darwin":
+        assert "/" in paths  # the sealed system volume is read-only and stands for the main disk
+        assert not [p for p in paths if p == "/Volumes/Recovery" or p.startswith("/System/Volumes/")], paths
+
+
+class _Stat:
+    def __init__(self, blocks, ro=False):
+        self.f_blocks, self.f_frsize, self.f_bfree = blocks, 1, blocks // 2
+        self.f_flag = os.ST_RDONLY if ro else 0
+
+
+def test_linux_read_only_mounts_are_left_out_but_the_root_is_kept(monkeypatch):
+    """Mounting images needs root, so the mount table and statvfs are given here."""
+    s = _linux(monkeypatch)
+    table = "/dev/a / ext4 ro 0 0\n/dev/b /data ext4 rw 0 0\n/dev/loop0 /media/iso iso9660 ro 0 0"
+    monkeypatch.setattr(s, "_read", lambda p: table if p == "/proc/mounts" else (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(s, "_statvfs", lambda p: _Stat(1000, ro=p != "/data"))
+    monkeypatch.setattr(s, "_st_dev", lambda p: p)
+    assert [m["path"] for m in s.sample()["mounts"]] == ["/", "/data"]
+
+
+@pytest.mark.parametrize(("root_blocks", "expected"), [(1000, ["/", "/Volumes/usb"]),
+                                                       (400, ["/", "/System/Volumes/Data", "/Volumes/usb"])])
+def test_macos_data_volume_is_listed_only_if_the_root_does_not_stand_for_it(monkeypatch, root_blocks, expected):
+    """Another disk layout than this Mac's cannot be made here, so ``df`` and statvfs are given."""
+    paths = ["/", "/System/Volumes/Data", "/System/Volumes/Hardware", "/Volumes/Recovery", "/Volumes/usb"]
+    table = "Filesystem 1024-blocks Used Available Capacity iused ifree %iused Mounted on\n" + "\n".join(
+        f"/dev/disk{i} 1 1 1 1% 1 1 1% {p}" for i, p in enumerate(paths))
+    monkeypatch.setattr(host_metrics.platform, "system", lambda: "Darwin")
+    s = HostSampler()
+
+    def run(argv):
+        if argv[0] == "df":
+            return table
+        raise RuntimeError(argv[0])
+    monkeypatch.setattr(s, "_run", run)
+    monkeypatch.setattr(s, "_statvfs", lambda p: _Stat(root_blocks if p == "/" else 1000, ro=p == "/"))
+    monkeypatch.setattr(s, "_st_dev", lambda p: p)
+    assert [m["path"] for m in s.sample()["mounts"]] == expected
