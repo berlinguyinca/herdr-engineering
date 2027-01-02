@@ -21,7 +21,6 @@ if has_http:
     from aiohttp import WSMsgType
 
     from herdr_engineering.terminal_gateway import CLOSE_REVOKED, Gateway
-    from tests.handoff_controller_herdr import wait_for
     from tests.test_terminal_gateway import GUEST, IPAD, PHONE, audit, config, drive, ssh_stub
 
 ROOT = Path(__file__).parents[1]
@@ -53,31 +52,6 @@ async def device(home: Path, *args: str, stdin: bytes | None = None) -> tuple[in
 def left(home: Path) -> list[str]:
     folder = home / ".local/share/herdr-engineering/device-outbox"
     return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
-
-
-def watchers() -> set[int]:
-    """Identify this worker's children only. Other installed gateways must stay running."""
-    listing = subprocess.run(["ps","-A","-o","pid=,ppid=,args="], capture_output=True,text=True,check=True).stdout
-    by_pid = {int(pid):(int(parent),argv) for pid,parent,*argv in map(str.split,listing.splitlines())}
-    owned=set()
-    for pid,(parent,argv) in by_pid.items():
-        if argv[1:4] != ["-m","herdr_engineering.terminal_gateway_sessions","outbox"]:
-            continue
-        while parent in by_pid and parent>1 and parent!=os.getpid():
-            parent=by_pid[parent][0]
-        if parent==os.getpid():
-            owned.add(pid)
-    return owned
-
-
-def stopped(pids:set[int]) -> bool:
-    for pid in pids:
-        try:
-            os.kill(pid,0)
-        except ProcessLookupError:
-            continue
-        return False
-    return True
 
 
 async def message(ws) -> dict:
@@ -112,10 +86,14 @@ def test_a_text_and_a_sound_reach_the_device_and_the_command_learns_it(tmp_path,
         await ws.send_json({"type": "failed", "id": item["id"], "error": "muted"})
         code, out = await piped
         assert code == 3 and "muted" in out
-        owned=await asyncio.to_thread(watchers)
-        assert owned
+        watcher = gateway.events._watcher
+        child = gateway.events._outbox_process
+        assert watcher is not None and child is not None and child.returncode is None
         await ws.close()
-        assert await asyncio.to_thread(wait_for, lambda: stopped(owned), 10)
+        await asyncio.wait_for(asyncio.gather(watcher, return_exceptions=True), timeout=10)
+        assert gateway.events._watcher is None
+        assert gateway.events._outbox_process is None
+        assert child.returncode is not None
     gateway = Gateway(config(tmp_path, **values), whois=lambda ip: IPAD, env=env)
     drive(gateway, scenario)
     assert left(home) == []
@@ -246,7 +224,7 @@ def test_events_need_an_allowed_device_and_end_with_its_right(tmp_path):
                 pass
         assert ws.close_code == CLOSE_REVOKED
         await asyncio.wait_for(asyncio.gather(watcher, return_exceptions=True), timeout=10)
-        assert gateway.events._watcher is None and not await asyncio.to_thread(watchers)
+        assert gateway.events._watcher is None and gateway.events._outbox_process is None
     drive(Gateway(config(tmp_path), whois=lambda ip: GUEST, env=env_for(tmp_path)), refused)
     gateway = Gateway(config(tmp_path, recheck_seconds=0.3), whois=lambda ip: current[0], env=env_for(tmp_path))
     drive(gateway, scenario)

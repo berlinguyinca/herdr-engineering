@@ -50,6 +50,7 @@ class Events:
         self.devices: list[_Device] = []
         self._order = itertools.count(1)
         self._watcher: asyncio.Task | None = None
+        self._outbox_process: asyncio.subprocess.Process | None = None
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         gateway = self.gateway
@@ -140,6 +141,7 @@ class Events:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
                 )
+                self._outbox_process = proc
                 assert proc.stdout is not None
                 async for line in gateway.records(proc.stdout):
                     task = asyncio.create_task(self._deliver(line, proc))
@@ -153,6 +155,9 @@ class Events:
                     task.cancel()
                 if proc is not None:
                     await gateway.finish(proc)
+                    # A newly connected device may have started a different watcher.
+                    if self._outbox_process is proc:
+                        self._outbox_process = None
             await asyncio.sleep(RESTART_SECONDS)
 
     async def _deliver(self, line: bytes, proc: asyncio.subprocess.Process) -> None:
