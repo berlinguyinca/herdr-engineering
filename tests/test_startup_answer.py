@@ -1,6 +1,7 @@
 import pytest
 
 from herdr_engineering.answer_target import AnswerTarget
+from herdr_engineering.terminal_gateway import answer_request
 
 
 def test_unidentified_codex_startup_requires_exact_folder_screen_and_target():
@@ -23,7 +24,7 @@ def test_unidentified_codex_startup_requires_exact_folder_screen_and_target():
     assert not target.matches([dict(pane, cwd="/other")])
     assert not target.matches([dict(pane, agent_session={"kind": "id", "value": "later"})])
     assert not target.matches([pane, pane])
-    assert target.permits(screen, ["enter"], None)
+    assert target.permits(*answer_request({"screen": screen, "keys": ["enter"]}))
     assert not target.permits(screen, ["enter", "enter"], None)
     assert not target.permits(screen, None, "hello")
     assert not target.permits(["other"], ["enter"], None)

@@ -82,7 +82,11 @@ def _read(path: Path, inode: int, mtime: int, size: int) -> list[dict[str, Any]]
                 "duration": None,
             }
         row = chains.get(chain)
-        if not row or kind not in RESULTS or at < row["started"] or row["status"] == "succeeded":
+        if not row or kind not in RESULTS or at < row["started"]:
+            continue
+        if row["status"] == "succeeded":
+            if kind == "handoff.succeeded" and not row["destination"]:
+                row["destination"] = _key(agent, event.get("successor_session_id"))
             continue
         row["status"] = RESULTS[kind]
         row["duration"] = at - row["started"]

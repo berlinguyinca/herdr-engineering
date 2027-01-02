@@ -64,13 +64,13 @@ class AnswerTarget:
     def permits(self, screen: list[str], keys: list[str] | None, text: str | None) -> bool:
         if "startup" not in self.fields:
             return True
-        lines = [row.strip() for row in screen]
+        lines = ["".join(row.split()) for row in screen]
         return (
             text is None
             and keys in (["up"], ["down"], ["esc"], ["enter"], ["up", "enter"], ["down", "enter"])
-            and "Folder access" in lines
-            and self.fields["startup"] in lines
-            and any(line.startswith("Trust this folder?") for line in lines)
-            and any(line.lstrip("›❯ ") == "1. Trust and continue" for line in lines)
-            and any(line.lower().startswith("enter to confirm") for line in lines)
+            and "Folderaccess" in lines
+            and "".join(self.fields["startup"].split()) in lines
+            and any(line.startswith("Trustthisfolder?") for line in lines)
+            and any(line.lstrip("›❯ ") == "1.Trustandcontinue" for line in lines)
+            and any(line.lower().startswith("entertoconfirm") for line in lines)
         )

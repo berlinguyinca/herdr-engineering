@@ -62,3 +62,29 @@ def test_control_history_is_opt_in_and_not_forwarded(tmp_path: Path):
         parse_config(
             dict(config, native_handoff_history=True, ssh_host="remote"), state_dir=tmp_path
         )
+
+
+def test_late_successor_identification_preserves_first_duration(tmp_path: Path):
+    common = dict(chain_id="source", session_id="one", pane_id="pane", harness="codex")
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        "\n".join(
+            json.dumps(
+                dict(
+                    common,
+                    event=event,
+                    at=f"2026-09-12T00:00:{second:02d}Z",
+                    successor_session_id=target,
+                )
+            )
+            for second, event, target in [
+                (1, "handoff.triggered", None),
+                (4, "handoff.succeeded", None),
+                (8, "handoff.succeeded", "two"),
+            ]
+        )
+        + "\n"
+    )
+    [row] = history(path)
+    assert row["duration"] == 3
+    assert row["destination"]
