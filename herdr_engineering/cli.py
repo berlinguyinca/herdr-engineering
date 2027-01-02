@@ -48,7 +48,7 @@ def _print_json(obj: Any) -> None:
 COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Everyday", ("ship", "handoff", "summary", "panes", "sweep", "review", "ci", "tests", "attention", "artifacts",
                   "memory", "cleanup", "open-client", "doctor", "update")),
-    ("Views and sessions", ("agent-ops", "side-pane", "agent-pane", "web", "browser", "journal", "session", "name",
+    ("Views and sessions", ("agent-ops", "side-pane", "agent-pane", "device", "web", "browser", "journal", "session", "name",
                             "machines", "workspaces", "candidates", "architecture", "graph-artifact")),
     ("Collaboration and assistant", ("assistant", "rooms", "teams", "collab", "access", "relay", "agar-badge",
                                      "agar-session", "google", "communications", "corrections")),
@@ -57,7 +57,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
                          "build-cache-slurm-plan", "cargo-host", "disk-hygiene")),
     ("Setup and fleet administration", ("settings", "secret", "workflow", "llm-env", "powerpack", "capabilities", "fleet",
                                         "fleet-watch", "pi-rollout", "supervisor", "handoff-reap", "agent-mine",
-                                        "review-gate", "fabric", "devfabric", "control-plane", "pipeline")),
+                                        "review-gate", "fabric", "devfabric", "terminal-gateway", "control-plane", "pipeline")),
 )
 _COMMAND_NAMES = frozenset(name for _title, names in COMMAND_GROUPS for name in names)
 

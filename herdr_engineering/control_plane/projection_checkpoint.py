@@ -41,6 +41,7 @@ from .stream_policy import CORE_TYPES
 # v7 drops mission state: replay and checkpoints rebuild no mission stores and skip old mission rows.
 # v8 drops the same retired id from delivery, usage, handoff and event records; usage is bucketed by kind alone.
 PROJECTION_SCHEMA_VERSION = 8
+# NO_STATE_CHANGE: terminal-gateway and device add CLI entry points only. No projected rows or replay fields change.
 # NO_STATE_CHANGE: the count that accepts or refuses an inspector snapshot comes from the sequence index. Both restore
 # paths get the same number as before, and the count is never part of the restored state.
 # NO_STATE_CHANGE: activity and event history pick approved entity types when read. The journal and restored order are unchanged.
@@ -95,7 +96,6 @@ PROJECTION_SCHEMA_VERSION = 8
 # NO_STATE_CHANGE: stream counters are derived from restored rows and never enter the capsule.
 # NO_STATE_CHANGE: hourly usage history lives in PostgreSQL. Retained raw events and capsule fields are unchanged.
 # NO_STATE_CHANGE: agent-pane registers a local CLI command only.
-# NO_STATE_CHANGE: terminal-gateway registers a local CLI command only.
 # NO_STATE_CHANGE: artifact SQL read connections in cli.py do not change projected state.
 # NO_STATE_CHANGE: Legacy chat gates new writes at startup. Stored messages and replay are unchanged.
 # NO_STATE_CHANGE: optional resource expiry keeps stream keys opaque and the same checkpoint fields.
