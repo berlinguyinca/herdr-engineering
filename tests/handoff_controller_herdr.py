@@ -92,7 +92,7 @@ def _teardown(herdr: str, env: Mapping[str, str], root: Path, server: subprocess
 
 
 @contextmanager
-def isolated_herdr(topic: str) -> Iterator[IsolatedHerdr]:
+def isolated_herdr(topic: str, *, use_program_path: bool = False) -> Iterator[IsolatedHerdr]:
     """Start the server; skips when `herdr` is not installed or cannot start. Everything is removed afterwards."""
     herdr = shutil.which("herdr")
     if not herdr:
@@ -110,6 +110,10 @@ def isolated_herdr(topic: str) -> Iterator[IsolatedHerdr]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
     env.update(HOME=str(root / "home"), XDG_CONFIG_HOME=str(root / "home" / "cfg"), HERDR_SOCKET_PATH="s.sock",
                FAKE_TUI_SUBMITTED=str(root / "submitted.txt"))
+    if use_program_path:
+        # New panes inherit the server environment, not the CLI client's PATH.
+        env["PATH"] = str(program.parent) + os.pathsep + env["PATH"]
+        env["ENV"] = str(root / "home" / ".profile")  # interactive POSIX sh
     log = (root / "server.log").open("w")
     server = subprocess.Popen([herdr, "server"], env=env, stdout=log, stderr=log, cwd=root, start_new_session=True)
     try:
