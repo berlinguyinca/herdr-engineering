@@ -68,7 +68,9 @@ from . import workspace_files
 from .answer_target import AnswerTarget
 from .control_plane.browser_guard import host_ok
 from .fabric_access import Identity
+from .handoff_controller.store import shared_store_root
 from .host_metrics import HostSampler
+from .native_handoff_timeline import history as timeline_history
 from .native_handover import DestinationChanged, Jobs
 from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
@@ -204,6 +206,7 @@ _KEYS = {
     "ssh_python",
     "native_report",
     "native_handover",
+    "native_handoff_history",
     "review_records",
     "review_roots",
     "workspace_roots",
@@ -247,6 +250,7 @@ class GatewayConfig:
     worktree_roots: tuple[Path, ...] = ()
     native_report: Path | None = None
     native_handover: bool = False
+    native_handoff_history: bool = False
     review_records: Path | None = None
     checkpoint_file_snapshots: bool = False
     checkpoint_restore: bool = False  # restore conversations to before a message
@@ -369,6 +373,11 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         launch_profiles = profiles(raw.get("launch_profiles", {}))
     except ValueError:
         raise GatewayConfigError("invalid launch profile") from None
+    native_history = raw.get("native_handoff_history", False)
+    if type(native_history) is not bool or (native_history and text["ssh_host"]):
+        raise GatewayConfigError(
+            "native_handoff_history must be a boolean and requires a local gateway"
+        )
     native_handover = raw.get("native_handover", False)
     if type(native_handover) is not bool or (native_handover and text["ssh_host"]):
         raise GatewayConfigError("native_handover must be a boolean and requires a local gateway")
@@ -402,6 +411,7 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         checkpoint_restore=checkpoint_restore,
         checkpoint_file_snapshots=snapshots,
         native_handover=native_handover,
+        native_handoff_history=native_history,
         launch_profiles=launch_profiles,
         worktree_roots=tuple(map(Path, worktrees)),
         native_report=Path(report) if report else None,
@@ -695,6 +705,7 @@ class Gateway:
         app.router.add_get("/v1/usage", self._report)
         app.router.add_get("/v1/panes/{pane}/review", self._review)
         app.router.add_get("/v1/panes/{pane}/workspace", self._workspace)
+        app.router.add_get("/v1/handoff-history", self._handoff_history)
         app.router.add_post("/v1/panes/{pane}/review/publish", partial(handle_publication, self))
         self.checkpoints.add(app.router)
         app.router.add_get("/v1/panes/{pane}/text", self._text)
@@ -1053,6 +1064,8 @@ class Gateway:
                     str(root) for root in self.cfg.worktree_roots
                 }:
                     features.append("worktree_v1:" + pane["pane_id"])
+            if self.cfg.native_handoff_history:
+                features.append("handoff_history_v1")
             if self.cfg.workspace_roots:
                 features.append("workspace_inspect_v1")
             if self.cfg.review_roots:
@@ -1323,6 +1336,15 @@ class Gateway:
         if key not in report:
             raise web.HTTPNotFound()
         return web.json_response({key: report[key]}, headers={"Cache-Control": "no-store"})
+
+    async def _handoff_history(self, request: web.Request) -> web.Response:
+        if request["level"] != "control" or self.cfg.ssh_host:
+            raise web.HTTPForbidden()
+        if not self.cfg.native_handoff_history:
+            raise web.HTTPNotFound()
+        path = shared_store_root(self.env or os.environ) / "events.jsonl"
+        rows = await asyncio.to_thread(timeline_history, path)
+        return web.json_response({"events": rows}, headers={"Cache-Control": "no-store"})
 
     async def _workspace(self, request: web.Request) -> web.Response:
         """Share only an expressly enabled local checkout with existing control clients."""
