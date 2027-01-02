@@ -491,3 +491,74 @@ def test_keyboard_verification_cannot_join_an_earlier_snapshot(host, work, tmp_p
 
     drive(gateway, scenario)
     drive(setup.gateway(), observe, source="127.0.0.3")
+
+
+def test_file_snapshots_require_explicit_separate_storage(tmp_path):
+    raw = {
+        "users": ["reader"],
+        "bind": "100.64.0.8",
+        "review_roots": [str(tmp_path / "repo")],
+        "checkpoint_restore": True,
+    }
+    assert not parse_config(raw, state_dir=tmp_path).checkpoint_file_snapshots
+    enabled = {**raw, "checkpoint_file_snapshots": True}
+    assert parse_config(enabled, state_dir=tmp_path / "private").checkpoint_file_snapshots
+    for bad in (
+        {**enabled, "checkpoint_restore": False},
+        {**enabled, "checkpoint_file_snapshots": 1},
+        {**enabled, "audit_log": str(tmp_path / "repo" / "audit.log")},
+    ):
+        with pytest.raises(GatewayConfigError):
+            parse_config(bad, state_dir=tmp_path / "private")
+
+
+def test_historical_snapshot_http_round_trip(host, work, tmp_path):  # noqa: F811
+    from uuid import uuid4
+
+    setup = Setup(tmp_path, work, host[0])
+    gateway = setup.gateway(checkpoint_file_snapshots=True)
+    request_id = str(uuid4())
+
+    async def scenario(client):
+        view = await setup.review(client)
+        assert "file_snapshot_v1" in (await (await client.get("/v1/overview")).json())["features"]
+        assert view["checkpoints"][0]["snapshot"]["files"] == ["a.txt"]
+        for bad in (
+            {},
+            {"request_id": request_id},
+            {"confirmed": True},
+            {"request_id": request_id, "confirmed": False},
+        ):
+            response = await setup.restore(client, view, setup.first, "file_snapshot", body=bad)
+            assert response.status == 400
+        body = {"request_id": request_id, "confirmed": True}
+        response = await setup.restore(client, view, setup.first, "file_snapshot", body=body)
+        assert response.status == 201
+        result = await response.json()
+        assert "pane_id" not in result and result["restored_files"] == ["a.txt"]
+        saved = Path(result["snapshot_path"])
+        assert (saved / "a.txt").read_text() == "original\n"
+        assert (
+            await (
+                await setup.restore(client, view, setup.first, "file_snapshot", body=body)
+            ).json()
+        ) == result
+        op = (await setup.review(client))["operations"][0]
+        assert op["undo_available"] and op["snapshot_path"] == str(saved)
+        headers = {"X-Herdr-Session": view["session_key"]}
+        url = f"/v1/panes/{setup.pane}/review/restore/{op['id']}/undo"
+        assert (await client.post(url, json={}, headers=headers)).status == 400
+        headers["X-Herdr-Request-ID"] = str(uuid4())
+        undone = await client.post(url, json={}, headers=headers)
+        assert undone.status == 200
+        answer = await undone.json()
+        assert (
+            not saved.exists()
+            and (Path(answer["snapshot_path"]) / "a.txt").read_text() == "original\n"
+        )
+        assert (await (await client.post(url, json={}, headers=headers)).json()) == answer
+        assert (work / "a.txt").read_text() == "one\n"
+        assert (await setup.review(client))["operations"][0]["status"] == "archived"
+
+    drive(gateway, scenario)
+    assert setup.records() == [setup.made.path]

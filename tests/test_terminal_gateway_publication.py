@@ -233,6 +233,8 @@ def test_failed_push_releases_receipt_but_repeated_uuid_cannot_push(desk):
         body.update(payload(review, request_id=identifier))
         response = await client.post(PUBLISH, json=body, headers=headers)
         assert response.status == 502
+        reason = (await response.json())["error"]
+        assert "new request ID" in reason and "Send the request again" not in reason
 
     async def recover(client):
         response = await client.get(f"{REVIEW}/outcomes/{identifier}", headers=headers)
@@ -244,3 +246,56 @@ def test_failed_push_releases_receipt_but_repeated_uuid_cannot_push(desk):
     drive(desk.gateway(), recover)
     assert git(desk.repo, "rev-parse", "HEAD") == head and not desk.remote()
     assert (desk.repo / ".git/push-attempts").read_text().splitlines() == ["attempt"]
+
+
+def test_completed_project_publication_replays_after_revision_changes(desk):
+    desk.edit()
+    records = desk.tmp / "review.json"
+    headers = {"X-Herdr-Session": KEY}
+    scope = {"project_id": "garden", "session_id": "basket", "milestone_id": "spring"}
+    body = {}
+
+    async def publish(client):
+        review = await (await client.get(REVIEW)).json()
+        entry = {
+            **scope,
+            "checkout": str(desk.repo),
+            "session_key": KEY,
+            "branch": review["branch"],
+            "revision": review["revision"],
+        }
+        records.write_text(json.dumps({"owner": IPAD.user, "sessions": [entry]}))
+        records.chmod(0o600)
+        scoped = await (await client.get(REVIEW)).json()
+        assert all(scoped[k] == v for k, v in scope.items())
+        body.update(payload(scoped, request_id=str(uuid4()), **scope))
+        assert (await client.post(PUBLISH, json=body, headers=headers)).status == 201
+        current = await (await client.get(REVIEW)).json()
+        assert current["revision"] != review["revision"] and "project_id" not in current
+
+    async def replay(client):
+        calls = desk.log.read_bytes()
+        repeated = await client.post(PUBLISH, json=body, headers=headers)
+        assert repeated.status == 200
+        assert (await repeated.json())["request_id"] == body["request_id"]
+        assert desk.log.read_bytes() == calls
+        for invalid in ({"project_id": "other"}, {"request_id": str(uuid4())}):
+            response = await client.post(PUBLISH, json={**body, **invalid}, headers=headers)
+            assert response.status == 409
+        desk.show([], agent_session={"kind": "id", "value": "another"})
+        assert (await client.post(PUBLISH, json=body, headers=headers)).status == 409
+
+    drive(desk.gateway(review_records=records), publish)
+
+    async def revoked(client):
+        assert (await client.post(PUBLISH, json=body, headers=headers)).status == 403
+
+    async def unapproved(client):
+        assert (await client.post(PUBLISH, json=body, headers=headers)).status == 404
+
+    commit = desk.remote()
+    drive(desk.gateway(PHONE, review_records=records), revoked)
+    drive(desk.gateway(review_records=records, publish_roots=(desk.tmp,)), unapproved)
+    drive(desk.gateway(review_records=records), replay)
+    assert len(desk.writes()) == 1 and len(desk.prs()) == 1
+    assert desk.remote() == commit == git(desk.repo, "rev-parse", "HEAD")

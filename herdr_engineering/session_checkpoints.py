@@ -1,7 +1,6 @@
 """Per-message checkpoints of a pane's conversation, and restoring to before one (ADR-0009, issue 1237).
 
-Only conversation restore is offered. In-place writes and undo are unsafe without exclusive
-checkout access. Keep prior journal entries intact for manual reconciliation.
+Optional private snapshots export historical files separately. In-place changes stay disabled.
 
 A checkpoint id is the message and the state it was listed in: any further message, or any restore, makes it stale, so a
 request can neither act on a conversation nobody looked at nor be repeated. It also holds what the files a restore of them
@@ -25,6 +24,7 @@ from typing import Any
 from . import checkpoint_claude as claude
 from . import checkpoint_codex as codex
 from . import checkpoint_files as files
+from . import historical_snapshots as snapshots
 from .terminal_gateway_sessions import _SESSION_ID, SessionReader, _dict
 
 log = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 NO_EXCLUSIVE_ACCESS = (
     "File restore and undo require exclusive checkout access. No files were changed."
 )
-MODES = ("conversation", "conversation_and_files")
+MODES = ("conversation", "conversation_and_files", snapshots.MODE)
 _OPERATION = re.compile(r"[0-9a-f]{24}")
 History = claude.History | codex.History
 UNSUPPORTED = {
@@ -68,25 +68,49 @@ class Scope:
 
 class Checkpoints:
     def __init__(
-        self, reader: SessionReader, state: Path, env: Mapping[str, str] | None = None
+        self,
+        reader: SessionReader,
+        state: Path,
+        env: Mapping[str, str] | None = None,
+        *,
+        file_snapshots: bool = False,
     ) -> None:
+        self.file_snapshots = file_snapshots
         self.reader, self.state, self.env = reader, state, env  # env: of the programs started here
 
     # -- the journal ---------------------------------------------------------------------------------------------------
     def _folder(self, owner: str) -> Path:
         return self.state / hashlib.sha256(owner.encode()).hexdigest()[:24]
 
+    def _snapshot_store(self, scope: Scope) -> bool:
+        try:
+            return (
+                bool(scope.owner)
+                and self.state.is_absolute()
+                and not self.state.is_symlink()
+                and not self._folder(scope.owner).is_symlink()
+                and not self.state.resolve().is_relative_to(scope.root.resolve())
+            )
+        except (OSError, RuntimeError):
+            return False
+
     def operations(self, scope: Scope) -> list[dict[str, Any]]:
         """This owner's attempts on this checkout, newest first."""
         out: list[dict[str, Any]] = []
+        if self.file_snapshots and not self._snapshot_store(scope):
+            return out
         for path in self._folder(scope.owner).glob("*/op.json"):
+            if path.is_symlink() or path.parent.is_symlink():
+                continue
             try:
                 found = json.loads(path.read_bytes())
             except (OSError, ValueError):
                 log.warning("a checkpoint journal entry cannot be read: %s", path.parent.name)
                 continue
             if (
-                found.get("checkout") == str(scope.root)
+                path.parent.name == found.get("id")
+                and _OPERATION.fullmatch(path.parent.name)
+                and found.get("checkout") == str(scope.root)
                 and found.get("session_key") == scope.key
                 and found.get("source_pane") == scope.pane.get("pane_id")
             ):
@@ -160,16 +184,18 @@ class Checkpoints:
 
     def view(self, scope: Scope) -> dict[str, Any]:
         """What the review answer says about checkpoints. Reads files: use a thread."""
-        operations = [
-            {
-                "id": op["id"],
-                "at": op["at"],
-                "mode": op["mode"],
-                "status": op["status"],
-                "undo_available": False,
-            }
-            for op in self.operations(scope)[:20]
-        ]
+        operations = []
+        for op in self.operations(scope)[:20]:
+            view = {key: op[key] for key in ("id", "at", "mode", "status")}
+            view["undo_available"] = False
+            if self.file_snapshots and op["mode"] == snapshots.MODE and op.get("manifest"):
+                folder = self._folder(scope.owner) / op["id"]
+                if op["status"] == "done":
+                    view["undo_available"] = snapshots.untouched(folder, op["manifest"])
+                    view["snapshot_path"] = str(folder / "files")
+                elif op["status"] == "archived":
+                    view["snapshot_path"] = str(folder / "archive" / "files")
+            operations.append(view)
         try:
             history = self._history(scope)
             state = self._state(scope, history)
@@ -189,18 +215,70 @@ class Checkpoints:
             "note": NOTES[agent],
         }
         restore["files_reason"] = codex.NO_FILES if agent == "codex" else NO_EXCLUSIVE_ACCESS
-        return {
-            "restore": restore,
-            "operations": operations,
-            "checkpoints": [
-                {
-                    "id": f"{t.uuid}.{state}{history.present(scope.root, t.uuid)}",
-                    "message": t.message.encode()[:4000].decode("utf-8", "ignore"),
-                    "diff": diffs[t.uuid],
-                }
-                for t in history.turns
-            ],
-        }
+        points = []
+        for turn in history.turns:
+            identifier = f"{turn.uuid}.{state}{history.present(scope.root, turn.uuid)}"
+            point: dict[str, Any] = {
+                "id": identifier,
+                "message": turn.message.encode()[:4000].decode("utf-8", "ignore"),
+                "diff": diffs[turn.uuid],
+            }
+            if (
+                self.file_snapshots
+                and self._snapshot_store(scope)
+                and isinstance(history, claude.History)
+            ):
+                try:
+                    snapshot = snapshots.prepare(history.targets(scope.root, turn.uuid))
+                except (files.Unrestorable, ValueError, OSError):
+                    pass
+                else:
+                    point.update(id=identifier + snapshot.seal(), snapshot=snapshot.preview())
+            points.append(point)
+        if any("snapshot" in point for point in points):
+            restore["modes"].append(snapshots.MODE)
+            restore["files_reason"] = (
+                "Historical files only. The gateway saves a private copy and leaves your checkout untouched."
+            )
+        return {"restore": restore, "operations": operations, "checkpoints": points}
+
+    def _export(self, scope: Scope, checkpoint: str) -> dict[str, Any]:
+        if not self.file_snapshots or scope.pane.get("agent") != "claude":
+            raise Refused(409, "File snapshots are unavailable for this session.")
+        if not self._snapshot_store(scope):
+            raise Refused(409, "A private snapshot directory outside the checkout is required.")
+        try:
+            history = self._history(scope)
+            message, _, _ = checkpoint.partition(".")
+            snapshot = snapshots.prepare(history.targets(scope.root, message))
+            expected = f"{message}.{self._state(scope, history)}{history.present(scope.root, message)}{snapshot.seal()}"
+            if checkpoint != expected:
+                raise Refused(409, "The file preview changed. Reopen review.")
+            operation = self._new(scope, snapshots.MODE, checkpoint=checkpoint)
+            folder = self._folder(scope.owner) / operation["id"]
+            try:
+                manifest = snapshots.export(folder, snapshot)
+            except (OSError, files.Unrestorable):
+                self._note(scope, {**operation, "status": "failed"})
+                raise
+            result = {
+                "operation": operation["id"],
+                "mode": snapshots.MODE,
+                "snapshot_path": str(folder / "files"),
+                "restored_files": sorted(snapshot.data),
+                "absent_files": snapshot.absent,
+                "skipped_files": snapshot.skipped,
+                "overwritten_edits": [],
+            }
+            if not self._note(scope, {**operation, "status": "done", "manifest": manifest}):
+                result["warning"] = _UNNOTED.strip()
+            return result
+        except files.Unrestorable as exc:
+            raise Refused(409, str(exc)) from None
+        except OSError:
+            raise Refused(
+                503, "The snapshot could not be saved. Your checkout was not changed."
+            ) from None
 
     # -- changing ------------------------------------------------------------------------------------------------------
     @staticmethod
@@ -233,6 +311,8 @@ class Checkpoints:
         self._quiet(scope)
         if mode != "conversation":
             self._alone(scope)
+            if mode == snapshots.MODE:
+                return await asyncio.to_thread(self._export, scope, checkpoint)
             raise Refused(
                 409, codex.NO_FILES if scope.pane.get("agent") == "codex" else NO_EXCLUSIVE_ACCESS
             )
@@ -306,4 +386,25 @@ class Checkpoints:
         )
         if found is None:
             raise Refused(404, "No such operation.")
-        raise Refused(409, NO_EXCLUSIVE_ACCESS, operation=identifier)
+        if found["mode"] != snapshots.MODE or not self.file_snapshots:
+            raise Refused(409, NO_EXCLUSIVE_ACCESS, operation=identifier)
+        if found["status"] != "done" or not found.get("manifest"):
+            raise Refused(409, "This operation has no active snapshot.")
+        try:
+            path = await asyncio.to_thread(
+                snapshots.archive, self._folder(scope.owner) / identifier, found["manifest"]
+            )
+        except (files.Unrestorable, OSError):
+            raise Refused(
+                409,
+                "The snapshot changed or could not be archived. Inspect its folder before continuing.",
+            ) from None
+        noted = await asyncio.to_thread(self._note, scope, {**found, "status": "archived"})
+        return {
+            "operation": identifier,
+            "undone": identifier,
+            "snapshot_path": str(path),
+            "restored_files": [],
+            "skipped_files": {},
+            **({} if noted else {"warning": _UNNOTED.strip()}),
+        }
