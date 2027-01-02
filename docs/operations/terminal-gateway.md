@@ -549,3 +549,9 @@ typed, or labels. It is not rotated yet.
 ### Incomplete historical snapshots
 
 If storage runs out or another file operation fails, the failed operation can retain partial private files. The owner can find their folder under **Earlier restores of this checkout**. Treat that folder as incomplete. It cannot be archived by the app. Inspect the failed operation and reclaim its partial files on the host before another attempt. No files in the active checkout are changed.
+
+### Native workspace inspection
+
+A local gateway can enable read-only workspace inspection for its authorized control clients. List trusted canonical checkout paths in `terminal_gateway.workspace_roots`, each also present in `review_roots`. The default is empty. Enabling this shares tracked working copies, recent commit subjects and private cached summary reports associated with current panes with **all control clients of this gateway**. Only opt in when each of those clients may read the entire project and its session reports. Name-based credential exclusions cannot detect sensitive content in arbitrary files.
+
+When the overview advertises `workspace_inspect_v1`, request `GET /v1/panes/{pane}/workspace` with the current opaque session key in `X-Herdr-Session`. Pass an optional relative `path` from the response to read a text preview. The first 2,000 indexed names are considered. A preview must be a regular, singly linked UTF-8 file owned by the gateway user, at most 256 KiB. Reports require an ID-backed session and a local cached Markdown report. Missing summaries never trigger inference. A changed identity requires a fresh overview.

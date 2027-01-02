@@ -64,6 +64,7 @@ from typing import Any
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
+from . import workspace_files
 from .answer_target import AnswerTarget
 from .control_plane.browser_guard import host_ok
 from .fabric_access import Identity
@@ -205,6 +206,7 @@ _KEYS = {
     "native_handover",
     "review_records",
     "review_roots",
+    "workspace_roots",
     "publish_roots",
     "checkpoint_restore",
     "checkpoint_file_snapshots",
@@ -249,6 +251,7 @@ class GatewayConfig:
     checkpoint_file_snapshots: bool = False
     checkpoint_restore: bool = False  # restore conversations to before a message
     review_roots: tuple[Path, ...] = ()
+    workspace_roots: tuple[Path, ...] = ()
     publish_roots: tuple[Path, ...] = ()
 
     def lookup(self, ip: str) -> Identity | None:
@@ -345,6 +348,9 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
     roots = _checkout_roots(raw, "review_roots")
     if report is not None and not (isinstance(report, str) and Path(report).is_absolute()):
         raise GatewayConfigError("native_report must be an absolute path")
+    workspace_roots = _checkout_roots(raw, "workspace_roots")
+    if any(path not in roots for path in workspace_roots):
+        raise GatewayConfigError("workspace_roots must list checkouts that are in review_roots")
     publish = raw.get("publish_roots", [])
     if not isinstance(publish, list) or any(r not in roots for r in publish):
         raise GatewayConfigError("publish_roots must list checkouts that are in review_roots")
@@ -400,6 +406,7 @@ def parse_config(raw: object, *, state_dir: Path) -> GatewayConfig:
         worktree_roots=tuple(map(Path, worktrees)),
         native_report=Path(report) if report else None,
         review_roots=tuple(map(Path, roots)),
+        workspace_roots=tuple(map(Path, workspace_roots)),
         users=users,
         control_nodes=nodes,
         bind=str(bind),
@@ -687,6 +694,7 @@ class Gateway:
         app.router.add_get("/v1/schedules", self._report)
         app.router.add_get("/v1/usage", self._report)
         app.router.add_get("/v1/panes/{pane}/review", self._review)
+        app.router.add_get("/v1/panes/{pane}/workspace", self._workspace)
         app.router.add_post("/v1/panes/{pane}/review/publish", partial(handle_publication, self))
         self.checkpoints.add(app.router)
         app.router.add_get("/v1/panes/{pane}/text", self._text)
@@ -1045,6 +1053,8 @@ class Gateway:
                     str(root) for root in self.cfg.worktree_roots
                 }:
                     features.append("worktree_v1:" + pane["pane_id"])
+            if self.cfg.workspace_roots:
+                features.append("workspace_inspect_v1")
             if self.cfg.review_roots:
                 features.extend(("session_review_v1", "review_outcomes_v1"))
                 features.extend(self.publication.features())
@@ -1313,6 +1323,57 @@ class Gateway:
         if key not in report:
             raise web.HTTPNotFound()
         return web.json_response({key: report[key]}, headers={"Cache-Control": "no-store"})
+
+    async def _workspace(self, request: web.Request) -> web.Response:
+        """Share only an expressly enabled local checkout with existing control clients."""
+        if request["level"] != "control" or self.cfg.ssh_host:
+            raise web.HTTPForbidden()
+        if not self.cfg.workspace_roots:
+            raise web.HTTPNotFound()
+
+        async def resolve() -> tuple[str, str, str, str, str]:
+            matches = [
+                item
+                for item in (await self._snapshot()).get("panes", [])
+                if item.get("pane_id") == request.match_info["pane"]
+            ]
+            if len(matches) != 1:
+                raise web.HTTPConflict()
+            item = matches[0]
+            key = _session_key(item)
+            if not key or key != request.headers.get("X-Herdr-Session") or not item.get("cwd"):
+                raise web.HTTPConflict()
+            session = item.get("agent_session") or {}
+            sid = session.get("value") if session.get("kind") == "id" else ""
+            return key, item["cwd"], item["terminal_id"], item.get("agent", ""), sid or ""
+
+        try:
+            before = await resolve()
+            root = await asyncio.to_thread(
+                workspace_files.checkout, Path(before[1]), self.cfg.workspace_roots
+            )
+            name = request.query.get("path", "")
+            result = await asyncio.to_thread(workspace_files.inspect_workspace, root, name)
+            if not name and before[4]:
+                home = Path((self.env or os.environ).get("HOME") or Path.home())
+                result["summary"] = await asyncio.to_thread(
+                    workspace_files.session_report,
+                    home / ".cache/herdr-engineering/summary",
+                    before[3],
+                    before[4],
+                )
+            if before != await resolve():
+                raise web.HTTPConflict()
+            result["session_key"] = before[0]
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except HerdrError:
+            return web.json_response(
+                {"error": "herdr did not answer on this host"},
+                status=502,
+                headers={"Cache-Control": "no-store"},
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            raise web.HTTPNotFound() from None
 
     async def _review(self, request: web.Request) -> web.Response:
         if request["level"] != "control" or self.cfg.ssh_host:
