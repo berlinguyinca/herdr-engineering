@@ -418,3 +418,25 @@ def test_over_a_real_sshd_tunnels_share_their_login(tmp_path, real_sshd):
     drive(gateway, scenario)
     assert log.read_text().count("Accepted publickey") - logins == 2, log.read_text()
     assert gateway.tunnels.control_dir is None, "the shared connections end with the gateway"
+
+
+def test_shutdown_accounts_for_late_tunnel_close(tmp_path, real_sshd):
+    there, _ = real_sshd
+    gateway = gateway_for(tmp_path, there)
+
+    async def scenario(client):
+        async with serving(echo) as port:
+            ws = await client.ws_connect(f"/v1/tunnel/{port}", autoclose=False)
+            await ws.send_bytes(b"ready")
+            assert await received(ws, 5) == b"ready"
+            assert gateway.tunnels.open == 1
+            await gateway.tunnels.close()
+            await ws.close()
+            async with asyncio.timeout(8):
+                while gateway.tunnels.open:
+                    await asyncio.sleep(0.02)
+            assert not gateway.tunnels._ports
+            assert not any(gateway.tunnels._shared)
+
+    drive(gateway, scenario)
+    assert [event["event"] for event in audit(tmp_path)] == ["tunnel.open", "tunnel.close"]

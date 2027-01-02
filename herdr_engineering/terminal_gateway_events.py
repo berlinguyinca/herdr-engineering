@@ -43,6 +43,12 @@ class _Device:
     )  # a sound's two frames belong together
     waiting: dict[str, asyncio.Future] = field(default_factory=dict)
 
+    def disconnect(self) -> None:
+        # A sent clip may have played. Report uncertainty instead of replaying it on another device.
+        for pending in self.waiting.values():
+            if not pending.done():
+                pending.set_result({"ok": False, "error": "device disconnected before confirming playback"})
+
 
 class Events:
     def __init__(self, gateway: Gateway) -> None:
@@ -90,8 +96,7 @@ class Events:
         finally:
             if device in self.devices:
                 self.devices.remove(device)
-            for reply in device.waiting.values():
-                reply.cancel()
+            device.disconnect()
             if not self.devices and self._watcher is not None:
                 watcher, self._watcher = self._watcher, None
                 watcher.cancel()
@@ -203,7 +208,7 @@ class Events:
                             await device.ws.send_bytes(sound)
                 except (ConnectionError, TimeoutError):
                     continue  # it did not get it: the next one
-                with contextlib.suppress(TimeoutError):
+                with contextlib.suppress(TimeoutError, ConnectionError):
                     async with asyncio.timeout(REPLY_SECONDS):
                         result = {"id": ident, "name": device.name, **await reply}
                         assert proc.stdin is not None

@@ -13,4 +13,6 @@ The file contains owner and sessions. Each session record supports the following
 
 Only include content approved for the authenticated control owner. Never export credentials or raw provider records. Write as the service user with private permissions. Records with conflicting matches, unsafe paths, malformed data, changed branch, changed session, changed revision or wrong owner stay hidden. The live checkout diff remains readable if the provider export is unavailable.
 
-The gateway cannot infer historical changes from the current checkout. A provider must supply those per-turn observations. No checkpoint is manufactured, and reading provider metadata enables neither restore nor publication. No remote is queried when opening a review.
+The gateway cannot infer historical changes from the current checkout. A provider must supply those per-turn observations. No checkpoint is manufactured, and reading provider metadata enables neither restore nor publication. No remote is queried when opening a review, unless the gateway has
+`publish_roots`: then GitHub is asked about the branch and its pull request
+([publishing](terminal-gateway.md#publish-a-draft-pull-request)).

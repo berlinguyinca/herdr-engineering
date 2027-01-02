@@ -147,6 +147,8 @@ class Tunnels:
     async def _share(self) -> int:
         """The number of a shared connection with room, which is up if the host can be reached."""
         async with self._starting:
+            if self.gateway.stopping.is_set():
+                raise web.HTTPServiceUnavailable()
             if self.control_dir is None:  # a short path: a socket's name may have about 100 bytes
                 self.control_dir = tempfile.mkdtemp(prefix="htg-", dir="/tmp")
             slot = next(
@@ -212,12 +214,17 @@ class Tunnels:
 
     async def close(self) -> None:
         """End the shared connections."""
-        if self.control_dir is None:
-            return
-        for slot in range(len(self._shared)):
-            await self._ssh(*self._control(slot), "-O", "exit")
-        shutil.rmtree(self.control_dir, ignore_errors=True)
-        self.control_dir, self._shared = None, []
+        async with self._starting:
+            if self.control_dir is None:
+                return
+            for slot in range(len(self._shared)):
+                await self._ssh(*self._control(slot), "-O", "exit")
+            shutil.rmtree(self.control_dir, ignore_errors=True)
+            self.control_dir = None
+            # A handler may still be finishing its WebSocket handshake after shutdown.
+            # It owns its slot through both the connection and the final audit entry.
+            if not self.open:
+                self._shared.clear()
 
     # -- the route -----------------------------------------------------------------------------------------------------
     async def handle(self, request: web.Request) -> web.StreamResponse:
@@ -245,6 +252,8 @@ class Tunnels:
         )
         if not ws.can_prepare(request):
             return web.json_response({"error": "this address needs a WebSocket"}, status=426)
+        if gateway.stopping.is_set():
+            raise web.HTTPServiceUnavailable()
         if self.open >= MAX_TUNNELS:
             return web.json_response({"error": "too many open tunnels"}, status=503)
         self.open += 1
@@ -285,6 +294,8 @@ class Tunnels:
                     except OSError as exc:
                         log.error("audit log not writable: %s", exc)
             self.open -= 1
+            if not self.open and self.control_dir is None:
+                self._shared.clear()
 
     async def _relay(
         self, request: web.Request, ws: web.WebSocketResponse, pipe: _Direct | _Far
