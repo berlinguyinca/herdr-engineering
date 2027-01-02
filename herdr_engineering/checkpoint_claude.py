@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import stat
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -148,20 +147,18 @@ class History:
             return self._read[name]
         if not isinstance(name, str) or not _BACKUP.fullmatch(name):
             raise _NotUnderstood("Claude Code's record of a file backup is not understood.")
-        folder = self.path.parent.parent.parent / "file-history" / self.path.stem
+        # Resolve every directory through a no-follow descriptor, including the session folder.
         try:
-            with os.fdopen(
-                os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
-            ) as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise OSError
-                data = stream.read(files.MAX_FILE_BYTES + 1)
+            saved = files.read(
+                self.path.parent.parent.parent, f"file-history/{self.path.stem}/{name}"
+            )
+            if saved is None:
+                raise FileNotFoundError
+            data, _ = saved
         except OSError:
             raise files.Unrestorable(
                 "Claude Code no longer has a file backup for this message."
             ) from None
-        if len(data) > files.MAX_FILE_BYTES:
-            raise files.Unrestorable("A file backup is too large.")
         self._read[name] = data
         return data
 
@@ -358,7 +355,7 @@ class History:
                 overwritten = []
             notes = "".join(
                 f"# {name}: also changed outside Claude's editing tools since this message; "
-                "restoring files overwrites that too\n"
+                "a historical snapshot excludes later edits and leaves the original intact\n"
                 for name in overwritten
             )
             text = notes + "".join(parts)
