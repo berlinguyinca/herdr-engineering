@@ -95,6 +95,15 @@ it is read-only and lists which stale panes pass every live check and why. Never
 or `--all-hosts`) without asking the user first and showing them the dry-run list. It closes only through `herdr pane
 close` and records an audit row per pane; `--also-worktrees` only prints cleanup commands, run them only when told.
 
+## Watch, schedule and capacity (advice only, nothing installed)
+
+- `herdr-eng sweep capacity` shows panes per host and harness, model and context use, and handoff candidates. Mention
+  candidates over the threshold and offer the `handoff` skill; never hand off unasked.
+- `herdr-eng sweep watch` is a one-shot threshold check for cron or a timer; running it is read-only. Its notify option only calls
+  a notifier that already exists.
+- `herdr-eng sweep schedule print` only prints example cron, systemd and launchd snippets. It installs nothing and
+  autostarts nothing. Never install, enable or load one for the user; show the output and let them decide.
+
 ## Known pitfalls (already handled by the command, so do not work around them)
 
 - macOS ships bash 3.2 (no `declare -A`): the probe is Python run with `python3 -`; do not write your own bash probe.

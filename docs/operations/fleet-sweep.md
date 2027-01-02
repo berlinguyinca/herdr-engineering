@@ -105,6 +105,28 @@ fingerprint, an evidence pointer (pane and line), a severity and an advice-only 
 `herdr-eng sweep conflicts [--json]` ranks file overlap, shared branches, migration-number and lockfile collisions and stacked
 PRs to retarget by size, with a coordination suggestion. Neither command acts.
 
+## Watch, schedule and capacity
+
+Nothing here is installed, enabled or autostarted. There is no daemon, no login persistence and no timer unless you set
+one up yourself.
+
+`herdr-eng sweep watch [--full] [--host H] [--waiting-minutes 30] [--idle-hours 4] [--max-panes 40] [--cooldown 6h]
+[--notify] [--json]` is a one-shot check meant for cron or a timer you run. It compares the fleet with what the store saw
+last time and prints alerts from a closed set: `new_needs_help`, `waiting_too_long`, `idle_with_work`, `security_signal`,
+`host_unreachable` (two runs in a row), `pane_count_over`. The default light mode skips `git fetch`; `--full` is the full
+sweep and also records scan findings and conflicts. An unchanged alert is repeated only after the cool-down. `--notify`
+hands a short summary to a notifier that already exists (`herdr notification show`, else `osascript` on macOS) and fails
+quietly. It never acts on a pane or a repository.
+
+`herdr-eng sweep schedule print [--light 10m] [--full 6h] [--no-notify]` prints example crontab lines, systemd user
+timers and launchd plists for `sweep watch`, marked NOT INSTALLED. It writes no file and runs no `crontab`, `systemctl`
+or `launchctl`. Installing is your decision, and so is removing it. A LaunchAgent persists across logins, which is why
+the plist is only printed.
+
+`herdr-eng sweep capacity [--host H] [--handoff-at 50] [--idle-context 30] [--json]` shows panes per host and harness,
+the model and context use of each pane when its footer says so (unknown stays unknown, never 0), and handoff candidates
+(`handoff_candidate`, `idle_holding_context`, `usage_limit_hint`, `limit_warning`). Advice only: it hands nothing off.
+
 ## Skill
 
 `herdr-sweep` (`herdr_engineering/skill_data/herdr-sweep`, symlinked at `skills/herdr-sweep`) is installed by
