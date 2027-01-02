@@ -1,6 +1,8 @@
 # Native session review metadata
 
-The existing control-only review endpoint can combine a live Git diff with a bounded provider export. Set terminal_gateway.review_records to a private absolute JSON file outside every review_roots checkout. The default is disabled. This is independent of native_report, which supplies schedules or usage totals.
+The separately installed terminal gateway's control-only review endpoint can combine a live Git diff with a bounded provider export. Set terminal_gateway.review_records to a private absolute JSON file outside every review_roots checkout. The default is disabled. This is independent of native_report, which supplies schedules or usage totals.
+
+Only enable trusted checkouts. The reader refuses a checkout with a local Git clean or process filter because generating a diff could run a program.
 
 The file contains owner and sessions. Each session record supports the following fields.
 

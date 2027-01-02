@@ -149,6 +149,13 @@ def read_report(path: Path | None, user: str) -> dict:
     return result
 
 
+def _wait_for_exit(process: subprocess.Popen[bytes], deadline: float) -> int:
+    try:
+        return process.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Git did not exit before the review deadline") from exc
+
+
 def review_changes(cwd: Path, roots: tuple[Path, ...], session: str) -> dict:
     """Only inspect an explicitly trusted checkout. No client-supplied paths or Git arguments."""
     if not session or not cwd.is_absolute():
@@ -189,7 +196,7 @@ def review_changes(cwd: Path, roots: tuple[Path, ...], session: str) -> dict:
                         raise ValueError
                     chunk = os.read(process.stdout.fileno(), 65536)
                     if not chunk:
-                        if process.wait(timeout=max(0, deadline - time.monotonic())):
+                        if _wait_for_exit(process, deadline):
                             raise ValueError
                         return bytes(data)
                     data.extend(chunk)
@@ -200,6 +207,16 @@ def review_changes(cwd: Path, roots: tuple[Path, ...], session: str) -> dict:
 
     if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n"))) != root:
         raise ValueError
+    # Even --no-textconv and --no-ext-diff allow clean and process filters.
+    # Suppressing a required filter could show different content than Git would commit.
+    names = git("config", "--includes", "--null", "--name-only", "--list")
+    if any(
+        name.startswith(b"filter.") and name.endswith((b".clean", b".process"))
+        for name in names.lower().split(b"\0")
+    ):
+        raise ValueError(
+            "Review is unavailable for checkouts with local Git clean or process filters"
+        )
     branch = git("branch", "--show-current").decode().strip()
     head = git("rev-parse", "HEAD")
     patch = git(

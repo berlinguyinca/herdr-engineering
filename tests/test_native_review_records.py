@@ -2,7 +2,10 @@
 
 import json
 
+import pytest
+
 from herdr_engineering.native_review_records import enrich
+from herdr_engineering.terminal_gateway import GatewayConfigError, parse_config
 
 
 def settings(tmp_path):
@@ -89,3 +92,18 @@ def test_malformed_duplicate_or_untrusted_data_stays_unavailable(tmp_path):
     alias.symlink_to(path)
     assert "pull_request" not in enrich(snapshot, alias, "reader", folder)
     assert enrich(snapshot, None, "reader", folder)["changes"] == snapshot["changes"]
+
+
+def test_config_requires_checkout_roots_and_private_metadata_location(tmp_path):
+    path, folder, _, _ = settings(tmp_path)
+    cfg = dict(
+        bind="100.64.0.8", users=["reader"], review_roots=[str(folder)], review_records=str(path)
+    )
+    assert parse_config(cfg, state_dir=tmp_path).review_records == path
+    for bad in (
+        dict(cfg, review_roots=[]),
+        dict(cfg, review_records="relative"),
+        dict(cfg, review_records=str(folder / "in-repo.json")),
+    ):
+        with pytest.raises(GatewayConfigError):
+            parse_config(bad, state_dir=tmp_path)

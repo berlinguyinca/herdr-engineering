@@ -429,6 +429,13 @@ def _build_parser(only: str | None = None) -> argparse.ArgumentParser:
         from .settings_cli import register
         register(sub)
 
+    if sub.wants("terminal-gateway"):
+        from .terminal_gateway_cli import register
+        register(sub)
+    if sub.wants("device"):
+        from .device_outbox import register
+        register(sub)
+
     # fleet ----------------------------------------------------------------
     p = sub.add_parser("fleet", help="one-command fleet onboarding + version sync")
     fsub = p.add_subparsers(dest="fleet_command", required=True)
