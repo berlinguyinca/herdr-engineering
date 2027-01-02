@@ -108,7 +108,7 @@ def test_hostile_pane_id_cannot_write_outside_the_out_dir(tmp_path):
     for evil in ("../../x", "..", "/etc/passwd", "a/../../b", "..\\..\\x", "\x00"):
         p = fs.tail_path(out, "host/../..", evil)
         assert p.resolve().is_relative_to((out / "tails").resolve()) and p.name.endswith(".txt")
-    assert fs.slug("..") == "_" and "/" not in fs.slug("a/b")
+    assert fs.slug("..") != fs.slug("_") and "/" not in fs.slug("a/b") and fs.slug("..").startswith("_")
 
 
 # ---- the CLI ---------------------------------------------------------------------------------------------------
