@@ -1,4 +1,4 @@
-"""The held-back SQL that drops the retired tables, run through the real Migrator on a private Postgres."""
+"""The migration that drops the retired tables, run through the real Migrator on a private Postgres."""
 import ast
 import asyncio
 import re
@@ -13,8 +13,8 @@ from tests.control_plane._private_pg import private_postgres
 asyncpg = pytest.importorskip("asyncpg")
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "deploy/control-plane/migrations"
-DROP = ROOT / "deploy/control-plane/manual/drop_retired_tables.sql"
-NAME = "9999_drop_retired_tables.sql"
+NAME = "0082_drop_retired_tables.sql"
+DROP = MIGRATIONS / NAME
 RETIRED = ("missions", "mission_events", "mission_stage_runs")
 SQL_USE = re.compile(
     rf"""\b(?:FROM|INTO|UPDATE|JOIN|TRUNCATE|TABLE)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:ONLY\s+)?
@@ -44,9 +44,12 @@ def retired_queries(source):
 
 @pytest.fixture(scope="module")
 def migrated(tmp_path_factory):
-    """A server whose database has every shipped migration; each test works on its own copy of it."""
+    """A server whose database has every migration before the drop; each test works on its own copy of it."""
     folder = tmp_path_factory.mktemp("drop") / "migrations"
-    shutil.copytree(MIGRATIONS, folder)
+    folder.mkdir()
+    for migration in MIGRATIONS.glob("*.sql"):
+        if migration.name < NAME:
+            shutil.copy(migration, folder)
     with private_postgres() as dsn:
         if dsn is None:
             pytest.skip("PostgreSQL server binaries are required")
@@ -86,9 +89,9 @@ async def existing(conn):
     return [t for t in RETIRED if await conn.fetchval("SELECT to_regclass($1)", t) is not None]
 
 
-def test_the_tables_stay_until_the_file_is_moved_and_the_drop_keeps_other_rows(migrated):
+def test_drop_removes_retired_tables_and_preserves_session_references(migrated):
     async def body(conn, folder):
-        assert await existing(conn) == list(RETIRED)      # the shipped migrations do not drop them yet
+        assert await existing(conn) == list(RETIRED)
         await conn.execute("INSERT INTO missions (mission_id, title) VALUES ('old', 'old')")
         await conn.execute("INSERT INTO hosts (host_id, hostname) VALUES ('h', 'h')")
         await conn.execute("INSERT INTO sessions (session_id, host_id, mission_id) VALUES ('s', 'h', 'old')")

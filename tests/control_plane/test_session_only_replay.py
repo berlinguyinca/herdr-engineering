@@ -31,9 +31,8 @@ def test_no_retired_write_surface_or_synthetic_binding():
     assert "missions" not in repo.export_state()
 
 
-def test_retired_rows_preserved_but_not_materialized(database):
+def test_legacy_session_reference_preserved_but_not_materialized(database):
     sink, conn, run = database
-    run(conn.execute("INSERT INTO missions(mission_id,title) VALUES ('old','hidden')"))
     run(conn.execute("INSERT INTO sessions(session_id,mission_id,title) VALUES ('s','old','keep')"))
     repo = ControlPlaneRepo(sink=sink)
     repo.record_event(

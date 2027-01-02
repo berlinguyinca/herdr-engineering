@@ -152,7 +152,6 @@ def test_an_old_exported_state_with_missions_is_imported_without_them():
 
 def test_an_old_journal_with_missions_restores_sessions_and_keeps_the_rows(database):
     sink, conn, run = database
-    run(conn.execute("INSERT INTO missions(mission_id,title) VALUES ('old-mission','old')"))
     run(conn.execute("INSERT INTO sessions(session_id,mission_id,model) VALUES ('s1','old-mission','m')"))
     old = ControlPlaneRepo(sink=sink)
     old.record_event("mission", "pi:old-mission", "MissionStarted", {"title": "old", "stage": "active"},
@@ -165,7 +164,7 @@ def test_an_old_journal_with_missions_restores_sessions_and_keeps_the_rows(datab
     totals = load_into(recovered, PostgresSource(conn, run=run, use_checkpoints=False))
     assert "missions" not in totals
     assert_old_session_restored(recovered)
-    assert run(conn.fetchval("SELECT count(*) FROM missions")) == 1
+    assert run(conn.fetchval("SELECT to_regclass('missions')")) is None
     assert run(conn.fetchval("SELECT count(*) FROM fabric_events WHERE entity_type='mission'")) == 2
     assert run(conn.fetchval("SELECT mission_id FROM sessions")) == "old-mission"
 
@@ -180,7 +179,6 @@ def test_checkpoint_restore_over_old_mission_rows_equals_a_full_replay(durable):
     async def session(n):
         await put(conn, f"ses-{n}", n, "session", "s1", "SessionUpdated", OLD_SESSION, minute=n)
 
-    run(conn.execute("INSERT INTO missions(mission_id,title) VALUES ('old-mission','old')"))
     run(mission(0, "MissionStarted", {"title": "old", "stage": "active"}))
     run(session(1))
     recover(publish=True)
@@ -193,4 +191,4 @@ def test_checkpoint_restore_over_old_mission_rows_equals_a_full_replay(durable):
     assert_old_session_restored(incremental)
     assert_old_session_restored(recover(budgets=FULL)[0])
     assert run(conn.fetchval("SELECT count(*) FROM fabric_events WHERE entity_type='mission'")) == 2
-    assert run(conn.fetchval("SELECT count(*) FROM missions")) == 1
+    assert run(conn.fetchval("SELECT to_regclass('missions')")) is None
