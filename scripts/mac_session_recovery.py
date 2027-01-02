@@ -90,6 +90,10 @@ def binding(pane_id: str, expected: str | None = None) -> tuple[str, int, int, P
     if len(rows) != 1 or rows[0]["name"] != "codex":
         return None
     pid = int(rows[0]["pid"])
+    if not all(
+        isinstance(d, str) and Path(d).is_absolute() for d in (rows[0].get("cwd"), pane.get("cwd"))
+    ):
+        return None
     cwd = Path(rows[0]["cwd"]).resolve(strict=True)
     if pid <= 0 or cwd != Path(pane["cwd"]).resolve(strict=True):
         return None
@@ -120,7 +124,13 @@ def identity(pid: int, started: int, cwd: Path, *, home: Path = HOME) -> str | N
                AND archived = 0 AND source IN ('cli','vscode')""",
             (thread,),
         ).fetchone()
-    if not record or Path(record[0]).resolve() != cwd:
+    if (
+        not record
+        or not all(isinstance(v, str) and Path(v).is_absolute() for v in record)
+        or not cwd.is_absolute()
+        or not cwd.is_dir()
+        or Path(record[0]).resolve() != cwd
+    ):
         return None
     rollout = record[1]
     path = Path(rollout).resolve(strict=True)

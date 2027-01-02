@@ -84,6 +84,12 @@ def test_unindexed_conversation_blocks_repair(tmp_path):
         assert identity(42, 100, tmp_path, home=tmp_path) is None
         logs.execute("DELETE FROM logs WHERE thread_id=?", (unknown,))
         logs.commit()
+        with sqlite3.connect(root / "state_5.sqlite") as state:
+            for bad in ("", "."):
+                state.execute("UPDATE threads SET cwd=?", (bad,))
+                state.commit()
+                assert identity(42, 100, Path.cwd(), home=tmp_path) is None
+            state.execute("UPDATE threads SET cwd=?", (str(tmp_path),))
         path.write_text("[]")
         assert identity(42, 100, tmp_path, home=tmp_path) is None
 
