@@ -8,6 +8,7 @@ import pytest
 
 from herdr_engineering.control_plane.assistant import AssistantRoutine
 from herdr_engineering.native_reports import read_report, review_changes
+from herdr_engineering.terminal_gateway import parse_config
 
 
 def save(path):
@@ -42,7 +43,11 @@ def save(path):
 def test_read_only_scoped_export(tmp_path):
     path = tmp_path / "report"
     save(path)
-    data = read_report(path, "operator")
+    cfg = parse_config(
+        {"bind": "100.64.0.8", "users": ["operator"], "native_report": str(path)},
+        state_dir=tmp_path,
+    )
+    data = read_report(cfg.native_report, "operator")
     assert data["schedules"] == [
         {
             "id": "d1",
@@ -106,6 +111,46 @@ def test_read_only_repo_and_revision(tmp_path):
         review_changes(tmp_path, (tmp_path.parent,), "session")
 
 
+def test_launch_requires_supported_profile_and_exact_context(tmp_path):
+    from herdr_engineering.native_launch import prepare
+
+    raw = {
+        "bind": "100.64.0.8",
+        "users": ["operator"],
+        "worktree_roots": [str(tmp_path)],
+        "launch_profiles": {"pi": {"approval": ["--offline", "--no-tools"]}},
+    }
+    cfg = parse_config(raw, state_dir=tmp_path)
+    source = {"pane_id": "p", "terminal_id": "t", "workspace_id": "w", "cwd": str(tmp_path)}
+    body = {
+        "agent": "pi",
+        "action": "newWorkspace",
+        "permission": "approval",
+        "checkout": "new_worktree",
+        "from_pane": "p",
+        "tab_id": None,
+        "cwd": str(tmp_path),
+        "terminal_id": "t",
+        "workspace_id": "w",
+        "session_key": None,
+    }
+    options = prepare(cfg, body, source, None)
+    assert options.argv == ("--offline", "--no-tools")
+    assert options.checkout == tmp_path
+    for edit in (
+        {"terminal_id": "new"},
+        {"permission": "full"},
+        {"session_key": "stale"},
+        {"action": "splitDown"},
+        {"argv": ["--override"]},
+        {"checkout": "/outside"},
+    ):
+        with pytest.raises(ValueError):
+            prepare(cfg, {**body, **edit}, source, None)
+    with pytest.raises(ValueError):
+        prepare(cfg, body, {**source, "cwd": str(tmp_path.parent)}, None)
+
+
 def test_interval_redaction_and_limits(tmp_path):
     path = tmp_path / "data"
     save(path)
@@ -125,6 +170,25 @@ def test_interval_redaction_and_limits(tmp_path):
     assert read_report(path, "operator") == {}
     path.write_bytes(b"x" * 1_000_001)
     assert read_report(path, "operator") == {}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"native_report": "relative"},
+        {"review_roots": [1]},
+        {"worktree_roots": ["relative"]},
+        {"launch_profiles": {"pi": {"approval": "--unsafe"}}},
+        {"launch_profiles": {"other": {}}},
+        {"launch_profiles": {"pi": {"full": ["line\nbreak"]}}},
+        {"native_report": "/data", "ssh_host": "remote"},
+    ],
+)
+def test_invalid_config_rejected(tmp_path, bad):
+    from herdr_engineering.terminal_gateway import GatewayConfigError
+
+    with pytest.raises(GatewayConfigError):
+        parse_config({"bind": "100.64.0.8", "users": ["operator"], **bad}, state_dir=tmp_path)
 
 
 def test_invalid_trigger_does_not_hide_valid_usage(tmp_path):

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,7 +12,9 @@ import pytest
 pytest.importorskip("aiohttp")
 
 from herdr_engineering import terminal_gateway_conversation as conversation  # noqa: E402
+from herdr_engineering.terminal_gateway import Gateway  # noqa: E402
 from herdr_engineering.terminal_gateway_sessions import SessionReader  # noqa: E402
+from tests.test_terminal_gateway import IPAD, PHONE, config, drive, ssh_stub, stub  # noqa: E402
 from tests.test_terminal_gateway_sessions import SID, by_id, by_path, write  # noqa: E402
 
 ROOT = Path(__file__).parents[1]
@@ -196,6 +200,69 @@ def test_no_record_no_conversation(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------------------ the route
+def herdr_with(tmp_path: Path) -> str:
+    snapshot = {"panes": [{"pane_id": "w1:p1", "agent": "claude", "agent_session": by_id()}, {"pane_id": "w1:p2"}]}
+    return stub(tmp_path, f"print(json.dumps({{'result': {{'snapshot': {snapshot!r}}}}}))\n")
+
+
+@pytest.mark.parametrize("far", [False, True])
+def test_a_watcher_reads_the_conversation_and_asks_again_cheaply(tmp_path, far):
+    home = tmp_path / "home"
+    home.mkdir()
+    claude(home, user("question"), said([text("answer")]))
+    env = {**os.environ, "HOME": str(home)}
+    kw = {}
+    if far:
+        env = {**env, "PATH": ssh_stub(tmp_path)["PATH"], "PYTHONPATH": str(ROOT)}
+        kw = {"ssh_host": "far", "ssh_python": sys.executable}
+    gateway = Gateway(config(tmp_path, herdr_bin=herdr_with(tmp_path), **kw), whois=lambda ip: PHONE, env=env)
+
+    async def scenario(client):
+        response = await client.get("/v1/panes/w1:p1/conversation")
+        body = await response.text()
+        assert response.status == 200 and [m["text"] for m in json.loads(body)["messages"]] == ["question", "answer"]
+        assert len(json.loads(body)["session_key"]) == 64 and SID not in body
+        assert str(tmp_path) not in body
+        tag = response.headers["ETag"]
+        again = await client.get("/v1/panes/w1:p1/conversation", headers={"If-None-Match": tag})
+        assert again.status == 304 and not await again.read() and again.headers["ETag"] == tag
+        claude(home, user("question"), said([text("answer")]), user("more", uuid="u2"))
+        assert (await client.get("/v1/panes/w1:p1/conversation?limit=1", headers={"If-None-Match": tag})).status == 200
+        shell = await client.get("/v1/panes/w1:p2/conversation")
+        assert shell.status == 409 and await shell.json() == {"error": "this pane has no conversation to read"}
+        assert (await client.get("/v1/panes/w9:p9/conversation")).status == 404
+        for query in ("limit=0", "limit=101", "limit=x"):
+            assert (await client.get(f"/v1/panes/w1:p1/conversation?{query}")).status == 400, query
+        assert (await client.get("/v1/panes/--x/conversation")).status == 400
+    drive(gateway, scenario)
+
+
+def test_nobody_else_reads_it(tmp_path):
+    async def scenario(client):
+        assert (await client.get("/v1/panes/w1:p1/conversation")).status == 403
+    drive(Gateway(config(tmp_path, herdr_bin=str(tmp_path / "must-not-run")), whois=lambda ip: None), scenario)
+
+
+def test_the_overview_names_the_fabric_if_the_configuration_does(tmp_path, monkeypatch):
+    herdr_bin = stub(tmp_path, "print(json.dumps({'result': {'snapshot': {}}}))\n")
+    home = tmp_path / "home"
+    (home / ".config/herdr-engineering").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HERDR_ENGINEERING_CONFIG", "/nonexistent")
+    seen = []
+
+    async def scenario(client):
+        found = await (await client.get("/v1/overview")).json()
+        seen.append(found["fabric"])
+        assert {"conversation", "events", "tunnel"} <= set(found["features"])
+    for fabric in (None, "{acme_domain: Local.Example.org, url_aliases: [dev.lan, local.example.org]}", "{url_base: fab.example.org}",
+                   "{url_base: 100.64.0.1}"):
+        if fabric:
+            (home / ".config/herdr-engineering/config.yaml").write_text(f"fabric: {fabric}\n")
+        drive(Gateway(config(tmp_path, herdr_bin=herdr_bin), whois=lambda ip: IPAD), scenario)
+    assert seen == [None, {"domain": "local.example.org", "aliases": ["dev.lan"]}, {"domain": "fab.example.org", "aliases": []}, None]
+
+
 def test_work_is_counts_before_the_reply_only(tmp_path):
     def call(name):
         return {"type": "tool_use", "name": name, "input": {"file_path": "private.txt", "command": "secret"}}
