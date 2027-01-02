@@ -25,6 +25,10 @@ RESULTS = {
 def _key(agent: str, sid: Any) -> str | None:
     if not isinstance(sid, str) or not sid or len(sid) > 4096:
         return None
+    if agent == "pi" and sid.startswith("/"):
+        from .handoff_adapters.pi import session_id_from_record_path
+
+        sid = session_id_from_record_path(sid) or sid
     return _session_key(
         {
             "agent": agent,

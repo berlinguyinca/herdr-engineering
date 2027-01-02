@@ -144,3 +144,17 @@ def test_controller_uuid_binds_only_one_live_pi_record(tmp_path: Path):
     assert link_current(rows, [pane])[0]["source"] == _session_key(pane)
     assert link_current(rows, [pane, pane]) == rows
     assert sid not in json.dumps(link_current(rows, [pane]))
+
+
+def test_pi_closed_middle_session_links_path_to_later_trigger(tmp_path: Path):
+    sid = "85483814-5d16-408e-a675-873bbdbec770"
+    path = tmp_path / "events.jsonl"
+    source = dict(harness="pi", session_id="earlier", chain_id="1", at="2026-11-01T00:00:00Z")
+    lines = [
+        dict(source, event="handoff.triggered"),
+        dict(source, event="handoff.succeeded", successor_session_id=f"/home/pi/time_{sid}.jsonl"),
+        dict(source, event="handoff.triggered", chain_id="2", session_id=sid),
+    ]
+    path.write_text("\n".join(json.dumps(x) for x in lines))
+    [first, second] = history(path)
+    assert first["destination"] and first["destination"] == second["source"]
