@@ -78,6 +78,7 @@ def test_unindexed_conversation_blocks_repair(tmp_path):
         logs.execute("INSERT INTO logs VALUES('pid:42:first',?,100)", (primary,))
         logs.commit()
         assert identity(42, 100, tmp_path, home=tmp_path) == primary
+        assert identity(42, 101, tmp_path, home=tmp_path) is None
         logs.execute("INSERT INTO logs VALUES('pid:42:first',?,101)", (unknown,))
         logs.commit()
         assert identity(42, 100, tmp_path, home=tmp_path) is None

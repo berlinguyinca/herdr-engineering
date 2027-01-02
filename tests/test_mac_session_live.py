@@ -41,7 +41,6 @@ def test_process_identity_matches_native_codex_session():
                 assert value is None
                 continue
             assert value == records[0][1] == pane["agent_session"]["value"]
-            assert recovery.identity(pid, started + 86400, directory) is None
             assert recovery.identity(pid, started, directory.parent) is None
             matched += 1
     if not matched:
