@@ -71,6 +71,7 @@ from .fabric_access import Identity
 from .handoff_controller.store import shared_store_root
 from .host_metrics import HostSampler
 from .native_handoff_timeline import history as timeline_history
+from .native_handoff_timeline import link_current
 from .native_handover import DestinationChanged, Jobs
 from .native_launch import prepare, profiles
 from .native_reports import read_report, review_changes
@@ -1344,6 +1345,13 @@ class Gateway:
             raise web.HTTPNotFound()
         path = shared_store_root(self.env or os.environ) / "events.jsonl"
         rows = await asyncio.to_thread(timeline_history, path)
+        if any(row["agent"] == "pi" for row in rows):
+            try:
+                current = (await self._snapshot()).get("panes", [])
+            except HerdrError:
+                current = []
+            if isinstance(current, list):
+                rows = await asyncio.to_thread(link_current, rows, current)
         return web.json_response({"events": rows}, headers={"Cache-Control": "no-store"})
 
     async def _workspace(self, request: web.Request) -> web.Response:

@@ -26,7 +26,13 @@ def _key(agent: str, sid: Any) -> str | None:
     if not isinstance(sid, str) or not sid or len(sid) > 4096:
         return None
     return _session_key(
-        {"agent": agent, "agent_session": {"kind": "path" if agent == "pi" else "id", "value": sid}}
+        {
+            "agent": agent,
+            "agent_session": {
+                "kind": "path" if agent == "pi" and sid.startswith("/") else "id",
+                "value": sid,
+            },
+        }
     )
 
 
@@ -99,3 +105,29 @@ def _read(path: Path, inode: int, mtime: int, size: int) -> list[dict[str, Any]]
         ):
             row["destination"] = _key(agent, event.get("successor_session_id"))
     return sorted(chains.values(), key=lambda row: row["started"])[-LIMIT:]
+
+
+def link_current(rows: list[dict[str, Any]], panes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Resolve a controller UUID to a single current record, without changing cached history."""
+    from .handoff_adapters.pi import session_id_from_agent_session
+
+    aliases: dict[str, list[str]] = {}
+    for pane in panes:
+        if not isinstance(pane, dict) or pane.get("agent") != "pi":
+            continue
+        key = _session_key(pane)
+        if not key:
+            continue
+        session = pane["agent_session"]
+        sid = session_id_from_agent_session(session["kind"], session["value"])
+        alias = _key("pi", sid)
+        if alias:
+            aliases.setdefault(alias, []).append(key)
+    unique = {k: v[0] for k, v in aliases.items() if len(v) == 1}
+    return [
+        {
+            **row,
+            **{field: unique.get(row[field], row[field]) for field in ("source", "destination")},
+        }
+        for row in rows
+    ]

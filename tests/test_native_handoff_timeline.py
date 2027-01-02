@@ -120,3 +120,27 @@ def test_pi_paths_match_current_overview_and_kept_successor(tmp_path: Path):
         {"agent": "pi", "agent_session": {"kind": "path", "value": "/b.jsonl"}}
     )
     assert item["status"] == "stuck"
+
+
+def test_controller_uuid_binds_only_one_live_pi_record(tmp_path: Path):
+    from herdr_engineering.native_handoff_timeline import link_current
+    from herdr_engineering.terminal_gateway_sessions import _session_key
+
+    sid = "ab047acd-e320-4cbd-8f17-1420e0303fe5"
+    pane = {"agent": "pi", "agent_session": {"kind": "path", "value": f"/records/run_{sid}.jsonl"}}
+    path = tmp_path / "events.jsonl"
+    path.write_text(
+        json.dumps(
+            {
+                "chain_id": "chain",
+                "event": "handoff.triggered",
+                "session_id": sid,
+                "at": "2026-10-01T04:00:00Z",
+                "harness": "pi",
+            }
+        )
+    )
+    rows = history(path)
+    assert link_current(rows, [pane])[0]["source"] == _session_key(pane)
+    assert link_current(rows, [pane, pane]) == rows
+    assert sid not in json.dumps(link_current(rows, [pane]))
