@@ -343,6 +343,7 @@ def conversation(
     reader: SessionReader, agent: str | None, session: Any, limit: int = DEFAULT_MESSAGES
 ) -> dict[str, Any] | None:
     """``{messages, more}``, oldest first, or None when there is no record to read."""
+    limit = max(1, min(limit, MAX_MESSAGES))
     session = _dict(session)
     kind, value = session.get("kind"), session.get("value")
     if agent not in reader.stores or not isinstance(value, str):

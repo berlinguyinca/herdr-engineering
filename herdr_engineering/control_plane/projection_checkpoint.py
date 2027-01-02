@@ -41,6 +41,7 @@ from .stream_policy import CORE_TYPES
 # v7 drops mission state: replay and checkpoints rebuild no mission stores and skip old mission rows.
 # v8 drops the same retired id from delivery, usage, handoff and event records; usage is bucketed by kind alone.
 PROJECTION_SCHEMA_VERSION = 8
+# NO_STATE_CHANGE: terminal-gateway and device add CLI entry points only. No projected rows or replay fields change.
 # NO_STATE_CHANGE: the count that accepts or refuses an inspector snapshot comes from the sequence index. Both restore
 # paths get the same number as before, and the count is never part of the restored state.
 # NO_STATE_CHANGE: activity and event history pick approved entity types when read. The journal and restored order are unchanged.

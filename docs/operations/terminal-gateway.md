@@ -1,0 +1,295 @@
+# Terminal gateway
+
+Live terminals of this host's Herdr panes over a WebSocket, with their layout and agents, for the
+iPhone and iPad app. Why it
+is built this way: [ADR-0009](../adr/ADR-0009-terminal-gateway.md). It is a prototype: nothing
+installs or starts it unless you run `install`.
+
+## Set up a host
+
+On the computer whose Herdr you want to reach:
+
+```sh
+herdr-eng terminal-gateway setup
+```
+
+It checks, one after the other, that Herdr is running, the extra is installed, Tailscale is up, this computer belongs to a
+login (not a tag) and the port is free, and names the command for whatever is missing. It shows what it will write, asks,
+installs (watch-only), and shows the setup link as text and as a QR code for the iPhone or iPad camera. Then it lists your
+own phones and tablets and asks which may type; **such a device has full shell access to this computer as you.** Enter means
+none. Run it again whenever you like: an installed gateway keeps its settings, and nothing is changed without a terminal
+unless you pass `--yes`, which never lets a device type.
+
+The iPhone or iPad needs Tailscale, signed in with the same login.
+
+### Get herdr-eng
+
+You need Herdr, Tailscale, git and Python 3.12 or newer (the Python of macOS itself is older: `brew install python`).
+The package is not on PyPI; install it from a checkout, and keep the checkout, which the command runs from:
+
+```sh
+git clone https://github.com/berlinguyinca/herdr-engineering
+cd herdr-engineering
+python3 -m venv .venv
+.venv/bin/pip install -e '.[terminal-gateway]'
+mkdir -p ~/.local/bin && ln -s "$PWD/.venv/bin/herdr-eng" ~/.local/bin/herdr-eng   # if ~/.local/bin is on your PATH
+herdr-eng terminal-gateway setup
+```
+
+This installs only the command. `scripts/install.sh` sets up the whole integration layer (hooks, timers, skills) and is not
+needed for the gateway.
+
+### Who may type, later
+
+```sh
+herdr-eng terminal-gateway allow alice-ipad      # or the full name, alice-ipad.tail1.ts.net
+herdr-eng terminal-gateway disallow alice-ipad
+herdr-eng terminal-gateway status --qr           # running? and the link and QR code again
+```
+
+Both change only the typing list of the installed config (`--name NAME` for a further gateway), show the resulting list, ask
+(`--yes` skips that) and restart a running gateway, which ends its open terminals; a stopped one stays stopped. A short name
+must fit exactly one device. `allow` takes only a device Tailscale knows, owned by a login in `users`. Files that were edited
+need `--force`; files `install` did not write are left alone.
+
+### Without the questions
+
+`setup` is `install` with checks and questions around it. On Linux with systemd user services or on a Mac:
+
+```sh
+herdr-eng terminal-gateway install --dry-run   # print the config and unit; change nothing
+herdr-eng terminal-gateway install             # watch-only; asks before it does anything (--yes skips the question)
+```
+
+It asks tailscaled for this host's tailnet IPv4, DNS name and owner login, writes
+`~/.config/herdr-engineering/terminal-gateway.yaml` (0600) and the user unit `herdr-eng-terminal-gateway.service` (on a Mac the
+LaunchAgent `com.herdr-engineering.terminal-gateway`), runs
+`check`, enables and starts the service, and prints the address and a `herdr://add?address=...` setup link.
+
+- Watch-only unless you pass `--allow-typing DEVICE` (full tailnet name, repeatable). **That device gets full shell access
+  to this host as you.** Running `install` again without it takes typing away; `setup` run again does not.
+- `control_nodes`, `users`, `hosts` and `origins` in a `config.yaml` written later do not reach the service, so nothing there can
+  allow typing. Its other settings, such as TLS, do.
+- It refuses to start beside something that already listens on the port, and fails if the service does not come up.
+- It starts again by itself after a crash and after a reboot: on Linux at once if linger is on, on a Mac when you log in.
+- It refuses tagged hosts without `--config`, and a `config.yaml` that already has a `terminal_gateway` section (it does not merge).
+  It will not overwrite a file you edited without `--force`.
+- It uses no sudo and changes no linger, Tailscale, firewall or DNS setting. With linger off the service ends when you log
+  out and starts only when you log in; `install` and `status` say so.
+- The service keeps the `PATH` of the shell you ran `install` in: the app offers the agents found there. After installing an agent
+  somewhere new, run `install` again.
+- `status` says whether it is configured, running and listening (exit 0 only if all three) and prints the link again.
+- `uninstall` stops the service and removes those two files; the audit log stays. Edited files are kept unless `--force`.
+- After upgrading `herdr-eng`, restart it: `systemctl --user restart herdr-eng-terminal-gateway`, on a Mac
+  `launchctl kickstart -k gui/$(id -u)/com.herdr-engineering.terminal-gateway`. On a Mac it logs to
+  `~/Library/Logs/herdr-eng-terminal-gateway.log`.
+
+### With your own settings
+
+For a tagged host, more users, TLS, web origins or a host over SSH, write a file like this one and run
+`herdr-eng terminal-gateway install --config FILE`. The section is copied, so after a change run `install` again. For a
+second gateway on the same computer add `--name NAME` (also to `status` and `uninstall`): it gets its own config, service
+and audit log.
+
+Without a service, put the section in `~/.config/herdr-engineering/config.yaml` and use `check` and `serve`. A repository's
+own config file cannot set it.
+
+```yaml
+terminal_gateway:
+  bind: 100.64.0.7                          # this host's tailnet IP (`tailscale ip -4`); nothing else is accepted
+  users: [alice@example.com]                # tailnet logins that may watch
+  control_nodes: [alice-ipad.tail1.ts.net]  # devices of those users that may also type, create and close; omit for watch-only
+  # port: 29990
+  # hosts: [bender.tail1.ts.net]            # names clients use; an IP address always works
+  # origins: ["https://dash.example"]       # web pages that may connect
+  # tls_cert / tls_key: PEM files           # needed when the page is https; restart after renewal
+  # ssh_host, ssh_python                   # serve another host's Herdr, see below
+  # audit_log, max_streams (32), recheck_seconds (30), herdr_session, herdr_bin, tailscaled_socket
+```
+
+`herdr-eng terminal-gateway check` prints who may watch and type, and fails if tailscaled cannot be asked.
+`herdr-eng terminal-gateway serve` runs it in the foreground. Run both as the user who owns the Herdr server; that user must
+be able to read tailscaled's socket (or run the app).
+
+On a Mac it asks the open-source `tailscaled` through its socket (`/var/run/tailscaled.socket`). Where no such socket exists,
+it asks the command line of the Tailscale app (App Store or standalone) instead, `whois --json` and `status --json` of
+`/Applications/Tailscale.app/Contents/MacOS/Tailscale`: only at that path, only if the program and its bundle are yours or
+root's and nobody else can write them. A call that fails, takes over 5 s or answers in another form denies the caller. A
+socket left behind by a removed `tailscaled` keeps the app from being asked; remove it. This has been tested against the same
+command line in the open-source build and a stand-in, not yet with the app itself; `check` says whether it answers.
+
+Connections from the gateway's own host are refused, because tailscaled would report the host's owner for every local
+account and proxy. Test from another device.
+
+## A host whose firewall does not let the gateway in
+
+Run a second gateway on a neighbour that already logs in to that host over SSH, with its own port:
+
+```yaml
+terminal_gateway:
+  bind: 100.64.0.7                    # the neighbour's tailnet IP
+  port: 29991
+  hosts: [bender.tail1.ts.net]        # the neighbour's name; clients use bender.tail1.ts.net:29991
+  users: [alice@example.com]
+  control_nodes: [alice-ipad.tail1.ts.net]
+  ssh_host: futurama                  # as in `ssh futurama`
+  ssh_python: /home/alice/venv/bin/python   # a Python on that host that has herdr-engineering; default python3
+  herdr_bin: /home/alice/.local/bin/herdr   # its path on that host, if a plain `ssh futurama herdr` does not find it
+```
+
+```sh
+herdr-eng terminal-gateway install --name futurama --config futurama.yaml
+```
+
+Nothing listens on the other host and nothing changes there. Access is decided and recorded on the neighbour. The login must
+work unattended, with a key that needs no passphrase and a host key that is already known; `check` tries it. The app asks for
+the overview every few seconds, so let SSH share a connection for that host (`ControlMaster auto`, `ControlPath`,
+`ControlPersist` in `~/.ssh/config`); terminals always use their own. While the neighbour is off, the host cannot be reached.
+
+### Approve from another device
+
+A device that may only watch can ask to type, and a device that may type already allows or declines it in the app. No command
+and no restart: the approval counts at once, open terminals stay open, and `disallow` takes it back.
+
+- Only a login in `users` can ask. The device is the one Tailscale names for the connection, never one the client names.
+- Only a device that may type can see or answer requests. It could run `allow` on this computer anyway.
+- Requests are kept in memory: 10 minutes each, at most 16, none after a restart.
+- An approval is written into the config that `install` wrote. If that file was edited, or the gateway serves any other
+  config (by hand, or several files), nothing changes: use `allow`, or edit the file.
+- The audit log has `typing.allow` and `typing.decline` with the approving device and `device`, the one that asked. Without an
+  audit log nothing changes.
+
+## Revoke a device
+
+Run `herdr-eng terminal-gateway disallow DEVICE` (by hand: remove it from `control_nodes` and restart the gateway), or
+remove it from the tailnet. A removed device's open terminals
+end within `recheck_seconds`. Stopping the gateway ends every open terminal.
+
+## API
+
+| Request | Answer |
+|---|---|
+| `GET /v1/whoami` | `{user, node, access}`; access is `observe` or `control` |
+| `POST /v1/typing-requests` | no body; 202 `{state: "waiting", seconds_left}`, or 200 `{state: "allowed"}` if this device may type already |
+| `GET /v1/typing-requests` | `{state, requests}`; `state` is this device's: `allowed`, `waiting`, `declined` or `none`; `requests` (`{node, user, seconds_left}`) is empty without `control` |
+| `POST /v1/typing-requests/{node}` | `{allow}`, `control` only; 200 `{state: "allowed"}` or `{state: "declined"}` |
+| `GET /v1/panes` | this host's panes with agent and status |
+| `GET /v1/panes/{pane}/terminal` (WebSocket) | query: `mode=observe\|control`, `cols`, `rows`, `takeover=1` |
+| `GET /v1/overview` | workspaces, tabs, layouts, panes with model, provider, last write and subagents |
+| `GET /v1/host` | `{host}`: how this computer is doing, see below |
+| `GET /v1/panes/{pane}/text` | `{text}`: the pane as plain text to copy from; the last 2000 lines with `control`, else what is on the screen |
+| `POST /v1/panes/{pane}/message` | `{text}`: text and Return for the agent in the pane, up to 64 KB; 409 while the agent waits for a decision |
+| `POST /v1/panes/{pane}/answer` | `{screen, keys}` or `{screen, text}`: keys, or a line and Return, for the question the pane shows; 409 if the screen has changed |
+| `POST /v1/files?name=…` | body `application/octet-stream`, up to 25 MB; answers 201 `{path}` |
+| `GET /v1/panes/{pane}/conversation?limit=1..100` | the agent's conversation as text, see below |
+| `GET /v1/tunnel/{port}` (WebSocket) | a TCP connection to that port on the loopback of the agents' computer, `control` only |
+| `GET /v1/events` (WebSocket) | sounds and texts agents want played on the device |
+| `POST /v1/workspaces` | `{from_pane, label, agent}` |
+| `POST /v1/tabs` | `{workspace_id, from_pane, label, agent}` |
+| `POST /v1/panes/{pane}/split` | `{direction: right\|down, agent}` |
+| `DELETE /v1/panes/{pane}`, `DELETE /v1/tabs/{tab}` | `{closed: true}`; 404 if already gone |
+
+Every `POST` and `DELETE` needs `control`, except asking to type, and all but that and `/v1/files` a JSON body
+(`Content-Type: application/json`). Errors of the typing requests: 400 the body is not exactly one boolean `allow`; 403 the
+device may only watch, has no tailnet name, or a web page (a request with `Origin`) asks; 404 no such request, or it expired;
+409 the config cannot be changed here; 415 not JSON; 429 16 devices are waiting; 503 the audit log is not writable. A `POST` that creates answers 201
+`{workspace_id, tab_id, pane_id, terminal_id, warning}`. `agent` is `claude`, `codex`, `pi` or `opencode`; if it does not
+start (allow up to 40 s) the pane stays and `warning` says so. The new shell starts where `from_pane` or the split pane
+is. Nothing moves the focus of the person at the computer, except that closing the focused pane has to. Changes run one
+at a time. A web page in `origins` can read the overview but cannot send these changes: there is no CORS preflight.
+
+A message does not resize the pane or take it over, but it does join whatever somebody has half typed there. Its text is an
+argument of `herdr`, as with `herdr agent prompt`, so other accounts on that computer could see it for a moment. After a 502
+it may have arrived all the same: look before you send it again.
+
+An answer is for what the person saw. `screen` is the non-blank rows from the start of the question to the last non-blank
+row of the pane (1 to 300 rows, 64 KB). The pane must still end with them, spacing aside, or nothing is sent. `keys` is 1 to 4
+of `up`, `down`, `left`, `right`, `enter`, `esc`, `space`, `tab`, `shift+tab`, `backspace` or one printable ASCII character;
+`text` is one line of up to 4096 bytes, and one that starts with `-` is sent with a space before it. Answers to a pane go one
+at a time, each until the screen has changed or a second has passed. The audit log has `agent.answer` with the pane and
+counts, never contents.
+
+Files go to `~/.local/share/herdr-engineering/terminal-gateway-files/`, readable only by the account that runs Herdr. They are
+removed after a week, when the next one is stored. An agent that asks before it reads outside its project asks for these too.
+
+`features` in the overview lists what this gateway can do beyond the first version: `answer`, `conversation`, `events`,
+`files`, `message`, `text`, `tunnel`. `typing_requests_v1` says that this gateway can keep an approval.
+
+`fabric` in the overview is `{domain, aliases}`, or null. It comes from `fabric` in the configuration of the computer the
+agents run on ([fabric names](fabric-public-names.md)): `domain` is `acme_domain`, else `url_base` if that is a name;
+`aliases` are `url_aliases` and the private CA's domains. A client opens a link to an alias host under `domain` with the same
+subdomain, port and path, over https.
+
+In the overview, a value that is not known is null. `parent_pane_id` is always null: nothing records which pane started
+which. `subagents` are Claude's only, those written in the last day, at most 20; `active` means not finished and written
+in the last five minutes. Session records are looked for under `~/.claude`, `~/.codex`, `~/.pi` and
+`~/.local/share/opencode`; a moved config directory is not followed.
+
+For the WebSocket, `{pane}` is a pane id or, better, the `terminal_id` from `/v1/panes`: it stays the same when a pane is
+moved. The other routes take the pane id only. Herdr shows a watcher the top left corner that fits its size; leave out `cols` and `rows` to get the whole pane.
+
+Server messages: binary frames are raw ANSI bytes for a terminal emulator. Text frames are `{"type":"ready"}`,
+`{"type":"size","cols","rows"}` before the first frame of a new size, and `{"type":"closed","reason"}`; the close frame repeats the reason, cut to 123 bytes.
+Client messages, `control` only: binary frames are typed bytes. Text frames are `resize` (`cols`, `rows`), `scroll`
+(`direction`, `lines`), `mouse` (`action`, `button`, `column`, `row`) and `release`. Close code 4403
+means access was revoked, 1001 that the gateway is stopping, and 1009 that a message was over 1 MiB: split larger pastes.
+
+## localhost on the device
+
+Services that listen only on 127.0.0.1 open on the device through `GET /v1/tunnel/{port}`. One WebSocket is one TCP
+connection to 127.0.0.1, then ::1, of the computer the agents run on (with `ssh_host`, of that host). Binary messages are the
+bytes in both directions, each at most 1 MiB. `{"type":"eof"}` in a text message says that this side has finished sending;
+closing the WebSocket ends both. Only devices that may type get a tunnel (they can run anything there already), and no web
+page does: a request with an `Origin` header is refused, listed origins too.
+
+Before the upgrade: 403 watch-only, 400 for a port outside 1-65535 or the gateway's own, 502 when nothing answers, 503 above 64
+tunnels. A device that loses its right loses its tunnels (4403). The audit log has `tunnel.open` and `tunnel.close` for the
+first and last connection of a device to a port, never contents. A side that does not read holds the other back; a client that
+answers no ping for about a minute and a half, for example because it stopped reading, is disconnected.
+
+With `ssh_host` the connections run through `herdr_engineering.terminal_gateway_sessions tunnel` over SSH connections the
+gateway shares among tunnels itself (8 on each, kept 60 s when idle, sockets in a private folder under `/tmp`), so a page costs
+one login. It changes nothing in your SSH configuration. The other host needs this version of herdr-engineering.
+
+## Sound on the device
+
+An agent runs `herdr-eng device say TEXT` or `herdr-eng device play FILE` on its own computer. The item
+goes into `~/.local/share/herdr-engineering/device-outbox` (0700). While a device is connected to `GET /v1/events`, the gateway
+watches that folder (over SSH if needed) and sends each item to one device: the one with the latest `here`.
+
+* Server: `{"type":"say","id","text","pane"}`, or `{"type":"play","id","name","format","size","pane"}` and one binary message.
+* Client: `{"type":"here"}` when it comes to the front and at most every 10 s while used; `{"type":"done","id"}` once it starts
+  to play, or `{"type":"failed","id","error"}`.
+
+The command waits 5 s: exit 0 `played on NAME`, exit 3 nobody listening (the item is withdrawn), exit 2 a bad file or text.
+A large sound over a slow link may start after the command has given up. Watch-only devices get sounds too. Two gateways
+serving one computer both watch its outbox, and whichever takes an item first sends it to its own device. The audit log has
+`device.sound` with the kind and size, never the contents.
+
+## This computer
+
+`GET /v1/host` answers `{"host":{...}}` with `at` (UTC, when it was read), `cores`, `cpu`, `load1`, `load5`, `load15`, `mem`,
+`mem_used_b`, `mem_total_b`, `swap`, `disk`, `uptime_s`, `net_rx_bps`, `net_tx_bps`, `mounts`, `gpus`, `agents_running` and
+`top` (`cpu` and `mem`: the five processes that use most, with their users; only for devices that may type). What could not be
+read is absent. `mounts` leaves out read-only file systems other than `/`, and Apple's helper volumes. It is read only when asked for; a reading younger than 5 s is given again, and the first one after a minute
+takes a second longer, because CPU and network are rates. `overview` lists the feature `host_metrics_v1`. With `ssh_host`
+the numbers are those of the computer the agents run on, read there over SSH; if `herdr_engineering` there is too old to read
+them, the feature is absent. On a Mac the GPU's use is absent, because reading it needs root,
+which the gateway never asks for.
+
+## Conversation
+
+`GET /v1/panes/{pane}/conversation?limit=30` answers `{"messages":[{"id","role","text","at"}],"more"}`, oldest first, from the
+agent's own session record (claude, codex, pi, opencode): what a person wrote and what the agent said, without thinking, tool
+calls and results, injected reminders and wrappers, or subagents. Up to 64 KB a message and 1 MB an answer; of a large record
+only the last 16 MB are read. Send `If-None-Match` with the `ETag` to get 304 when nothing changed. A shell, or an agent whose
+record Herdr does not name, gets 409.
+
+## Know before you type
+
+- `control` resizes the pane for everyone until it is released or disconnected. `observe` does not.
+- One controller at a time; `takeover=1` replaces the other one.
+- Watchers cannot scroll back.
+
+The audit log is `~/.local/share/herdr-engineering/state/terminal-gateway.jsonl` (0600). It never contains what was
+typed, or labels. It is not rotated yet.
