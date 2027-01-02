@@ -86,3 +86,15 @@ def test_unindexed_conversation_blocks_repair(tmp_path):
         logs.commit()
         path.write_text("[]")
         assert identity(42, 100, tmp_path, home=tmp_path) is None
+
+
+def test_login_decision_requires_stopped_default_and_saved_layout(tmp_path):
+    from scripts.mac_session_recovery import should_start
+
+    layout = tmp_path / "session.json"
+    assert not should_start("login", False, layout)
+    layout.write_text("{}")
+    assert should_start("login", False, layout)
+    for action in ("audit", "check", "login"):
+        assert not should_start(action, True, layout)
+    assert not should_start("audit", False, layout)

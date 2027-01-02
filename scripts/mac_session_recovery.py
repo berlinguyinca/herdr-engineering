@@ -167,6 +167,10 @@ def repair(pane_id: str, check: bool) -> bool:
     )
 
 
+def should_start(action: str, running: bool, layout: Path) -> bool:
+    return action == "login" and not running and layout.is_file()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["install", "login", "audit", "check"])
@@ -175,11 +179,10 @@ def main() -> None:
         install()
         return
     servers = json.loads(command(str(HERDR), "session", "list", "--json"))["sessions"]
-    if not any(row["default"] and row["running"] for row in servers):
-        if action == "login" and (HOME / ".config/herdr/session.json").is_file():
-            os.execv(HERDR, [str(HERDR), "server"])
-        return
-    if action == "login":
+    running = any(row["default"] and row["running"] for row in servers)
+    if should_start(action, running, HOME / ".config/herdr/session.json"):
+        os.execv(HERDR, [str(HERDR), "server"])
+    if not running or action == "login":
         return
     os.environ.update(LC_ALL="C", TZ="UTC")
     missing = verified = 0

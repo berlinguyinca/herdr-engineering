@@ -18,7 +18,7 @@ def test_process_identity_matches_native_codex_session():
     os.environ.update(LC_ALL="C", TZ="UTC")
     matched = 0
     for pane in recovery.api("pane", "list")["panes"]:
-        if pane.get("agent") != "codex" or not pane.get("agent_session"):
+        if pane.get("agent") != "codex" or (pane.get("agent_session") or {}).get("kind") != "id":
             continue
         assert recovery.binding(pane["pane_id"]) is None
         rows = recovery.api("pane", "process-info", "--pane", pane["pane_id"])["process_info"][
