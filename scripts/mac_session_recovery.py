@@ -139,7 +139,7 @@ def repair(pane_id: str, check: bool) -> bool:
     if not before:
         return False
     thread = identity(*before[1:])
-    if not thread or binding(pane_id) != before:
+    if not thread or binding(pane_id) != before or identity(*before[1:]) != thread:
         return False
     if check:
         return True
