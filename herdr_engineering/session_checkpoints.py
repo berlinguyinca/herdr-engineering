@@ -190,11 +190,17 @@ class Checkpoints:
             view["undo_available"] = False
             if self.file_snapshots and op["mode"] == snapshots.MODE and op.get("manifest"):
                 folder = self._folder(scope.owner) / op["id"]
-                if op["status"] == "done":
-                    view["undo_available"] = snapshots.untouched(folder, op["manifest"])
-                    view["snapshot_path"] = str(folder / "files")
-                elif op["status"] == "archived":
+                if op["status"] == "archived" or (
+                    op["status"] == "done" and snapshots.archived(folder, op["manifest"])
+                ):
+                    # Read-only recovery. A subsequent explicit undo can finish the journal.
+                    view["status"] = "archived"
                     view["snapshot_path"] = str(folder / "archive" / "files")
+                elif op["status"] == "done":
+                    view["undo_available"] = snapshots.untouched(folder, op["manifest"])
+                    source = folder / "files"
+                    if not source.is_symlink() and source.is_dir():
+                        view["snapshot_path"] = str(source)
             operations.append(view)
         try:
             history = self._history(scope)
@@ -216,6 +222,7 @@ class Checkpoints:
         }
         restore["files_reason"] = codex.NO_FILES if agent == "codex" else NO_EXCLUSIVE_ACCESS
         points = []
+        checked: dict[bytes, str | None] = {}
         for turn in history.turns:
             identifier = f"{turn.uuid}.{state}{history.present(scope.root, turn.uuid)}"
             point: dict[str, Any] = {
@@ -229,7 +236,9 @@ class Checkpoints:
                 and isinstance(history, claude.History)
             ):
                 try:
-                    snapshot = snapshots.prepare(history.targets(scope.root, turn.uuid))
+                    snapshot = snapshots.prepare(
+                        history.targets(scope.root, turn.uuid), checked=checked
+                    )
                 except (files.Unrestorable, ValueError, OSError):
                     pass
                 else:

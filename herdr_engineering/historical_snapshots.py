@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
 import stat
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,12 +33,13 @@ class Snapshot:
     data: dict[str, bytes]
     absent: list[str]
     skipped: dict[str, str]
+    digests: dict[str, str]
 
     def preview(self) -> dict:
         return {"files": sorted(self.data), "absent": self.absent, "skipped_files": self.skipped}
 
     def seal(self) -> str:
-        return _hash([self.preview(), {k: digest(v) for k, v in self.data.items()}])
+        return _hash([self.preview(), self.digests])
 
 
 def _safe(name: str) -> bool:
@@ -49,26 +54,38 @@ def _safe(name: str) -> bool:
     )
 
 
-def prepare(targets: Targets) -> Snapshot:
+def prepare(targets: Targets, *, checked: dict[bytes, str | None] | None = None) -> Snapshot:
+    """Only share checks of immutable bytes within this review. None denotes excluded content."""
+    if len(targets.files) + len(targets.skipped) > MAX_FILES:
+        raise Unrestorable("Too many historical files for a snapshot.")
+    checked = {} if checked is None else checked
     data: dict[str, bytes] = {}
+    digests: dict[str, str] = {}
     skipped = {_redact(name): why for name, why in targets.skipped.items()}
     absent = []
     size = 0
-    if len(targets.files) + len(skipped) > MAX_FILES:
-        raise Unrestorable("Too many historical files for a snapshot.")
     for name, content in sorted(targets.files.items()):
         if not _safe(name):
             skipped[_redact(name)] = "Unsafe or sensitive filename."
         elif content is None:
             absent.append(name)
-        elif len(content) > MAX_FILE_BYTES or _found(content):
-            skipped[name] = "Historical content is too large or may contain a secret."
         else:
+            if content not in checked:
+                checked[content] = (
+                    None if len(content) > MAX_FILE_BYTES or _found(content) else digest(content)
+                )
+            fingerprint = checked[content]
+            if fingerprint is None:
+                skipped[name] = "Historical content is too large or may contain a secret."
+                continue
             data[name] = content
+            digests[name] = fingerprint
             size += len(content)
-    if not data or size > MAX_BYTES:
+            if size > MAX_BYTES:
+                raise Unrestorable("No bounded set of historical files is available.")
+    if not data:
         raise Unrestorable("No bounded set of historical files is available.")
-    return Snapshot(data, absent, skipped)
+    return Snapshot(data, absent, skipped, digests)
 
 
 def _write(directory: int, parts: list[str], content: bytes) -> None:
@@ -165,43 +182,101 @@ def export(folder: Path, snapshot: Snapshot) -> str:
         os.close(parent)
 
 
-def untouched(folder: Path, manifest: str) -> bool:
+@contextmanager
+def _directory(parent: int | None, name: str) -> Iterator[int]:
+    fd = os.open(name, _DIR, dir_fd=parent)
     try:
-        fd = os.open(folder / "files", _DIR)
-        try:
-            return _manifest(fd) == manifest
-        finally:
-            os.close(fd)
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise Unrestorable(_CHANGED)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _source_absent(parent: int) -> bool:
+    try:
+        os.stat("files", dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _verified_archive(parent: int, manifest: str) -> bool:
+    """A rename can finish before the operation journal is updated."""
+    if not _source_absent(parent):
+        return False
+    with _directory(parent, "archive") as archive_fd:
+        if os.listdir(archive_fd) != ["files"]:
+            return False
+        with _directory(archive_fd, "files") as saved:
+            return _manifest(saved) == manifest and _source_absent(parent)
+
+
+def archived(folder: Path, manifest: str) -> bool:
+    try:
+        with _directory(None, str(folder)) as parent:
+            return _verified_archive(parent, manifest)
     except (OSError, Unrestorable):
         return False
 
 
-def archive(folder: Path, manifest: str) -> Path:
-    """Only move an intact export, into a newly reserved private directory. Never delete anything."""
-    parent = os.open(folder, _DIR)
+def untouched(folder: Path, manifest: str) -> bool:
     try:
-        source = os.open("files", _DIR, dir_fd=parent)
-        try:
+        with _directory(None, str(folder)) as parent:
+            with _directory(parent, "files") as source:
+                if _manifest(source) != manifest:
+                    return False
+            try:
+                with _directory(parent, "archive") as target:
+                    return not os.listdir(target)
+            except FileNotFoundError:
+                return True
+    except (OSError, Unrestorable):
+        return False
+
+
+def _move_exclusive(parent: int, target: int) -> None:
+    """The POSIX rename fallback would replace an empty directory created after validation."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename, flag = getattr(libc, "renameatx_np", None), 4  # RENAME_EXCL
+    elif sys.platform == "linux":
+        rename, flag = getattr(libc, "renameat2", None), 1  # RENAME_NOREPLACE
+    else:
+        rename = None
+    if rename is None:
+        raise Unrestorable("This host cannot atomically archive without replacing a destination.")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(parent, b"files", target, b"files", flag) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def archive(folder: Path, manifest: str) -> Path:
+    """Finish an interrupted move or archive an intact export. Never replace existing files."""
+    result = folder / "archive" / "files"
+    with _directory(None, str(folder)) as parent:
+        if _verified_archive(parent, manifest):
+            return result
+        with _directory(parent, "files") as source:
             if _manifest(source) != manifest:
                 raise Unrestorable(_CHANGED)
-            os.mkdir("archive", 0o700, dir_fd=parent)
-            target = os.open("archive", _DIR, dir_fd=parent)
             try:
-                if not os.path.samestat(
+                os.mkdir("archive", 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass  # a previous attempt may have left a private reservation
+            with _directory(parent, "archive") as target:
+                if os.listdir(target) or not os.path.samestat(
                     os.fstat(source), os.stat("files", dir_fd=parent, follow_symlinks=False)
                 ):
                     raise Unrestorable(_CHANGED)
-                os.rename("files", "files", src_dir_fd=parent, dst_dir_fd=target)
+                _move_exclusive(parent, target)
                 os.fsync(target)
                 os.fsync(parent)
-                if _manifest(source) != manifest:
+                if not _verified_archive(parent, manifest):
                     raise Unrestorable(
-                        "An edit arrived during archiving. The archive retains it. Check the snapshot manually."
+                        "The archive changed during the move. Inspect the retained files manually."
                     )
-            finally:
-                os.close(target)
-        finally:
-            os.close(source)
-    finally:
-        os.close(parent)
-    return folder / "archive" / "files"
+    return result

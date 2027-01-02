@@ -507,6 +507,12 @@ private folder into the operation's `archive/files` directory. The response give
 new host path in `snapshot_path`. The operation remains visible as `archived`. Its
 files are still available for manual recovery. No request deletes an archive.
 
+An interrupted undo can resume with an empty, private archive directory owned by the
+service user. If the move finished before the journal update, review recognizes the
+archive by its original manifest and never moves it again. A changed archive or an
+occupied destination prevents another move. The host filesystem must support atomic
+no-replace renames (Linux or macOS).
+
 ## Recovering an interrupted review action
 
 A gateway advertising `review_outcomes_v1` accepts a fresh UUID in the `request_id` field

@@ -97,6 +97,7 @@ class History:
     _turn_backups: dict[tuple[Path, str], dict[str, Any]] = field(default_factory=dict)
     _judged: dict[tuple[Path, str], str | None] = field(default_factory=dict)
     _present: dict[tuple[Path, str], bytes | None] = field(default_factory=dict)
+    _digests: dict[tuple[Path, str], str | None] = field(default_factory=dict)
     _targets: dict[tuple[Path, str], Targets] = field(default_factory=dict)
 
     @property
@@ -264,7 +265,11 @@ class History:
             names = sorted(self.targets(root, message).files)
         except files.Unrestorable:
             return ""
-        held = [(name, files.digest(self._current(root, name))) for name in names]
+        held = []
+        for name in names:
+            if (root, name) not in self._digests:
+                self._digests[root, name] = files.digest(self._current(root, name))
+            held.append((name, self._digests[root, name]))
         return hashlib.sha256(json.dumps(held).encode()).hexdigest()[:16]
 
     def targets(self, root: Path, message: str) -> Targets:
