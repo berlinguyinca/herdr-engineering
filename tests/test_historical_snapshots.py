@@ -314,7 +314,10 @@ finally:
     )
     [entry] = api.operations(scope)
     assert entry["status"] == "failed"
-    assert not api.view(scope)["operations"][0]["undo_available"]
+    failed = api.view(scope)["operations"][0]
+    assert not failed["undo_available"]
+    assert failed["snapshot_path"] == str(api._folder(scope.owner) / entry["id"] / "files")
+    assert failed["status"] == "failed"
     assert (made.root / "a.txt").read_text() == "three\n"
 
 

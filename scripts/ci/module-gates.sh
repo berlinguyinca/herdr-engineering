@@ -2,8 +2,8 @@
 # Per-module coverage gates, ported from the retired GitHub Actions workflows (agent-communications, build-metrics, cargo-host,
 # scratch-retention). Run by scripts/ci/unit-gates.sh in shard 1 (the required ci/woodpecker/pr/unit-gates context), inside its venv:
 #   bash scripts/ci/module-gates.sh
-# Each gate runs its module's tests under that module's own .coveragerc-* and then holds every file to 80% statements, branches and
-# functions with scripts/ci/check-cargo-coverage.py. Thresholds are unchanged from the workflows. Linux only: the macOS legs (APFS
+# Each gate uses its module-specific .coveragerc-*. The terminal gateway measures 80% statements, branches and functions
+# across 27 files together. Other modules apply the 80% targets per file with scripts/ci/check-cargo-coverage.py. Thresholds are unchanged from the workflows. Linux only: the macOS legs (APFS
 # volume, tests/test_scratch_swift_macos.py) are dropped, there is no macOS runner.
 # Gates that need a real Rust toolchain are skipped LOUDLY on a local host with none, and FAIL in CI unless HERDR_ALLOW_NO_CARGO=1
 # (scripts/ci/require-cargo.sh); the rest always run.

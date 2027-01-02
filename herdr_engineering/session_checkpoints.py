@@ -188,6 +188,12 @@ class Checkpoints:
         for op in self.operations(scope)[:20]:
             view = {key: op[key] for key in ("id", "at", "mode", "status")}
             view["undo_available"] = False
+            if self.file_snapshots and op["mode"] == snapshots.MODE and op["status"] == "failed":
+                # Incomplete files may remain after a write failure. Only their owner sees
+                # the path, and no archive action is offered for an unsealed directory.
+                partial = self._folder(scope.owner) / op["id"] / "files"
+                if not partial.is_symlink() and partial.is_dir():
+                    view["snapshot_path"] = str(partial)
             if self.file_snapshots and op["mode"] == snapshots.MODE and op.get("manifest"):
                 folder = self._folder(scope.owner) / op["id"]
                 if op["status"] == "archived" or (

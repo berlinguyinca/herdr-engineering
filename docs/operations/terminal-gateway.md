@@ -545,3 +545,7 @@ Request text is represented by a digest and is excluded from the lookup response
 
 The audit log is `~/.local/share/herdr-engineering/state/terminal-gateway.jsonl` (0600). It never contains what was
 typed, or labels. It is not rotated yet.
+
+### Incomplete historical snapshots
+
+If storage runs out or another file operation fails, the failed operation can retain partial private files. The owner can find their folder under **Earlier restores of this checkout**. Treat that folder as incomplete. It cannot be archived by the app. Inspect the failed operation and reclaim its partial files on the host before another attempt. No files in the active checkout are changed.
